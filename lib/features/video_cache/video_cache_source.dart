@@ -26,6 +26,7 @@ class VideoCacheSource extends WebDavMediaSourceAdapter {
     required Future<MediaDirectorySource> Function() remote,
     WebDavCredentialSnapshot? Function()? playbackCredentials,
     this.mountedWebDav,
+    this.mountedNative,
   }) : super(
          _CachedWebDav(
            cache,
@@ -40,10 +41,25 @@ class VideoCacheSource extends WebDavMediaSourceAdapter {
   final MediaSourceDescriptor description;
   final String identity;
   final WebDAVService? Function()? mountedWebDav;
+  final NativeStorageSource? Function()? mountedNative;
   @override
   MediaSourceDescriptor get descriptor => description;
   @override
   bool get supportsRemoteSearch => false;
+
+  @override
+  ({String baseUrl, List<MediaDirectoryEntry> entries})? nativeAudioDirectory(
+    String path,
+    List<MediaDirectoryEntry> siblings,
+  ) {
+    // 离线快照的地址不能作为当前挂载的播放地址。
+    final source = mountedNative?.call();
+    if (source == null) return null;
+    final entries = source.cachedDirectory(path);
+    return entries == null
+        ? null
+        : (baseUrl: source.bridge.baseUrl, entries: entries);
+  }
 
   @override
   Future<List<MediaDirectoryEntry>> cachedVideoAudioDirectory(

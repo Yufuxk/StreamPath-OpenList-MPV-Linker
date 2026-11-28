@@ -1,7 +1,11 @@
-import '../../core/constants.dart';
+import 'dart:developer' as developer;
 import 'dart:io';
+
 import 'package:path/path.dart' as p;
+
+import '../../core/constants.dart';
 import '../../core/errors/app_exception.dart';
+import '../../data/models/external_audio_track.dart';
 import '../../data/models/film_catalog_item.dart';
 import '../../data/models/media_directory_entry.dart';
 import '../../data/models/media_entry.dart';
@@ -152,14 +156,24 @@ class VideoEntryPreparer {
         hit != null &&
         hit.localFontDirectory == null &&
         hit.remoteFonts == null;
-    if (hit != null && !enrichSubtitle && !enrichFonts && !_webDavAudio) {
-      return hit;
-    }
     final parent = p.posix
         .dirname(version.path)
         .replaceFirst(RegExp(r'^\.$'), '');
+    final nativeDirectory =
+        hit != null &&
+            config.externalAudioInjectionEnabled &&
+            source.descriptor.kind.isNativeStorage
+        ? (_directories[parent] ?? source.cachedDirectory(parent))
+        : null;
+    if (hit != null &&
+        !enrichSubtitle &&
+        !enrichFonts &&
+        !_webDavAudio &&
+        nativeDirectory == null) {
+      return hit;
+    }
     try {
-      var siblings = _directories[parent];
+      var siblings = _directories[parent] ?? nativeDirectory;
       if (siblings == null && hit != null && _webDavAudio) {
         final current = await (source as WebDavMediaSourceAdapter)
             .cachedVideoAudioDirectory(parent);
@@ -184,14 +198,6 @@ class VideoEntryPreparer {
         throw AppException.config('未找到上次播放的视频，请检查文件或特典设置');
       }
       final cachedAudio = hit?.entry.externalAudioTracks ?? const [];
-      final audioTracks = _webDavAudio
-          ? const ExternalAudioMatcher().matchFor(
-              video,
-              siblings,
-              baseUrl: (source as WebDavMediaSourceAdapter).service.baseUrl,
-              cachedTracks: cachedAudio,
-            )
-          : cachedAudio;
       final subtitle =
           hit?.entry.subtitle ?? await subtitleFor(video, siblings);
       final fonts = hit == null || enrichFonts
@@ -206,7 +212,11 @@ class VideoEntryPreparer {
             catalogPath: hit.entry.catalogPath ?? version.path,
             title: hit.entry.title,
             subtitle: subtitle,
-            externalAudioTracks: audioTracks,
+            externalAudioTracks: await audioFor(
+              video,
+              siblings,
+              cachedTracks: cachedAudio,
+            ),
           ),
           localFontDirectory:
               hit.localFontDirectory ??
@@ -235,7 +245,7 @@ class VideoEntryPreparer {
           title: title ?? version.name,
           subtitle: subtitle,
           webDavFile: video is WebDavFile && !video.isStrm ? video : null,
-          externalAudioTracks: audioTracks,
+          externalAudioTracks: await audioFor(video, siblings),
         ),
         localFontDirectory: fonts?.localFontDirectory ?? sharedLocalFonts,
         remoteFonts: fonts?.remoteFonts ?? sharedRemoteFonts,
@@ -271,6 +281,54 @@ class VideoEntryPreparer {
       }
       rethrow;
     }
+  }
+
+  Future<List<ExternalAudioTrack>> audioFor(
+    MediaDirectoryEntry video,
+    List<MediaDirectoryEntry> siblings, {
+    List<ExternalAudioTrack> cachedTracks = const [],
+  }) async {
+    if (!config.externalAudioInjectionEnabled) return cachedTracks;
+    const matcher = ExternalAudioMatcher();
+    if (local) {
+      final tracks = [...cachedTracks];
+      final cachedNames = {for (final track in cachedTracks) track.name};
+      for (final file in matcher.localCandidatesFor(video, siblings)) {
+        if (cachedNames.contains(file.name)) continue;
+        try {
+          final target = await source.resolve(file) as LocalMediaOpenTarget;
+          tracks.add(ExternalAudioTrack(name: file.name, url: target.path));
+        } on StorageException {
+          developer.log('Skipping unavailable local external audio.');
+        }
+      }
+      return tracks;
+    }
+    if (_webDavAudio) {
+      return matcher.matchFor(
+        video,
+        siblings,
+        baseUrl: (source as WebDavMediaSourceAdapter).service.baseUrl,
+        cachedTracks: cachedTracks,
+      );
+    }
+    if (!source.descriptor.kind.isNativeStorage) return cachedTracks;
+    final dirname = p.posix.dirname(video.relativePath);
+    final directory = (source as WebDavMediaSourceAdapter).nativeAudioDirectory(
+      dirname == '.' ? '' : dirname,
+      siblings,
+    );
+    if (directory == null) return cachedTracks;
+    final current = directory.entries
+        .where((entry) => entry.relativePath == video.relativePath)
+        .firstOrNull;
+    if (current == null) return cachedTracks;
+    return matcher.matchFor(
+      current,
+      directory.entries,
+      baseUrl: directory.baseUrl,
+      cachedTracks: cachedTracks,
+    );
   }
 
   Future<SubtitleItem?> subtitleFor(

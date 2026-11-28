@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:streampath/core/errors/app_exception.dart';
 import 'package:streampath/data/models/external_audio_track.dart';
+import 'package:streampath/data/models/local_root_config.dart';
 import 'package:streampath/data/models/media_directory_entry.dart';
 import 'package:streampath/data/models/media_entry.dart';
 import 'package:streampath/data/models/media_source.dart';
@@ -11,6 +12,7 @@ import 'package:streampath/data/models/player_config.dart';
 import 'package:streampath/data/models/subtitle_item.dart';
 import 'package:streampath/data/models/video_queue.dart';
 import 'package:streampath/domain/repositories/media_directory_source.dart';
+import 'package:streampath/domain/services/local_media_source.dart';
 import 'package:streampath/domain/services/subtitle_matcher.dart';
 import 'package:streampath/domain/services/video_entry_preparer.dart';
 import 'package:streampath/domain/services/webdav_font_matcher.dart';
@@ -122,6 +124,58 @@ void main() {
     titles: titles,
     cached: cached,
   );
+
+  test('本地音轨按完整主名排序，路径校验失败只跳过该音轨', () async {
+    for (final name in [
+      '剧 集 S01E01.mkv',
+      '剧 集 S01E01.track10.flac',
+      '剧 集 S01E01.track2.MKA',
+      '剧 集 S01E01.flac',
+      '剧 集 S01E01.escaped.flac',
+      '剧 集 S01E01.missing.flac',
+      '剧 集 S01E010.flac',
+    ]) {
+      await writeFile('Season/$name');
+    }
+    final local = LocalMediaSource(
+      LocalRootConfig(rootId: 'test', displayName: 'test', path: root.path),
+      canonicalizer: (path) async => path.endsWith('.escaped.flac')
+          ? p.join(root.parent.path, 'outside.flac')
+          : path,
+    );
+    final siblings = await local.fetchDirectory('Season');
+    await File(p.join(root.path, 'Season', '剧 集 S01E01.missing.flac')).delete();
+    Future<PreparedVideoItem> prepare(bool enabled) =>
+        VideoEntryPreparer(
+          source: local,
+          config: PlayerConfig(
+            name: 'MPV',
+            executable: 'mpv',
+            externalAudioInjectionEnabled: enabled,
+            subtitleInjectionEnabled: false,
+          ),
+          subtitleMatcher: const SubtitleMatcher(),
+          fontMatcher: const WebDavFontMatcher(),
+          titles: const {},
+          directories: {'Season': siblings},
+        ).prepare(
+          const VideoQueueVersion(
+            name: '剧 集 S01E01.mkv',
+            path: 'Season/剧 集 S01E01.mkv',
+          ),
+        );
+    final tracks = (await prepare(true)).entry.externalAudioTracks;
+    expect(tracks.map((track) => track.name), [
+      '剧 集 S01E01.flac',
+      '剧 集 S01E01.track2.MKA',
+      '剧 集 S01E01.track10.flac',
+    ]);
+    expect(
+      tracks.map((track) => track.url),
+      tracks.map((track) => p.join(root.path, 'Season', track.name)),
+    );
+    expect((await prepare(false)).entry.externalAudioTracks, isEmpty);
+  });
 
   test('完整缓存命中直接复用，不读取目录并保留全部资源', () async {
     final hit = PreparedVideoItem(

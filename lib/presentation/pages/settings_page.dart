@@ -2367,8 +2367,8 @@ class SettingsPageState extends State<SettingsPage> {
                 ),
                 SPToggleTile(
                   key: const Key('external-audio-injection'),
-                  title: const AppText('自动加载 WebDAV 外挂音轨'),
-                  subtitle: const AppText('流式加载同目录同名前缀的音轨，保留当前音轨选择，仅支持 MPV'),
+                  title: const AppText('自动加载外挂音轨'),
+                  subtitle: const AppText('播放开始后加载同目录同名前缀的音轨，保留当前音轨选择，仅支持 MPV'),
                   value: _draft.externalAudioInjectionEnabled,
                   onChanged: (value) => setState(
                     () => _draft.externalAudioInjectionEnabled = value,

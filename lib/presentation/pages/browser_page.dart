@@ -56,7 +56,6 @@ import '../../data/models/media_entry.dart';
 import '../../data/models/playback_media_info.dart';
 import '../../domain/services/external_player_service.dart';
 import '../../domain/services/playback_startup_trace.dart';
-import '../../domain/services/external_audio_matcher.dart';
 import '../../domain/services/audio_player_service.dart';
 import '../../domain/services/iso_playback_service.dart';
 import '../../domain/services/main_feature_analyzer.dart';
@@ -3491,7 +3490,7 @@ class BrowserPageState extends State<BrowserPage> {
     final remoteFonts = <WebDavFontDirectory?>[];
     final localCache = <String, ({String path, int files, int bytes})?>{};
     final remoteCache = <String, WebDavFontDirectory?>{};
-    final fontPreparer = VideoEntryPreparer(
+    final resourcePreparer = VideoEntryPreparer(
       source: _source,
       config: config.toPlayerConfig(),
       subtitleMatcher: app.subtitleMatcher,
@@ -3524,13 +3523,10 @@ class BrowserPageState extends State<BrowserPage> {
           title: titles[i],
           catalogPath: item.path,
           webDavFile: video is WebDavFile && !video.isStrm ? video : null,
-          externalAudioTracks: !_isLocal && config.externalAudioInjectionEnabled
-              ? const ExternalAudioMatcher().matchFor(
-                  video,
-                  item.siblings,
-                  baseUrl: _service.baseUrl,
-                )
-              : const [],
+          externalAudioTracks: await resourcePreparer.audioFor(
+            video,
+            item.siblings,
+          ),
           subtitle: config.subtitleInjectionEnabled
               ? await _resolvedSubtitleFor(video, item.siblings)
               : null,
@@ -3555,7 +3551,7 @@ class BrowserPageState extends State<BrowserPage> {
         if (!remoteCache.containsKey(item.parentPath)) {
           remoteCache[item.parentPath] = WebDavFontDirectory.deferred(
             item.parentPath,
-            () async => (await fontPreparer.fontsAt(
+            () async => (await resourcePreparer.fontsAt(
               item.parentPath,
               video,
               item.siblings,
@@ -4580,6 +4576,13 @@ class BrowserPageState extends State<BrowserPage> {
     final activeVideos = <SpecialVideoItem>[];
     final titles = await _videoPlaylistTitles(ordered);
     final cachedItems = <PreparedVideoItem?>[];
+    final resourcePreparer = VideoEntryPreparer(
+      source: _source,
+      config: config.toPlayerConfig(),
+      subtitleMatcher: appState.subtitleMatcher,
+      fontMatcher: appState.webDavFontMatcher,
+      titles: const {},
+    );
     for (var i = 0; i < ordered.length; i++) {
       final item = ordered[i];
       final v = item.entry;
@@ -4628,15 +4631,11 @@ class BrowserPageState extends State<BrowserPage> {
           title: titles[i],
           catalogPath: item.path,
           webDavFile: cached == null && v is WebDavFile && !v.isStrm ? v : null,
-          externalAudioTracks: !_isLocal && config.externalAudioInjectionEnabled
-              ? const ExternalAudioMatcher().matchFor(
-                  v,
-                  item.siblings,
-                  baseUrl: _service.baseUrl,
-                  cachedTracks:
-                      cachedItem?.entry.externalAudioTracks ?? const [],
-                )
-              : const [],
+          externalAudioTracks: await resourcePreparer.audioFor(
+            v,
+            item.siblings,
+            cachedTracks: cachedItem?.entry.externalAudioTracks ?? const [],
+          ),
           subtitle:
               cachedItem?.entry.subtitle ??
               (subtitleInjectionEnabled
@@ -4674,13 +4673,6 @@ class BrowserPageState extends State<BrowserPage> {
     if (subtitleInjectionEnabled) {
       report?.call('正在查找外挂字体…', null);
       final remoteCache = <String, WebDavFontDirectory?>{};
-      final fontPreparer = VideoEntryPreparer(
-        source: _source,
-        config: config.toPlayerConfig(),
-        subtitleMatcher: appState.subtitleMatcher,
-        fontMatcher: appState.webDavFontMatcher,
-        titles: const {},
-      );
       final localCache = <String, ({String path, int files, int bytes})?>{};
       var remainingLocalFiles = WebDavFontLocalizer.maxFontFiles;
       var remainingLocalBytes = WebDavFontLocalizer.maxSessionBytes;
@@ -4689,7 +4681,7 @@ class BrowserPageState extends State<BrowserPage> {
         final start = activeVideos[playStart];
         final cached = cachedItems[playStart];
         if (cached?.localFontDirectory == null) {
-          remoteCache[start.parentPath] = (await fontPreparer.fontsAt(
+          remoteCache[start.parentPath] = (await resourcePreparer.fontsAt(
             start.parentPath,
             start.entry,
             start.siblings,
@@ -4724,7 +4716,7 @@ class BrowserPageState extends State<BrowserPage> {
           if (!remoteCache.containsKey(item.parentPath)) {
             remoteCache[item.parentPath] = WebDavFontDirectory.deferred(
               item.parentPath,
-              () async => (await fontPreparer.fontsAt(
+              () async => (await resourcePreparer.fontsAt(
                 item.parentPath,
                 item.entry,
                 item.siblings,

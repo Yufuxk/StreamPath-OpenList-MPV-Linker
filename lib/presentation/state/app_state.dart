@@ -404,6 +404,7 @@ class AppState extends ChangeNotifier {
       mountedWebDav: kind == MediaSourceKind.webdav
           ? () => mountedService(id)
           : null,
+      mountedNative: kind.isNativeStorage ? () => nativeSource(id) : null,
       persistent: (path) => kind == MediaSourceKind.webdav
           ? resolveHref(base, path)
           : PlaybackProgressService.logicalTarget(id, path),

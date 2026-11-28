@@ -1183,7 +1183,7 @@ void main() {
     );
   });
   test(
-    'FTP 连续传输支持原生 STRM 目标、暂停及重启续传',
+    'FTP 缓存支持断点续传及外挂音轨的离线和回源播放',
     () async {
       final ftpRoot = await Directory(p.join(root.path, 'ftp')).create();
       await File(p.join(ftpRoot.path, 'probe.bin')).writeAsBytes(source.bytes);
@@ -1220,7 +1220,7 @@ void main() {
         'config': connection.toJson(),
         'password': 'fixture',
         'identity': 'account-a',
-        'nativePath': 'probe.bin',
+        'nativePath': path == 'show/video.mkv' ? 'probe.bin' : path,
         'library': p.absolute(
           'build/windows/x64/runner/Release/streampath_storage.dll',
         ),
@@ -1249,6 +1249,96 @@ void main() {
       expect(
         await File(selected.files.single.destination).readAsBytes(),
         source.bytes,
+      );
+
+      const video = '影片 01.mkv', audio = '影片 01.国语.flac';
+      const newAudio = '影片 01.日语.flac';
+      await File(p.join(ftpRoot.path, video)).writeAsBytes([1, 2, 3]);
+      await File(p.join(ftpRoot.path, audio)).writeAsBytes([4, 5, 6]);
+      final mounted = await NativeStorageSource.open(
+        connection,
+        'fixture',
+        libraryPath: (await native('', video, false))['library'] as String,
+      );
+      addTearDown(mounted.close);
+      final resource = FilmResource.fromRow({
+        'id': 1,
+        'root_id': 1,
+        'source_id': 'source-a',
+        'source_kind': 'ftp',
+        'media_type': 'movie',
+        'root_path': '',
+        'display_name': 'Fixture',
+        'relative_path': video,
+        'path_key': video,
+        'parent_path': '',
+        'name': video,
+        'media_kind': 'video',
+        'availability': 'present',
+        'binding_origin': 'explicit',
+        'binding_version': 0,
+        'episode_mapping_origin': 'none',
+      });
+      const player = PlayerConfig(
+        name: 'mpv',
+        executable: 'mpv',
+        subtitleInjectionEnabled: false,
+      );
+      final selection = await VideoCachePlanner(
+        service,
+        mounted,
+        player,
+        const SubtitleMatcher(),
+        const WebDavFontMatcher(),
+        identity: cacheIdentity,
+      ).plan(resource, root.path);
+      expect(selection.files.map((file) => file.path), [video, audio]);
+      await service.enqueue([selection]);
+      final ids = selection.files.map((file) => file.id).toList();
+      await _until(
+        () =>
+            service.complete(selection.bundle) ||
+            ids.any((id) => service.files[id]?.state == 'failed'),
+      );
+      expect(
+        service.complete(selection.bundle),
+        isTrue,
+        reason: ids.map((id) => service.files[id]?.error).join(', '),
+      );
+
+      var online = false;
+      final playback = VideoCacheSource(
+        service,
+        mounted.descriptor,
+        identity: cacheIdentity,
+        baseUrl: 'https://cache.invalid/source-a/',
+        persistent: (path) => 'streampath://source/source-a/$path',
+        remote: () async => throw StateError('Unexpected mount'),
+        mountedNative: () => online ? mounted : null,
+      );
+      Future<PreparedVideoItem> prepare() => VideoEntryPreparer(
+        source: playback,
+        config: player,
+        subtitleMatcher: const SubtitleMatcher(),
+        fontMatcher: const WebDavFontMatcher(),
+        titles: const {},
+        cached: (path) async => (await service.lookup(
+          'source-a',
+          path,
+          identity: cacheIdentity,
+        ))!.prepared(),
+      ).prepare(const VideoQueueVersion(path: video, name: video));
+
+      final offline = (await prepare()).entry.externalAudioTracks.single;
+      expect(offline.name, audio);
+      expect(await File(offline.url).readAsBytes(), [4, 5, 6]);
+      online = true;
+      await File(p.join(ftpRoot.path, newAudio)).writeAsBytes([7, 8, 9]);
+      await mounted.fetchDirectory('', forceRefresh: true);
+      final tracks = (await prepare()).entry.externalAudioTracks;
+      expect(
+        {for (final track in tracks) track.name: track.url},
+        {audio: offline.url, newAudio: mounted.bridge.url(newAudio)},
       );
     },
     skip: Platform.environment['PHASE5_PYTHON'] == null,

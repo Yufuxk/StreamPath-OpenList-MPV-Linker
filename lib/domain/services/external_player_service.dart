@@ -178,6 +178,7 @@ class _PlaybackLaunchContext {
   factory _PlaybackLaunchContext.local({
     required PlayerConfig player,
     required String sourceId,
+    required AppLanguage language,
   }) => _PlaybackLaunchContext.capture(
     player: player,
     serverUrl: '',
@@ -185,6 +186,7 @@ class _PlaybackLaunchContext {
     profileId: sourceId,
     username: null,
     password: null,
+    language: language,
   )._asLocal();
 
   _PlaybackLaunchContext _asLocal() => _PlaybackLaunchContext(
@@ -818,6 +820,7 @@ class ExternalPlayerService {
           : _PlaybackLaunchContext.local(
               player: fullConfig.toPlayerConfig(),
               sourceId: localSourceId,
+              language: fullConfig.language,
             );
       return await _launchWithContext(
         entries: entries,
@@ -1409,7 +1412,7 @@ class ExternalPlayerService {
           args.add('--script=$nextResources');
         }
       }
-      if (!launchContext.isLocal && config.externalAudioInjectionEnabled) {
+      if (config.externalAudioInjectionEnabled) {
         for (final audioSeason in [
           (entries: entries, playlist: playlistPath, id: artifactSessionId),
           if (hasNextSeason)
@@ -3513,6 +3516,7 @@ class ExternalPlayerService {
         ? _PlaybackLaunchContext.local(
             player: config.toPlayerConfig(),
             sourceId: runtime.profileId,
+            language: config.language,
           )
         : _PlaybackLaunchContext.capture(
             player: config.toPlayerConfig(),

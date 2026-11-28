@@ -9,11 +9,24 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:streampath/core/utils/url_utils.dart';
+import 'package:streampath/data/local/stream_path_config_store.dart';
 import 'package:streampath/data/models/app_language.dart';
 import 'package:streampath/data/models/external_audio_track.dart';
+import 'package:streampath/data/models/local_root_config.dart';
+import 'package:streampath/data/models/media_connection.dart';
 import 'package:streampath/data/models/media_entry.dart';
+import 'package:streampath/data/models/media_source.dart';
+import 'package:streampath/data/models/stream_path_config.dart';
+import 'package:streampath/data/models/video_queue.dart';
+import 'package:streampath/domain/repositories/media_directory_source.dart';
+import 'package:streampath/domain/services/external_player_service.dart';
+import 'package:streampath/domain/services/local_media_source.dart';
 import 'package:streampath/domain/services/mpv_scripts.dart';
 import 'package:streampath/domain/services/mpv_session_controller.dart';
+import 'package:streampath/domain/services/native_storage_source.dart';
+import 'package:streampath/domain/services/subtitle_matcher.dart';
+import 'package:streampath/domain/services/video_entry_preparer.dart';
+import 'package:streampath/domain/services/webdav_font_matcher.dart';
 
 void main() {
   final root = Platform.environment['STREAMPATH_MPV_TEST_ROOT'];
@@ -36,6 +49,189 @@ void main() {
   final userMpv = Platform.environment['STREAMPATH_PATH_MPV'];
   if (enabled && userMpv != null) {
     builds.add((id: 'user-mpv', path: userMpv));
+  }
+
+  for (final mode in ['single', 'legacy', 'implicit', 'ftp']) {
+    final python = Platform.environment['PHASE5_PYTHON'];
+    test(
+      '实体 MPV 通过 $mode 播放入口加载当前集外挂音轨',
+      () async {
+        final fixture = await _Fixture.create();
+        addTearDown(fixture.close);
+        final directory = await Directory(
+          p.join(fixture.dir.path, '剧 集'),
+        ).create();
+        final versions = [
+          for (final episode in ['01', '02'])
+            VideoQueueVersion(path: '影片 $episode.mkv', name: '影片 $episode.mkv'),
+        ];
+        for (final version in versions) {
+          await File(
+            p.join(directory.path, version.path),
+          ).writeAsBytes(fixture.video);
+        }
+        final generated = await Process.run('ffmpeg', [
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-i',
+          p.join(directory.path, versions.first.path),
+          '-vn',
+          '-c:a',
+          'pcm_s16le',
+          p.join(directory.path, '影片 01.国语.wav'),
+        ]);
+        expect(generated.exitCode, 0, reason: '${generated.stderr}');
+        await File(
+          p.join(directory.path, '影片 01.国语.wav'),
+        ).copy(p.join(directory.path, '影片 02.国语.wav'));
+
+        final MediaDirectorySource source;
+        if (mode == 'ftp') {
+          final ftp = await Process.start(python!, [
+            'test/support/storage_ftp_fixture.py',
+            directory.path,
+            p.absolute('build/phase5-test-deps'),
+            'mlsd',
+          ]);
+          addTearDown(() async {
+            ftp.kill();
+            await ftp.exitCode;
+          });
+          ftp.stderr.drain<void>();
+          final message = await ftp.stdout
+              .transform(utf8.decoder)
+              .transform(const LineSplitter())
+              .first
+              .timeout(const Duration(seconds: 10));
+          final port = (jsonDecode(message) as Map)['port'];
+          final native = await NativeStorageSource.open(
+            MediaConnection(
+              id: 'ftp:external-audio',
+              kind: MediaSourceKind.ftp,
+              name: 'FTP audio fixture',
+              url: 'ftp://127.0.0.1:$port/',
+              username: 'fixture',
+            ),
+            'fixture',
+            libraryPath: p.absolute(
+              'build/windows/x64/runner/Release/streampath_storage.dll',
+            ),
+          );
+          addTearDown(native.close);
+          source = native;
+        } else {
+          source = LocalMediaSource(
+            LocalRootConfig(
+              rootId: 'external-audio',
+              displayName: 'Local audio fixture',
+              path: directory.path,
+            ),
+          );
+        }
+        final config = StreamPathConfigStore.forPath(
+          p.join(fixture.dir.path, 'config.json'),
+        );
+        final settings = StreamPathConfig(
+          playerExecutable: userMpv!,
+          playerArgs: [
+            '--no-config',
+            '--vo=null',
+            '--ao=null',
+            '--start={start}',
+            '{url}',
+          ],
+          autoSeasonTransitionEnabled: false,
+          subtitleInjectionEnabled: false,
+        );
+        await config.save(settings);
+        final preparer = VideoEntryPreparer(
+          source: source,
+          config: settings.toPlayerConfig(),
+          subtitleMatcher: const SubtitleMatcher(),
+          fontMatcher: const WebDavFontMatcher(),
+          titles: const {},
+        );
+        final service = ExternalPlayerService(
+          configStore: config,
+          watchLaterDir: Directory(p.join(fixture.dir.path, 'watch')),
+        );
+        final first = (await preparer.prepare(versions.first)).entry;
+        final entries = [
+          first,
+          if (mode == 'legacy') (await preparer.prepare(versions.last)).entry,
+        ];
+        final plan = mode == 'implicit' || mode == 'ftp'
+            ? ImplicitVideoPlan(
+                items: [
+                  for (final version in versions)
+                    VideoQueueItem(versions: [version]),
+                ],
+                index: 0,
+                prepare: preparer.prepare,
+                activated: (_, _) async {},
+              )
+            : null;
+        final id = 'file-audio-$mode-${DateTime.now().microsecondsSinceEpoch}';
+        final PlayerLaunchResult launched;
+        if (source is NativeStorageSource) {
+          launched = await service.launch(
+            entries: entries,
+            sessionId: id,
+            resumeSeconds: 5,
+            webDavSourceUrl: source.service.baseUrl,
+            webDavSourceId: source.descriptor.sourceId,
+            implicitPlan: plan,
+          );
+        } else {
+          launched = await service.launchLocal(
+            entries: entries,
+            sessionId: id,
+            resumeSeconds: 5,
+            sourceId: source.descriptor.sourceId,
+            implicitPlan: plan,
+          );
+        }
+        addTearDown(() => service.terminateSession(id));
+        final ipc = MpvSessionController(pipeName: launched.ipcPipeName!);
+        addTearDown(ipc.dispose);
+        expect(await ipc.connect(), isTrue);
+        Future<Map> waitForTrack(String name) async {
+          Map? selected;
+          await _until(() async {
+            final tracks = (await ipc.getProperty('track-list') as List)
+                .whereType<Map>();
+            final external = tracks
+                .where((track) => track['external'] == true)
+                .toList();
+            if (external.length != 1 || external.single['title'] != name) {
+              return false;
+            }
+            selected = external.single;
+            return true;
+          });
+          return selected!;
+        }
+
+        final audio = await waitForTrack('影片 01.国语.wav');
+        expect(
+          await ipc.getProperty('time-pos') as num,
+          greaterThanOrEqualTo(5),
+        );
+        expect(await ipc.getProperty('aid'), 1);
+        await ipc.setProperty('aid', audio['id'] as num);
+        expect(await ipc.getProperty('aid'), audio['id']);
+        if (mode != 'single') {
+          expect(await service.selectPlaylistEntry(id, 1), isTrue);
+          await waitForTrack('影片 02.国语.wav');
+          expect(await ipc.getProperty('pid'), launched.process.pid);
+        }
+      },
+      skip: userMpv == null || (mode == 'ftp' && python == null)
+          ? 'Set STREAMPATH_PATH_MPV and PHASE5_PYTHON for FTP'
+          : false,
+      timeout: const Timeout(Duration(minutes: 1)),
+    );
   }
 
   test(

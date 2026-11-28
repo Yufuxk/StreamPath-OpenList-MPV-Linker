@@ -709,7 +709,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('settings-section-playback')));
     await tester.pumpAndSettle();
-    expect(find.text('自动加载 WebDAV 外挂音轨'), findsOneWidget);
+    expect(find.text('自动加载外挂音轨'), findsOneWidget);
     expect(find.text('缓存远程外挂字体'), findsOneWidget);
     expect(find.text('蓝光菜单进度'), findsOneWidget);
     final toggle = find.byKey(const Key('webdav-font-cache'));

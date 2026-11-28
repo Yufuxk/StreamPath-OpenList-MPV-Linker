@@ -1,7 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:streampath/data/models/media_directory_entry.dart';
+import 'package:streampath/data/models/media_source.dart';
 import 'package:streampath/data/models/web_dav_file.dart';
 import 'package:streampath/domain/services/external_audio_matcher.dart';
+import 'package:streampath/domain/services/native_storage_source.dart';
 
 void main() {
   const base = 'https://example.test/dav';
@@ -86,4 +88,32 @@ void main() {
       isEmpty,
     );
   });
+
+  for (final kind in MediaSourceKind.values.where(
+    (kind) => kind.isNativeStorage,
+  )) {
+    test('${kind.name} 音轨使用当前桥接地址且限于同级目录', () {
+      const bridge = 'http://127.0.0.1:8500/session/';
+      StorageMediaEntry entry(String path, {String origin = bridge}) =>
+          StorageMediaEntry(
+            kind: kind,
+            logicalPath: path,
+            name: path.split('/').last,
+            href:
+                '$origin${path.split('/').map(Uri.encodeComponent).join('/')}',
+            isDirectory: false,
+          );
+      final video = entry('剧 集/01.strm');
+      final audio = matcher.matchFor(video, [
+        entry('剧 集/01.国语.flac'),
+        entry('剧 集/01.国语.flac'),
+        entry('剧 集/010.flac'),
+        entry('剧 集/别处/01.flac'),
+        entry('剧 集/01.flac', origin: 'http://127.0.0.1:8501/session/'),
+        entry('剧 集/01.flac', origin: 'http://127.0.0.1:8500/old-session/'),
+      ], baseUrl: bridge);
+      expect(audio.single.name, '01.国语.flac');
+      expect(audio.single.url, entry('剧 集/01.国语.flac').href);
+    });
+  }
 }

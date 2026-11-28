@@ -514,9 +514,9 @@ const Map<String, String> englishTranslations = <String, String>{
   "ConfigException: {message}": "ConfigException: {message}",
   "PlayerLaunchException: {message}": "PlayerLaunchException: {message}",
   "StorageException: {message}": "StorageException: {message}",
-  '自动加载 WebDAV 外挂音轨': 'Auto-load WebDAV external audio',
-  '流式加载同目录同名前缀的音轨，保留当前音轨选择，仅支持 MPV':
-      'Stream matching audio from the same directory, keep the current audio selection; MPV only',
+  '自动加载外挂音轨': 'Auto-load external audio',
+  '播放开始后加载同目录同名前缀的音轨，保留当前音轨选择，仅支持 MPV':
+      'Load matching audio from the same folder after playback starts and keep the current track selection (MPV only)',
   '外挂音轨加载失败：{name}': 'External audio failed to load: {name}',
   '网络文件夹': 'Network folders',
   '挂载文件夹管理': 'Manage mounted folders',
@@ -1684,9 +1684,9 @@ const Map<String, String> japaneseTranslations = <String, String>{
   "ConfigException: {message}": "ConfigException: {message}",
   "PlayerLaunchException: {message}": "PlayerLaunchException: {message}",
   "StorageException: {message}": "StorageException: {message}",
-  '自动加载 WebDAV 外挂音轨': 'WebDAV の外部音声を自動読み込み',
-  '流式加载同目录同名前缀的音轨，保留当前音轨选择，仅支持 MPV':
-      '同じフォルダーの同名プレフィックスの音声をストリーミングで読み込み、現在の音声選択を保持（MPV のみ）',
+  '自动加载外挂音轨': '外部音声を自動読み込み',
+  '播放开始后加载同目录同名前缀的音轨，保留当前音轨选择，仅支持 MPV':
+      '再生開始後に同じフォルダーの動画と同じ名前で始まる音声を読み込み、現在の音声選択を保持（MPV のみ）',
   '外挂音轨加载失败：{name}': '外部音声の読み込みに失敗しました：{name}',
   '网络文件夹': 'ネットワークフォルダー',
   '挂载文件夹管理': 'マウント済みフォルダーの管理',
@@ -2735,8 +2735,8 @@ const Map<String, String> traditionalChineseTranslations = <String, String>{
   "ConfigException: {message}": "ConfigException: {message}",
   "PlayerLaunchException: {message}": "PlayerLaunchException: {message}",
   "StorageException: {message}": "StorageException: {message}",
-  '自动加载 WebDAV 外挂音轨': '自動載入 WebDAV 外掛音軌',
-  '流式加载同目录同名前缀的音轨，保留当前音轨选择，仅支持 MPV': '串流載入同目錄同名前綴的音軌，保留目前音軌選擇，僅支援 MPV',
+  '自动加载外挂音轨': '自動載入外掛音軌',
+  '播放开始后加载同目录同名前缀的音轨，保留当前音轨选择，仅支持 MPV': '播放開始後載入同目錄同名前綴的音軌，保留目前音軌選擇，僅支援 MPV',
   '外挂音轨加载失败：{name}': '外掛音軌載入失敗：{name}',
   '网络文件夹': '網路資料夾',
   '挂载文件夹管理': '掛載資料夾管理',

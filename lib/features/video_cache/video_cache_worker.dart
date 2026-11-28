@@ -489,10 +489,11 @@ class _CacheWorker {
       }
     }
     for (final root in incoming.map((f) => f['root'] as String).toSet()) {
+      final nonce = Random.secure().nextInt(1 << 32);
       final probe = File(
         p.join(
           root,
-          '.streampath-write-${DateTime.now().microsecondsSinceEpoch}',
+          '.streampath-write-${DateTime.now().microsecondsSinceEpoch}-$nonce',
         ),
       );
       await probe.writeAsBytes(const [], flush: true);

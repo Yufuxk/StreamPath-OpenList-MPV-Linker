@@ -11,35 +11,52 @@ import 'native_storage_source.dart';
 class ExternalAudioMatcher {
   const ExternalAudioMatcher();
 
+  List<MediaDirectoryEntry> localCandidatesFor(
+    MediaDirectoryEntry video,
+    List<MediaDirectoryEntry> siblings,
+  ) {
+    final parent = p.posix.dirname(video.relativePath);
+    final stem = p.basenameWithoutExtension(video.name).toLowerCase();
+    final paths = <String>{};
+    return siblings
+        .where(
+          (file) =>
+              _matches(stem, MediaSourceKind.local, file) &&
+              p.posix.dirname(file.relativePath) == parent &&
+              paths.add(file.entryKey),
+        )
+        .toList()
+      ..sort((a, b) => naturalCompare(a.name, b.name));
+  }
+
   List<ExternalAudioTrack> matchFor(
     MediaDirectoryEntry video,
     List<MediaDirectoryEntry> siblings, {
     required String baseUrl,
     List<ExternalAudioTrack> cachedTracks = const [],
   }) {
-    // 缓存目录快照不能证明线上附件仍可读。
-    if (video.sourceKind != MediaSourceKind.webdav ||
-        video is StorageMediaEntry) {
+    final kind = video.sourceKind;
+    // WebDAV 的 StorageMediaEntry 来自离线目录快照。
+    if (!kind.isNativeStorage &&
+        (kind != MediaSourceKind.webdav || video is StorageMediaEntry)) {
       return cachedTracks;
     }
     final videoUrl = resolveHref(baseUrl, video.entryKey);
     if (!isSameOrigin(baseUrl, videoUrl)) return cachedTracks;
-    final parent = Uri.parse(videoUrl).pathSegments;
+    final videoUri = Uri.parse(videoUrl);
+    if (kind.isNativeStorage &&
+        !videoUri.path.startsWith(Uri.parse(baseUrl).path)) {
+      return cachedTracks;
+    }
+    final parent = videoUri.pathSegments;
     final stem = p.basenameWithoutExtension(video.name).toLowerCase();
     final matches = <ExternalAudioTrack>[...cachedTracks];
     final cachedNames = {for (final track in cachedTracks) track.name};
-    final urls = <String>{};
+    final urls = {for (final track in cachedTracks) track.url};
     for (final file in siblings) {
-      if (file.sourceKind != MediaSourceKind.webdav ||
-          file.isDirectory ||
-          !file.isAudio ||
+      if (!_matches(stem, kind, file) ||
+          (kind == MediaSourceKind.webdav && file is StorageMediaEntry) ||
           cachedNames.contains(file.name)) {
-        continue;
-      }
-      final audioStem = p.basenameWithoutExtension(file.name).toLowerCase();
-      if (audioStem != stem &&
-          !(audioStem.startsWith(stem) &&
-              _separator.hasMatch(audioStem.substring(stem.length)))) {
         continue;
       }
       final url = resolveHref(baseUrl, file.entryKey);
@@ -62,6 +79,20 @@ class ExternalAudioMatcher {
       return byName != 0 ? byName : a.url.compareTo(b.url);
     });
     return matches;
+  }
+
+  static bool _matches(
+    String stem,
+    MediaSourceKind kind,
+    MediaDirectoryEntry file,
+  ) {
+    if (file.sourceKind != kind || file.isDirectory || !file.isAudio) {
+      return false;
+    }
+    final audioStem = p.basenameWithoutExtension(file.name).toLowerCase();
+    return audioStem == stem ||
+        (audioStem.startsWith(stem) &&
+            _separator.hasMatch(audioStem.substring(stem.length)));
   }
 
   static final _separator = RegExp(r'^[._\s\-\[\(（【]');

@@ -1,4 +1,4 @@
-/// 普通 WebDAV 视频的远程外挂音轨，URL 不包含应用注入的凭据。
+/// 普通视频的外挂音轨，地址为本地路径或未注入应用凭据的 URL。
 class ExternalAudioTrack {
   const ExternalAudioTrack({required this.name, required this.url});
 

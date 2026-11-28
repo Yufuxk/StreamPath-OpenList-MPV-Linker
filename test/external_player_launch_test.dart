@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:streampath/core/utils/app_paths.dart';
 import 'package:streampath/data/local/stream_path_config_store.dart';
+import 'package:streampath/data/models/app_language.dart';
 import 'package:streampath/data/models/connection_config.dart';
 import 'package:streampath/data/models/media_entry.dart';
 import 'package:streampath/data/models/external_audio_track.dart';
@@ -98,6 +99,7 @@ void main() {
     ],
     bool subtitleInjectionEnabled = true,
     bool externalAudioInjectionEnabled = true,
+    AppLanguage language = AppLanguage.simplifiedChinese,
     bool webDavFontCacheEnabled = false,
     bool subtitleAutoSelectEnabled = true,
     bool resumeEnabled = true,
@@ -138,6 +140,7 @@ void main() {
           argInjectionSeriesEnabled: argInjectionSeriesEnabled,
         ),
         const ConnectionConfig(baseUrl: 'http://h/dav'),
+        language: language,
       ),
     );
     return (
@@ -213,30 +216,39 @@ void main() {
     );
   });
 
-  test('关闭开关、本地与非 MPV 入口不生成外挂音轨脚本', () async {
+  test('本地 MPV 生成外挂音轨脚本，关闭开关或使用其他播放器时跳过', () async {
     const entry = MediaEntry(
-      url: 'http://h/dav/01.mkv',
+      url: r'C:\影片 01.mkv',
       externalAudioTracks: [
-        ExternalAudioTrack(name: '01.flac', url: 'http://h/dav/01.flac'),
+        ExternalAudioTrack(name: '影片 01.flac', url: r'C:\影片 01.flac'),
       ],
     );
     for (final mode in ['disabled', 'local', 'other']) {
       final (service, dir) = await makeService(
         externalAudioInjectionEnabled: mode != 'disabled',
         executable: mode == 'other' ? exe : 'mpv',
+        language: AppLanguage.english,
       );
       addTearDown(() async {
         try {
           await dir.delete(recursive: true);
         } catch (_) {}
       });
-      final result = mode == 'local'
-          ? await service.launchLocal(entries: const [entry], sourceId: 'local')
-          : await service.launch(entries: const [entry]);
-      expect(
-        result.args.any((arg) => arg.contains('streampath-external-audio')),
-        isFalse,
+      final result = await service.launchLocal(
+        entries: const [entry],
+        sourceId: 'local',
       );
+      final scripts = result.args.where(
+        (arg) => arg.contains('streampath-external-audio'),
+      );
+      expect(scripts, hasLength(mode == 'local' ? 1 : 0));
+      if (mode == 'local') {
+        final script = await File(
+          scripts.single.substring('--script='.length),
+        ).readAsString();
+        expect(script, contains(r'C:\\影片 01.flac'));
+        expect(script, contains('External audio failed to load: {name}'));
+      }
       await service.waitForExitSync(result.sessionId);
     }
   });

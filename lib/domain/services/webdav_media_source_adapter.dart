@@ -39,4 +39,9 @@ class WebDavMediaSourceAdapter implements MediaDirectorySource {
   Future<List<MediaDirectoryEntry>> cachedVideoAudioDirectory(
     String path,
   ) async => cachedDirectory(path) ?? const [];
+
+  ({String baseUrl, List<MediaDirectoryEntry> entries})? nativeAudioDirectory(
+    String path,
+    List<MediaDirectoryEntry> siblings,
+  ) => (baseUrl: service.baseUrl, entries: siblings);
 }

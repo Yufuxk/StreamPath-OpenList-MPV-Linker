@@ -78,8 +78,8 @@ void main() {
     for (final language in AppLanguage.values) {
       final l10n = AppLocalizations(language);
       for (final source in [
-        '自动加载 WebDAV 外挂音轨',
-        '流式加载同目录同名前缀的音轨，保留当前音轨选择，仅支持 MPV',
+        '自动加载外挂音轨',
+        '播放开始后加载同目录同名前缀的音轨，保留当前音轨选择，仅支持 MPV',
         '外挂音轨加载失败：{name}',
       ]) {
         if (language != AppLanguage.simplifiedChinese) {
