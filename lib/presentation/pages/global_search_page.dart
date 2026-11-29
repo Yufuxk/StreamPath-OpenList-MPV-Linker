@@ -9,10 +9,12 @@ import '../../data/models/local_root_config.dart';
 import '../../data/models/media_directory_entry.dart';
 import '../../data/models/server_profile.dart';
 import '../../domain/services/openlist_api_client.dart';
+import '../controllers/smooth_wheel_scroll_controller.dart';
 import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
 import '../state/app_state.dart';
 import '../widgets/clipboard_history_menu.dart';
+import '../widgets/directory_scroll_view.dart';
 import '../widgets/sp_icons.dart';
 
 typedef OpenGlobalSearchResult =
@@ -29,6 +31,7 @@ class GlobalSearchPage extends StatefulWidget {
 
 class _GlobalSearchPageState extends State<GlobalSearchPage> {
   final _controller = TextEditingController();
+  final _resultScroll = SmoothWheelScrollController();
   final Map<String, String> _states = {};
   final Map<String, ServerProfile> _serverProfiles = {};
   GlobalSearchIndex? _index;
@@ -51,6 +54,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
   void dispose() {
     _debounce?.cancel();
     _controller.dispose();
+    _resultScroll.dispose();
     super.dispose();
   }
 
@@ -383,27 +387,32 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
               Expanded(
                 child: _results.isEmpty
                     ? const SizedBox.expand()
-                    : ListView.builder(
-                        itemCount: _results.length,
-                        itemBuilder: (context, index) {
-                          final result = _results[index];
-                          return ListTile(
-                            key: ValueKey(
-                              'search-${result.sourceId}-${result.path}',
-                            ),
-                            leading: Icon(
-                              result.isDirectory
-                                  ? SPIcons.folder
-                                  : SPIcons.document,
-                            ),
-                            title: AppText(result.name),
-                            subtitle: AppText(
-                              '${names[result.sourceId] ?? result.sourceId} · '
-                              '${result.parentPath.isEmpty ? '/' : result.parentPath}',
-                            ),
-                            onTap: () => widget.onOpenResult(result),
-                          );
-                        },
+                    : DirectoryScrollView(
+                        controller: _resultScroll,
+                        wheelFallback: false,
+                        builder: (controller) => ListView.builder(
+                          controller: controller,
+                          itemCount: _results.length,
+                          itemBuilder: (context, index) {
+                            final result = _results[index];
+                            return ListTile(
+                              key: ValueKey(
+                                'search-${result.sourceId}-${result.path}',
+                              ),
+                              leading: Icon(
+                                result.isDirectory
+                                    ? SPIcons.folder
+                                    : SPIcons.document,
+                              ),
+                              title: AppText(result.name),
+                              subtitle: AppText(
+                                '${names[result.sourceId] ?? result.sourceId} · '
+                                '${result.parentPath.isEmpty ? '/' : result.parentPath}',
+                              ),
+                              onTap: () => widget.onOpenResult(result),
+                            );
+                          },
+                        ),
                       ),
               ),
             ],

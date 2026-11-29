@@ -9,6 +9,7 @@ import '../widgets/sp_menu.dart';
 import '../widgets/film_continue_card.dart';
 import '../widgets/film_card_glass.dart';
 import 'film_related_page.dart';
+import '../controllers/smooth_wheel_scroll_controller.dart';
 import '../widgets/directory_scroll_view.dart';
 import '../widgets/film_watch_overlay.dart';
 import '../widgets/film_watch_menu.dart';
@@ -121,7 +122,7 @@ class FilmDetailPage extends StatefulWidget {
 class _FilmDetailPageState extends State<FilmDetailPage>
     with StreamPathTransitionState {
   MaterialPageRoute<void>? _relatedRoute;
-  final _scroll = ScrollController();
+  final _scroll = SmoothWheelScrollController();
   final _textColors = FilmBackdropTextController();
   final _titleTextKey = GlobalKey();
   final _originalTitleTextKey = GlobalKey();

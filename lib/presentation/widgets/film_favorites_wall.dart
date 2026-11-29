@@ -11,6 +11,7 @@ import '../controllers/film_catalog_controller.dart';
 import '../localization/app_text.dart';
 import '../pages/film_detail_page.dart';
 import 'film_shelf.dart';
+import '../controllers/smooth_wheel_scroll_controller.dart';
 import 'film_work_menu.dart';
 
 class FilmFavoritesWall extends StatefulWidget {
@@ -33,7 +34,7 @@ class _FilmFavoritesWallState extends State<FilmFavoritesWall> {
   MaterialPageRoute<void>? _detailRoute;
   FilmCatalogController? _catalog;
   List<FilmWork> _works = [];
-  final _scroll = ScrollController();
+  final _scroll = SmoothWheelScrollController();
   bool _loading = true, _more = false;
   int _generation = 0, _limit = 60;
   String? _error;

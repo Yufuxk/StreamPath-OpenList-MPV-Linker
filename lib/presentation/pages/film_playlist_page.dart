@@ -10,6 +10,7 @@ import '../controllers/film_catalog_controller.dart';
 import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
 import '../theme/app_theme.dart';
+import '../controllers/smooth_wheel_scroll_controller.dart';
 import '../widgets/directory_scroll_view.dart';
 import '../widgets/cinematic_states.dart';
 import '../widgets/film_artwork.dart';
@@ -52,7 +53,7 @@ class FilmPlaylistPage extends StatefulWidget {
 
 class _FilmPlaylistPageState extends State<FilmPlaylistPage>
     with StreamPathTransitionState {
-  final _scroll = ScrollController();
+  final _scroll = SmoothWheelScrollController();
   List<FilmPlaylist> _lists = [];
   FilmPlaylistSnapshot? _snapshot;
   List<FilmPlaylistEntry>? _entriesBeforeDrop;

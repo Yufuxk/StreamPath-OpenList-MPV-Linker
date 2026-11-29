@@ -13,6 +13,7 @@ import '../widgets/film_work_menu.dart';
 import 'package:provider/provider.dart';
 import '../widgets/film_library_background.dart';
 import '../widgets/window_title_bar.dart';
+import '../controllers/smooth_wheel_scroll_controller.dart';
 import '../widgets/film_poster_wall.dart';
 import 'film_detail_page.dart';
 
@@ -48,7 +49,7 @@ class FilmRelatedPage extends StatefulWidget {
 class _FilmRelatedPageState extends State<FilmRelatedPage>
     with StreamPathTransitionState {
   MaterialPageRoute<void>? _detailRoute;
-  final _scroll = ScrollController();
+  final _scroll = SmoothWheelScrollController();
   List<FilmWork> _works = [];
   bool _loading = false, _more = true;
   bool _loadFailed = false;

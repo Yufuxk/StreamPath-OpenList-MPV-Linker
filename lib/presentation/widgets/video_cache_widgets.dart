@@ -20,6 +20,7 @@ import '../controllers/film_catalog_controller.dart';
 import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
 import '../state/app_state.dart';
+import '../controllers/smooth_wheel_scroll_controller.dart';
 import 'directory_scroll_view.dart';
 import 'film_detail_buttons.dart';
 import 'film_artwork.dart';
@@ -169,7 +170,7 @@ class _CacheDialogState extends State<VideoCacheDownloadDialog> {
     text: widget.cache.targetDirectory,
   );
   late final _selected = [for (final group in widget.groups) group.first];
-  final _scroll = ScrollController();
+  final _scroll = SmoothWheelScrollController();
   final _plans = <int, VideoCachePlan>{};
   final _errors = <int, Object>{};
   bool _busy = true;
@@ -749,7 +750,7 @@ class _CacheRows extends StatefulWidget {
 }
 
 class _CacheRowsState extends State<_CacheRows> {
-  final _scroll = ScrollController();
+  final _scroll = SmoothWheelScrollController();
   @override
   void dispose() {
     _scroll.dispose();

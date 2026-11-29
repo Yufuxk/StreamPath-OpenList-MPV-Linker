@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../controllers/smooth_wheel_scroll_controller.dart';
 import 'directory_wheel_scroll_region.dart';
 import '../theme/app_theme.dart';
 
@@ -13,6 +14,7 @@ class DirectoryScrollView extends StatefulWidget {
     this.thumbVisibility = false,
     this.hideScrollbar = false,
     this.scrollDirection = Axis.vertical,
+    this.wheelFallback = true,
   });
 
   final Widget Function(ScrollController) builder;
@@ -21,6 +23,7 @@ class DirectoryScrollView extends StatefulWidget {
   final bool thumbVisibility;
   final bool hideScrollbar;
   final Axis scrollDirection;
+  final bool wheelFallback;
 
   static ({Rect viewport, Offset strength})? edgeMaskOf(BuildContext context) {
     final state = context.findAncestorStateOfType<_DirectoryScrollViewState>();
@@ -98,7 +101,8 @@ class _DirectoryScrollViewState extends State<DirectoryScrollView> {
   @override
   Widget build(BuildContext context) {
     final controller =
-        widget.controller ?? (_ownedController ??= ScrollController());
+        widget.controller ??
+        (_ownedController ??= SmoothWheelScrollController());
     final body = widget.builder(controller);
     final fadingBody = widget.scrollDirection == Axis.horizontal
         ? TweenAnimationBuilder<Offset>(
@@ -128,6 +132,7 @@ class _DirectoryScrollViewState extends State<DirectoryScrollView> {
     );
     final content = DirectoryWheelScrollRegion(
       controller: controller,
+      fallback: widget.wheelFallback,
       child: ScrollConfiguration(
         behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
         child: widget.hideScrollbar

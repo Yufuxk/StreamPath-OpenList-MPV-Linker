@@ -40,6 +40,7 @@ import '../widgets/film_artwork.dart';
 import '../widgets/film_section_settings.dart';
 import '../widgets/film_library_background.dart';
 import '../widgets/app_background.dart';
+import '../controllers/smooth_wheel_scroll_controller.dart';
 import '../widgets/directory_scroll_view.dart';
 import 'film_library_manage_page.dart';
 import 'global_media_library_page.dart';
@@ -72,8 +73,8 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
   MaterialPageRoute<void>? _featuredRoute;
   late Future<FilmCatalogController> _catalog;
   final _search = TextEditingController();
-  final _scroll = ScrollController();
-  final _homeScroll = ScrollController();
+  final _scroll = SmoothWheelScrollController();
+  final _homeScroll = SmoothWheelScrollController();
   FilmCatalogController? _controller;
   FilmCatalogController? _baseCatalog;
   String? _sourceId;
@@ -380,7 +381,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                           child: FilmNavigationBackButton.toolbar(
                             height: controlHeight,
                             onPressed: () {
-                              setState(() => _browse = false);
+                              _showBrowse(false);
                               c.type = null;
                               c.query = '';
                               c.rootId = null;
@@ -422,14 +423,14 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                               ),
                               icon: const Icon(SPIcons.search),
                               onPressed: () {
-                                setState(() => _browse = true);
+                                _showBrowse(true);
                                 c.query = _search.text;
                                 c.refresh(home: false);
                               },
                             ),
                           ),
                           onSubmitted: (value) {
-                            setState(() => _browse = true);
+                            _showBrowse(true);
                             c.query = value;
                             c.refresh(home: false);
                           },
@@ -471,7 +472,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                               ),
                           ],
                           onChanged: (value) {
-                            setState(() => _browse = true);
+                            _showBrowse(true);
                             c.rootId = value == 0 ? null : value;
                             c.sectionId = null;
                             c.refresh(home: false);
@@ -1017,7 +1018,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
         _openFeatured(c, 'daily');
         return;
       }
-      setState(() => _browse = true);
+      _showBrowse(true);
       c.type = type;
       c.setSort(sortMode);
       c.sectionId = sectionId;
@@ -1110,8 +1111,15 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
         ),
       };
 
+  void _showBrowse(bool browse) {
+    if (_browse != browse) {
+      (_browse ? _scroll : _homeScroll).stopWheelScroll();
+    }
+    setState(() => _browse = browse);
+  }
+
   void _browseCategory(FilmCatalogController c, FilmCategory category) {
-    setState(() => _browse = true);
+    _showBrowse(true);
     c.type = null;
     c.setSort(FilmCatalogSortMode.title);
     c.sectionId = category.section.id;
@@ -1253,7 +1261,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
               hoverColor: Colors.transparent,
               borderRadius: BorderRadius.circular(8),
               onTap: () {
-                setState(() => _browse = true);
+                _showBrowse(true);
                 c.type = null;
                 c.rootId = root.id;
                 c.sectionId = null;

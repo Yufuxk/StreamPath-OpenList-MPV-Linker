@@ -1,3 +1,4 @@
+import '../controllers/smooth_wheel_scroll_controller.dart';
 import 'directory_scroll_view.dart';
 import '../localization/app_localizations.dart';
 import '../../data/local/film_catalog_store.dart';
@@ -73,7 +74,7 @@ class FilmShelf extends StatefulWidget {
 
 class _FilmShelfState extends State<FilmShelf>
     with AutomaticKeepAliveClientMixin {
-  final _scroll = ScrollController();
+  final _scroll = SmoothWheelScrollController();
   @override
   bool get wantKeepAlive => !widget.horizontal;
   @override

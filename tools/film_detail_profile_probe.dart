@@ -3,12 +3,15 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:developer';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:ui' as ui;
+import 'package:ffi/ffi.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -18,13 +21,19 @@ import 'package:streampath/data/local/playback_history_store.dart';
 import 'package:streampath/data/local/playback_progress_db.dart';
 import 'package:streampath/data/local/stream_path_config_store.dart';
 import 'package:streampath/data/models/film_catalog_item.dart';
+import 'package:streampath/data/models/app_language.dart';
 import 'package:streampath/data/models/media_source.dart';
 import 'package:streampath/domain/services/film_catalog_image_cache.dart';
 import 'package:streampath/domain/services/tmdb_metadata_service.dart';
+import 'package:streampath/presentation/controllers/smooth_wheel_scroll_controller.dart';
 import 'package:streampath/presentation/controllers/film_catalog_controller.dart';
+import 'package:streampath/presentation/localization/app_localizations.dart';
 import 'package:streampath/presentation/pages/film_detail_page.dart';
+import 'package:streampath/presentation/pages/settings_page.dart';
 import 'package:streampath/presentation/state/app_state.dart';
 import 'package:streampath/presentation/theme/app_theme.dart';
+import 'package:streampath/presentation/theme/appearance_controller.dart';
+import 'package:win32/win32.dart' as win32;
 import '../test/helpers/shell_test_app_state.dart';
 
 final _root = GlobalKey();
@@ -260,6 +269,25 @@ Future<void> _run(String root, List<String> args) async {
     progressService: progress,
     catalog: catalog,
   );
+  if (args.contains('wheel')) {
+    await _runWheel(
+      root,
+      run,
+      app,
+      FilmDetailPage(
+        catalog: catalog,
+        workId: work.id,
+        initialWork: work,
+        onOpenItem: (_) async {},
+      ),
+      useNativeInput: !args.contains('dart-wheel'),
+    );
+    await catalog.close();
+    await app.closeTestStores();
+    app.dispose();
+    await progress.close();
+    return;
+  }
   void recordTimings(List<ui.FrameTiming> timings) {
     for (final f in timings) {
       _frames.add({
@@ -550,4 +578,230 @@ Future<void> _run(String root, List<String> args) async {
   await app.closeTestStores();
   app.dispose();
   await progress.close();
+}
+
+Future<void> _runWheel(
+  String root,
+  String run,
+  _App app,
+  Widget detail, {
+  required bool useNativeInput,
+}) async {
+  final frames = <Map<String, int>>[];
+  void record(List<ui.FrameTiming> timings) {
+    frames.addAll([
+      for (final f in timings)
+        {
+          'number': f.frameNumber,
+          'startUs': f.timestampInMicroseconds(ui.FramePhase.buildStart),
+          'uiUs': f.buildDuration.inMicroseconds,
+          'rasterUs': f.rasterDuration.inMicroseconds,
+          'totalUs': f.totalSpan.inMicroseconds,
+        },
+    ]);
+  }
+
+  final reports = <String, Object>{};
+  final appearance = AppearanceController(
+    initialConfig: app.configStore.current.appearance,
+  );
+  SettingsPageMemory.select(SettingsSection.appearance);
+  WidgetsBinding.instance.addTimingsCallback(record);
+  for (final (name, page) in [
+    ('settings', const SettingsPage()),
+    ('detail', detail),
+  ]) {
+    final events = <Map<String, Object>>[];
+    void onPointerEvent(PointerEvent event) {
+      if (event is PointerScrollEvent) {
+        events.add({
+          'timeUs': Timeline.now,
+          'kind': event.kind.name,
+          'dx': event.scrollDelta.dx,
+          'dy': event.scrollDelta.dy,
+          'x': event.position.dx,
+          'y': event.position.dy,
+        });
+      }
+    }
+
+    GestureBinding.instance.pointerRouter.addGlobalRoute(onPointerEvent);
+    runApp(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AppState>.value(value: app),
+          ChangeNotifierProvider<AppearanceController>.value(value: appearance),
+        ],
+        child: MaterialApp(
+          key: ValueKey(name),
+          theme: AppTheme.dark(),
+          locale: AppLanguage.simplifiedChinese.locale,
+          supportedLocales: [AppLanguage.simplifiedChinese.locale],
+          localizationsDelegates: const [
+            AppLocalizations.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          home: page,
+        ),
+      ),
+    );
+    final className = 'StreamPath.MainWindow'.toNativeUtf16();
+    final window = win32.FindWindow(className, nullptr);
+    calloc.free(className);
+    final owner = calloc<Uint32>();
+    win32.GetWindowThreadProcessId(window, owner);
+    final owned = window != 0 && owner.value == win32.GetCurrentProcessId();
+    calloc.free(owner);
+    if (!owned) throw StateError('Wheel probe window ownership mismatch');
+    win32.SetWindowPos(
+      window,
+      0,
+      80,
+      80,
+      1280,
+      720,
+      win32.SWP_SHOWWINDOW | win32.SWP_NOACTIVATE,
+    );
+    await _wait(4000);
+    final scrollable = _find((widget) => widget is Scrollable)
+        .map((element) => (element as StatefulElement).state)
+        .whereType<ScrollableState>()
+        .where(
+          (state) =>
+              state.position.axis == Axis.vertical &&
+              state.position.hasContentDimensions,
+        )
+        .reduce(
+          (a, b) =>
+              a.position.maxScrollExtent > b.position.maxScrollExtent ? a : b,
+        );
+    final position = scrollable.position;
+    if (!scrollable.mounted) {
+      throw StateError('Wheel probe viewport is unmounted');
+    }
+    final box = scrollable.context.findRenderObject()! as RenderBox;
+    final location = box.localToGlobal(
+      Offset(box.size.width * .63, box.size.height * .55),
+    );
+    final child = win32.GetWindow(window, win32.GW_CHILD);
+    if (child == 0) throw StateError('Missing Flutter child window');
+    final view = ui.PlatformDispatcher.instance.views.first;
+    final point = calloc<win32.POINT>();
+    point.ref.x = (location.dx * view.devicePixelRatio).round();
+    point.ref.y = (location.dy * view.devicePixelRatio).round();
+    win32.ClientToScreen(child, point);
+    final coordinates = (point.ref.x & 0xffff) | ((point.ref.y & 0xffff) << 16);
+    final initialCursor = calloc<win32.POINT>();
+    final currentCursor = calloc<win32.POINT>();
+    final motion = <List<num>>[];
+    final lines = calloc<Uint32>();
+    final hasLines =
+        win32.SystemParametersInfo(
+          win32.SPI_GETWHEELSCROLLLINES,
+          0,
+          lines.cast(),
+          0,
+        ) !=
+        0;
+    final effectiveDelta =
+        ((hasLines ? lines.value : 3) * 100 / 3).truncate() /
+        view.devicePixelRatio;
+    calloc.free(lines);
+    void offset() => motion.add([Timeline.now, position.pixels]);
+    position.addListener(offset);
+    final cycles = <Map<String, Object>>[];
+    try {
+      for (var i = 0; i < 20; i++) {
+        position.jumpTo(
+          i == 0 ? 0 : (position.maxScrollExtent * .10).clamp(0, 200),
+        );
+        await _wait(100);
+        final start = Timeline.now;
+        final initial = position.pixels;
+        final firstEvent = events.length;
+        final ticks = i.isEven ? [1] : [1, 1, 1, 1, -1, -1];
+        for (final tick in ticks) {
+          if (useNativeInput) {
+            win32.GetCursorPos(initialCursor);
+            if (win32.SetCursorPos(point.ref.x, point.ref.y) == 0) {
+              throw StateError(
+                'Could not move the cursor to the isolated wheel probe',
+              );
+            }
+            win32.SendMessage(
+              child,
+              win32.WM_MOUSEWHEEL,
+              ((-120 * tick) & 0xffff) << 16,
+              coordinates,
+            );
+            win32.GetCursorPos(currentCursor);
+            if (currentCursor.ref.x == point.ref.x &&
+                currentCursor.ref.y == point.ref.y) {
+              win32.SetCursorPos(initialCursor.ref.x, initialCursor.ref.y);
+            }
+          } else {
+            GestureBinding.instance.handlePointerEvent(
+              PointerScrollEvent(
+                kind: PointerDeviceKind.mouse,
+                timeStamp: Duration(microseconds: Timeline.now),
+                position: location,
+                scrollDelta: Offset(0, tick * effectiveDelta),
+              ),
+            );
+          }
+          await _wait(i % 4 == 1 ? 32 : 65);
+        }
+        await _wait(235);
+        if (events.length - firstEvent != ticks.length) {
+          throw StateError(
+            'Expected ${ticks.length} wheel events for $name, got ${events.length - firstEvent}, target=$location, child=$child, visible=${win32.IsWindowVisible(child)}',
+          );
+        }
+        if (i == 0 && position.pixels == initial) {
+          throw StateError(
+            'Wheel signal did not scroll $name at $location: $events',
+          );
+        }
+        cycles.add({
+          'startUs': start,
+          'endUs': Timeline.now,
+          'initial': initial,
+          'final': position.pixels,
+          'firstEvent': firstEvent,
+          'eventCount': ticks.length,
+        });
+      }
+    } finally {
+      calloc.free(currentCursor);
+      calloc.free(initialCursor);
+      calloc.free(point);
+      GestureBinding.instance.pointerRouter.removeGlobalRoute(onPointerEvent);
+    }
+    position.removeListener(offset);
+    reports[name] = {
+      'events': events,
+      'offset': motion,
+      'cycles': cycles,
+      'maxExtent': position.maxScrollExtent,
+    };
+  }
+  await _wait(1200);
+  WidgetsBinding.instance.removeTimingsCallback(record);
+  final view = ui.PlatformDispatcher.instance.views.first;
+  await File(p.join(root, '$run-wheel.json')).writeAsString(
+    jsonEncode({
+      'smooth': SmoothWheelScrollController.enabled,
+      'nativeInput': useNativeInput,
+      'window': [view.physicalSize.width, view.physicalSize.height],
+      'dpr': view.devicePixelRatio,
+      'refreshRate': view.display.refreshRate,
+      'scenes': reports,
+      'frames': frames,
+    }),
+  );
+  runApp(const SizedBox.shrink());
+  await _wait();
+  appearance.dispose();
 }

@@ -13,6 +13,7 @@ import '../controllers/film_catalog_controller.dart';
 import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
 import '../theme/app_theme.dart';
+import '../controllers/smooth_wheel_scroll_controller.dart';
 import 'directory_scroll_view.dart';
 import 'adaptive_film_backdrop.dart';
 import 'film_artwork.dart';
@@ -59,8 +60,8 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
   late String _section;
   int? _dailyId;
   String? _collectionId;
-  final _scroll = ScrollController();
-  final _railScroll = ScrollController();
+  final _scroll = SmoothWheelScrollController();
+  final _railScroll = SmoothWheelScrollController();
   final _railFocus = FocusNode();
   (FilmCatalogController, String)? _backgroundSelection;
   ({int workId, String? path, String? poster})? _collectionBackdrop;

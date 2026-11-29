@@ -14,6 +14,7 @@ import '../controllers/film_catalog_controller.dart';
 import '../localization/app_localizations.dart';
 import '../theme/app_theme.dart';
 import '../theme/glass_tokens.dart';
+import '../controllers/smooth_wheel_scroll_controller.dart';
 import 'directory_scroll_view.dart';
 import 'film_artwork.dart';
 import 'film_segmented_control.dart';
@@ -1104,7 +1105,7 @@ class _MetadataTabScrollView extends StatefulWidget {
 
 class _MetadataTabScrollViewState extends State<_MetadataTabScrollView> {
   // 正文偏移独立保存，避免输入框内部滚动读取整页偏移。
-  late final ScrollController _controller = ScrollController(
+  late final ScrollController _controller = SmoothWheelScrollController(
     initialScrollOffset: widget.initialOffset,
     keepScrollOffset: false,
   )..addListener(() => widget.saveOffset(_controller.offset));

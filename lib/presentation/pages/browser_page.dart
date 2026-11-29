@@ -82,6 +82,7 @@ import '../widgets/clipboard_history_menu.dart';
 import '../widgets/directory_breadcrumbs.dart';
 import '../widgets/directory_file_list.dart';
 import '../widgets/directory_file_grid.dart';
+import '../widgets/directory_scroll_view.dart';
 import '../widgets/file_tile.dart';
 import '../widgets/glass_dialog.dart';
 import '../widgets/playback_bar.dart';
@@ -8089,25 +8090,29 @@ class BrowserPageState extends State<BrowserPage> {
     } else if (results.isEmpty) {
       content = const Center(child: AppText('索引中未找到匹配项'));
     } else {
-      content = ListView.builder(
-        key: _directoryScrollKey,
+      content = DirectoryScrollView(
         controller: _directoryScrollController,
-        itemCount: results.length,
-        itemBuilder: (context, index) {
-          final entry = results[index];
-          final file = WebDavFile(
-            name: entry.name,
-            href: entry.path,
-            isDirectory: entry.isDirectory,
-            size: entry.size,
-          );
-          return FileTile(
-            file: file,
-            subtitle: entry.parent.isEmpty ? '/' : entry.parent,
-            metadataColumnText: entry.parentFolderName,
-            onTap: () => _openIndexEntry(entry),
-          );
-        },
+        wheelFallback: false,
+        builder: (controller) => ListView.builder(
+          key: _directoryScrollKey,
+          controller: controller,
+          itemCount: results.length,
+          itemBuilder: (context, index) {
+            final entry = results[index];
+            final file = WebDavFile(
+              name: entry.name,
+              href: entry.path,
+              isDirectory: entry.isDirectory,
+              size: entry.size,
+            );
+            return FileTile(
+              file: file,
+              subtitle: entry.parent.isEmpty ? '/' : entry.parent,
+              metadataColumnText: entry.parentFolderName,
+              onTap: () => _openIndexEntry(entry),
+            );
+          },
+        ),
       );
     }
     return FileListSurface(

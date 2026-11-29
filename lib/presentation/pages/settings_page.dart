@@ -55,6 +55,7 @@ import '../models/settings_config_draft.dart';
 import '../localization/app_localizations.dart';
 import '../theme/appearance_controller.dart';
 import '../theme/app_theme.dart';
+import '../controllers/smooth_wheel_scroll_controller.dart';
 import '../widgets/directory_scroll_view.dart';
 import '../widgets/clipboard_history_menu.dart';
 import '../widgets/glass_dialog.dart';
@@ -160,8 +161,10 @@ class SettingsPageState extends State<SettingsPage> {
     for (final section in SettingsSection.values)
       section: GlobalKey<FormState>(),
   };
-  final Map<SettingsSection, ScrollController> _pageScrollControllers = {
-    for (final section in SettingsSection.values) section: ScrollController(),
+  final Map<SettingsSection, SmoothWheelScrollController>
+  _pageScrollControllers = {
+    for (final section in SettingsSection.values)
+      section: SmoothWheelScrollController(),
   };
   final ValueNotifier<int> _serverSectionRevision = ValueNotifier<int>(0);
   final ValueNotifier<int> _appearanceSectionRevision = ValueNotifier<int>(0);
@@ -1061,6 +1064,7 @@ class SettingsPageState extends State<SettingsPage> {
   void _selectSection(SettingsSection section, {bool animate = true}) {
     SettingsPageMemory.select(section);
     if (_selectedSection == section && animate) return;
+    _pageScrollControllers[_selectedSection]!.stopWheelScroll();
     _stopOpenListIndexProgressPolling(clear: false);
     setState(() {
       _animateSectionChanges = animate;
