@@ -270,11 +270,46 @@ extension FilmCatalogMetadata on FilmCatalogStore {
     FilmMetadataSnapshot snapshot,
     Map<String, dynamic> changes, {
     Set<String> restore = const {},
+    Map<FilmResource, (int, int)> episodeMappings = const {},
   }) async {
+    final workId = snapshot.target.workId;
+    if (episodeMappings.isNotEmpty &&
+        (snapshot.target.level != FilmMetadataLevel.work ||
+            snapshot.work?.type != FilmMediaType.tv)) {
+      throw const FilmCatalogException('wrongMediaType');
+    }
     if (!filmMetadataFields.containsAll({...changes.keys, ...restore})) {
       throw const FilmCatalogException('invalidMetadata');
     }
     final latest = await metadataSnapshot(snapshot.target);
+    final writeMetadata =
+        changes.isNotEmpty || restore.isNotEmpty || episodeMappings.isEmpty;
+    await _db.transaction((txn) async {
+      if (writeMetadata) {
+        await _writeMetadataChanges(txn, snapshot, latest, changes, restore);
+      }
+      if (episodeMappings.isNotEmpty) {
+        await _writeEpisodeMappings(
+          txn,
+          episodeMappings,
+          editorWorkId: workId!,
+        );
+        for (final source
+            in episodeMappings.keys.map((r) => r.sourceId).toSet()) {
+          await _reconcilePlaylists(txn, source);
+        }
+      }
+    });
+    notifyListeners();
+  }
+
+  Future<void> _writeMetadataChanges(
+    DatabaseExecutor txn,
+    FilmMetadataSnapshot snapshot,
+    FilmMetadataSnapshot latest,
+    Map<String, dynamic> changes,
+    Set<String> restore,
+  ) async {
     final before = snapshot.resource, current = latest.resource;
     if (before != null &&
         (current!.bindingVersion != before.bindingVersion ||
@@ -286,128 +321,125 @@ extension FilmCatalogMetadata on FilmCatalogStore {
     final patch = _metadataPatch(latest.overrides, changes, restore);
     final effective = filmApplyMetadata(latest.source, patch);
     validateFilmMetadata(effective);
-    await _db.transaction((txn) async {
-      final t = snapshot.target;
-      if (t.level == FilmMetadataLevel.work) {
-        final rows = await txn.query(
-          'works',
-          where: 'id=?',
-          whereArgs: [t.workId],
-        );
-        if (rows.isEmpty) throw const FilmCatalogException('staleMatch');
-        final now = FilmWork.fromRow(rows.single);
-        final source = now.metadata.containsKey('_manual')
-            ? filmMetadataSource(now.metadata)
-            : filmWorkMetadata(now);
-        final mergedPatch = _metadataPatch(
-          filmMetadataOverrides(now.metadata),
-          changes,
-          restore,
-        );
-        final value = filmApplyMetadata(source, mergedPatch);
-        validateFilmMetadata(value);
-        await _writeMetadataWork(txn, rows.single, value);
-      } else if (t.level == FilmMetadataLevel.resource) {
-        await _checkResource(txn, before!);
-        final currentRow = (await txn.query(
-          'resources',
-          where: 'id=?',
-          whereArgs: [t.resourceId],
-        )).single;
-        if (currentRow['work_id'] != before.workId ||
-            currentRow['season_number'] != before.season ||
-            currentRow['episode_number'] != before.episode) {
-          throw const FilmCatalogException('staleMatch');
-        }
-        final resourcePatch = _metadataPatch(
-          Map<String, dynamic>.from(
-            jsonDecode(currentRow['metadata_override_json'] as String) as Map,
-          ),
-          changes,
-          restore,
-        );
-        await txn.update(
-          'resources',
-          {'metadata_override_json': jsonEncode(resourcePatch)},
-          where: 'id=?',
-          whereArgs: [t.resourceId],
-        );
-      } else {
-        if ((await txn.query(
-          'works',
-          columns: ['id'],
-          where: 'id=?',
-          whereArgs: [t.workId],
-        )).isEmpty) {
-          throw const FilmCatalogException('staleMatch');
-        }
-        final rows = await txn.query(
-          'season_metadata',
-          where: 'work_id=? AND season_number=?',
-          whereArgs: [t.workId, t.season],
-        );
-        var season = rows.isEmpty
-            ? <String, dynamic>{
-                'season_number': t.season,
-                'name': 'S${t.season}',
-                'episodes': <dynamic>[],
-              }
-            : Map<String, dynamic>.from(
-                jsonDecode(rows.single['metadata_json'] as String) as Map,
-              );
-        if (t.level == FilmMetadataLevel.season) {
-          final source = season.containsKey('_manual')
-              ? filmMetadataSource(season)
-              : _canonicalSeason(season);
-          source['episodes'] = season['episodes'] ?? [];
-          final nowPatch = _metadataPatch(
-            filmMetadataOverrides(season),
-            changes,
-            restore,
-          );
-          season = _seasonValues(source, nowPatch);
-        } else {
-          final episodes = [...(season['episodes'] as List? ?? [])];
-          final index = episodes.indexWhere(
-            (e) => (e as Map)['episode_number'] == t.episode,
-          );
-          final row = index < 0
-              ? <String, dynamic>{
-                  'episode_number': t.episode,
-                  'season_number': t.season,
-                  'name': 'E${t.episode}',
-                }
-              : Map<String, dynamic>.from(episodes[index] as Map);
-          final source = row.containsKey('_manual')
-              ? filmMetadataSource(row)
-              : _canonicalSeason(row, episode: true);
-          final nowPatch = _metadataPatch(
-            filmMetadataOverrides(row),
-            changes,
-            restore,
-          );
-          final edited = _seasonValues(source, nowPatch, episode: true);
-          if (index < 0) {
-            episodes.add(edited);
-          } else {
-            episodes[index] = edited;
-          }
-          season['episodes'] = episodes;
-          if (season['_manual'] case final Map manual) {
-            (manual['source'] as Map)['episodes'] = episodes;
-          }
-        }
-        await _saveSeason(
-          txn,
-          t.workId!,
-          t.season!,
-          latest.work!.language,
-          season,
-          preserveManual: false,
-        );
+    final t = snapshot.target;
+    if (t.level == FilmMetadataLevel.work) {
+      final rows = await txn.query(
+        'works',
+        where: 'id=?',
+        whereArgs: [t.workId],
+      );
+      if (rows.isEmpty) throw const FilmCatalogException('staleMatch');
+      final now = FilmWork.fromRow(rows.single);
+      final source = now.metadata.containsKey('_manual')
+          ? filmMetadataSource(now.metadata)
+          : filmWorkMetadata(now);
+      final mergedPatch = _metadataPatch(
+        filmMetadataOverrides(now.metadata),
+        changes,
+        restore,
+      );
+      final value = filmApplyMetadata(source, mergedPatch);
+      validateFilmMetadata(value);
+      await _writeMetadataWork(txn, rows.single, value);
+    } else if (t.level == FilmMetadataLevel.resource) {
+      await _checkResource(txn, before!);
+      final currentRow = (await txn.query(
+        'resources',
+        where: 'id=?',
+        whereArgs: [t.resourceId],
+      )).single;
+      if (currentRow['work_id'] != before.workId ||
+          currentRow['season_number'] != before.season ||
+          currentRow['episode_number'] != before.episode) {
+        throw const FilmCatalogException('staleMatch');
       }
-    });
-    notifyListeners();
+      final resourcePatch = _metadataPatch(
+        Map<String, dynamic>.from(
+          jsonDecode(currentRow['metadata_override_json'] as String) as Map,
+        ),
+        changes,
+        restore,
+      );
+      await txn.update(
+        'resources',
+        {'metadata_override_json': jsonEncode(resourcePatch)},
+        where: 'id=?',
+        whereArgs: [t.resourceId],
+      );
+    } else {
+      if ((await txn.query(
+        'works',
+        columns: ['id'],
+        where: 'id=?',
+        whereArgs: [t.workId],
+      )).isEmpty) {
+        throw const FilmCatalogException('staleMatch');
+      }
+      final rows = await txn.query(
+        'season_metadata',
+        where: 'work_id=? AND season_number=?',
+        whereArgs: [t.workId, t.season],
+      );
+      var season = rows.isEmpty
+          ? <String, dynamic>{
+              'season_number': t.season,
+              'name': 'S${t.season}',
+              'episodes': <dynamic>[],
+            }
+          : Map<String, dynamic>.from(
+              jsonDecode(rows.single['metadata_json'] as String) as Map,
+            );
+      if (t.level == FilmMetadataLevel.season) {
+        final source = season.containsKey('_manual')
+            ? filmMetadataSource(season)
+            : _canonicalSeason(season);
+        source['episodes'] = season['episodes'] ?? [];
+        final nowPatch = _metadataPatch(
+          filmMetadataOverrides(season),
+          changes,
+          restore,
+        );
+        season = _seasonValues(source, nowPatch);
+      } else {
+        final episodes = [...(season['episodes'] as List? ?? [])];
+        final index = episodes.indexWhere(
+          (e) => (e as Map)['episode_number'] == t.episode,
+        );
+        final row = index < 0
+            ? <String, dynamic>{
+                'episode_number': t.episode,
+                'season_number': t.season,
+                'name': 'E${t.episode}',
+              }
+            : Map<String, dynamic>.from(episodes[index] as Map);
+        final source = row.containsKey('_manual')
+            ? filmMetadataSource(row)
+            : _canonicalSeason(row, episode: true);
+        final nowPatch = _metadataPatch(
+          filmMetadataOverrides(row),
+          changes,
+          restore,
+        );
+        final edited = _seasonValues(source, nowPatch, episode: true);
+        if (index < 0) {
+          episodes.add(edited);
+        } else {
+          episodes[index] = edited;
+        }
+        season['episodes'] = episodes;
+        if (season['_manual'] case final Map manual) {
+          (manual['source'] as Map)['episodes'] = episodes;
+        }
+      }
+      await _saveSeason(
+        txn,
+        t.workId!,
+        t.season!,
+        latest.work!.language,
+        season,
+        preserveManual: false,
+      );
+    }
   }
 
   Future<void> _writeMetadataWork(

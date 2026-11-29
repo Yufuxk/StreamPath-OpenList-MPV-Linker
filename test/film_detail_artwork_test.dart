@@ -1476,69 +1476,66 @@ void main() {
     await mouse.addPointer(location: const Offset(1000, 800));
     for (final dpr in [1.0, 1.25, 1.5, 2.0]) {
       tester.view.devicePixelRatio = dpr;
-      for (final selected in [false, true]) {
-        await mouse.moveTo(const Offset(1000, 800));
-        await tester.pumpWidget(
-          frame(
-            Scaffold(
-              body: RepaintBoundary(
-                key: boundary,
-                child: Padding(
-                  padding: const EdgeInsets.all(32),
-                  child: Align(
-                    alignment: Alignment.topLeft,
-                    child: SizedBox(
-                      width: 320,
-                      child: FilmEpisodeCard(
-                        catalog: catalog,
-                        resource: resource,
-                        state: '可用',
-                        artworkPath: works.first.backdropPath,
-                        selected: selected,
-                        onOpenItem: (_) async {},
-                        onChanged: () async {},
-                      ),
+      await mouse.moveTo(const Offset(1000, 800));
+      await tester.pumpWidget(
+        frame(
+          Scaffold(
+            body: RepaintBoundary(
+              key: boundary,
+              child: Padding(
+                padding: const EdgeInsets.all(32),
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    width: 320,
+                    child: FilmEpisodeCard(
+                      catalog: catalog,
+                      resource: resource,
+                      state: '可用',
+                      artworkPath: works.first.backdropPath,
+                      onOpenItem: (_) async {},
+                      onChanged: () async {},
                     ),
                   ),
                 ),
               ),
             ),
           ),
+        ),
+      );
+      await settle(tester);
+      final card = tester.getRect(
+        find
+            .descendant(
+              of: find.byKey(ValueKey('film-resource-${resource.id}')),
+              matching: find.byType(InkWell),
+            )
+            .first,
+      );
+      final imageRect = tester.getRect(find.byType(FilmArtwork));
+      await mouse.moveTo(imageRect.center);
+      await tester.pumpAndSettle();
+      final origin = tester.getTopLeft(find.byKey(boundary));
+      final image = (await tester.runAsync(
+        () =>
+            (boundary.currentContext!.findRenderObject()
+                    as RenderRepaintBoundary)
+                .toImage(pixelRatio: dpr),
+      ))!;
+      final bytes = (await tester.runAsync(
+        () => image.toByteData(format: ui.ImageByteFormat.rawRgba),
+      ))!;
+      final y = ((imageRect.bottom - 12 - origin.dy) * dpr).floor();
+      final edgeX = ((card.left - origin.dx) * dpr).ceil();
+      final centerX = ((card.left + 12 - origin.dx) * dpr).floor();
+      for (var c = 0; c < 3; c++) {
+        expect(
+          bytes.getUint8((y * image.width + edgeX) * 4 + c),
+          closeTo(bytes.getUint8((y * image.width + centerX) * 4 + c), 2),
+          reason: 'border crosses artwork at dpr=$dpr',
         );
-        await settle(tester);
-        final card = tester.getRect(
-          find
-              .descendant(
-                of: find.byKey(ValueKey('film-resource-${resource.id}')),
-                matching: find.byType(InkWell),
-              )
-              .first,
-        );
-        final imageRect = tester.getRect(find.byType(FilmArtwork));
-        await mouse.moveTo(imageRect.center);
-        await tester.pumpAndSettle();
-        final origin = tester.getTopLeft(find.byKey(boundary));
-        final image = (await tester.runAsync(
-          () =>
-              (boundary.currentContext!.findRenderObject()
-                      as RenderRepaintBoundary)
-                  .toImage(pixelRatio: dpr),
-        ))!;
-        final bytes = (await tester.runAsync(
-          () => image.toByteData(format: ui.ImageByteFormat.rawRgba),
-        ))!;
-        final y = ((imageRect.bottom - 12 - origin.dy) * dpr).floor();
-        final edgeX = ((card.left - origin.dx) * dpr).ceil();
-        final centerX = ((card.left + 12 - origin.dx) * dpr).floor();
-        for (var c = 0; c < 3; c++) {
-          expect(
-            bytes.getUint8((y * image.width + edgeX) * 4 + c),
-            closeTo(bytes.getUint8((y * image.width + centerX) * 4 + c), 2),
-            reason: 'border crosses artwork at dpr=$dpr selected=$selected',
-          );
-        }
-        image.dispose();
       }
+      image.dispose();
     }
     await mouse.removePointer();
   });

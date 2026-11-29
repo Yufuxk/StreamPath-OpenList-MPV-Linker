@@ -195,7 +195,6 @@ class _FilmDetailPageState extends State<FilmDetailPage>
       if (ok) {
         setState(() {
           _versionSelection = next;
-          _selected.clear();
         });
         _scheduleContinue();
       } else {
@@ -211,7 +210,6 @@ class _FilmDetailPageState extends State<FilmDetailPage>
 
   Map<(int?, int?), Map> _episodes = {};
   Map<int, Map<String, dynamic>?> _probes = {};
-  final Set<int> _selected = {};
   int? _activeSeason;
   bool _expandedOverview = false;
   MediaLibraryRecord? _continueRecord;
@@ -772,7 +770,6 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                 numbers.firstOrNull;
           }
           _loading = false;
-          _selected.removeWhere((id) => !resources.any((r) => r.id == id));
         });
         if (continueGeneration != _continueGeneration) _scheduleContinue();
       }
@@ -1016,16 +1013,6 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                         ),
                         onOpenItem: _openVersionItem,
                         onChanged: _load,
-                        selected: _selected.contains(resources[i].id),
-                        onSelected: work.type != FilmMediaType.tv
-                            ? null
-                            : (selected) => setState(() {
-                                if (selected) {
-                                  _selected.add(resources[i].id);
-                                } else {
-                                  _selected.remove(resources[i].id);
-                                }
-                              }),
                       ),
                     ),
                   ),
@@ -1986,43 +1973,6 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                                                     const AppText(
                                                       '所选版本在本季没有可用剧集',
                                                     ),
-                                                  if (_selected.isNotEmpty)
-                                                    Wrap(
-                                                      spacing: 12,
-                                                      children: [
-                                                        TextButton(
-                                                          onPressed: () async {
-                                                            await showFilmEpisodeMapping(
-                                                              context,
-                                                              c,
-                                                              _resources
-                                                                  .where(
-                                                                    (
-                                                                      r,
-                                                                    ) => _selected
-                                                                        .contains(
-                                                                          r.id,
-                                                                        ),
-                                                                  )
-                                                                  .toList(),
-                                                            );
-                                                            await _load();
-                                                          },
-                                                          child: const AppText(
-                                                            '映射选中文件的季集',
-                                                          ),
-                                                        ),
-                                                        TextButton(
-                                                          onPressed: () =>
-                                                              setState(
-                                                                _selected.clear,
-                                                              ),
-                                                          child: const AppText(
-                                                            '取消选择',
-                                                          ),
-                                                        ),
-                                                      ],
-                                                    ),
                                                 ],
                                               ),
                                             ),
@@ -2103,8 +2053,6 @@ enum _FilmFileAction {
   source,
   refresh,
   match,
-  mapping,
-  select,
 }
 
 class FilmEpisodeCard extends StatelessWidget {
@@ -2122,8 +2070,6 @@ class FilmEpisodeCard extends StatelessWidget {
     this.releaseDate,
     this.officialRuntime,
     this.officialRuntimeCustomized = false,
-    this.selected = false,
-    this.onSelected,
     this.stableEpisodeIdentity = false,
   });
   final FilmResource resource;
@@ -2136,8 +2082,6 @@ class FilmEpisodeCard extends StatelessWidget {
   final bool officialRuntimeCustomized;
   final Future<void> Function(MediaLibraryItem) onOpenItem;
   final Future<void> Function() onChanged;
-  final bool selected;
-  final void Function(bool)? onSelected;
 
   static double _lineHeight(BuildContext context) =>
       MediaQuery.textScalerOf(
@@ -2278,22 +2222,6 @@ class FilmEpisodeCard extends StatelessWidget {
             child: AppText('纠正作品匹配'),
           ),
         ),
-        if (resource.type == FilmMediaType.tv && resource.workId != null)
-          const PopupMenuItem(
-            value: _FilmFileAction.mapping,
-            child: SPMenuItemContent(
-              icon: SPIcons.sort,
-              child: AppText('调整季集'),
-            ),
-          ),
-        if (onSelected != null)
-          PopupMenuItem(
-            value: _FilmFileAction.select,
-            child: SPMenuItemContent(
-              icon: SPIcons.checklist,
-              child: AppText(selected ? '取消选择' : '选择此集'),
-            ),
-          ),
         PopupMenuItem(
           value: _FilmFileAction.playlist,
           enabled: !resource.isDisc && resource.availability == 'present',
@@ -2434,11 +2362,6 @@ class FilmEpisodeCard extends StatelessWidget {
           () => showFilmExtraPicker(context, catalog.store, resource),
         );
         await onChanged();
-      case _FilmFileAction.mapping:
-        await showFilmEpisodeMapping(context, catalog, [resource]);
-        await onChanged();
-      case _FilmFileAction.select:
-        onSelected!(!selected);
     }
   }
 
@@ -2585,10 +2508,7 @@ class FilmEpisodeCard extends StatelessWidget {
         shape: RoundedRectangleBorder(
           borderRadius: AppTheme.panelRadius,
           side: BorderSide(
-            color: selected
-                ? theme.colorScheme.primary
-                : theme.colorScheme.onSurface.withValues(alpha: .12),
-            width: selected ? 2 : 1,
+            color: theme.colorScheme.onSurface.withValues(alpha: .12),
           ),
         ),
         child: FilmCardGlass(

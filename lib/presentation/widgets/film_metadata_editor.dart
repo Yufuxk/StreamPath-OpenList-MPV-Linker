@@ -1,13 +1,17 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../../core/errors/app_exception.dart';
+import '../../core/utils/file_sort.dart';
 
 import '../../data/models/film_catalog_item.dart';
 import '../../data/local/film_catalog_store.dart';
 import '../../data/models/film_metadata_edit.dart';
+import '../../data/models/media_source.dart';
 import '../../domain/services/film_metadata_artwork.dart';
 import '../../domain/services/windows_folder_picker.dart';
 import '../controllers/film_catalog_controller.dart';
@@ -17,12 +21,16 @@ import '../theme/glass_tokens.dart';
 import '../controllers/smooth_wheel_scroll_controller.dart';
 import 'directory_scroll_view.dart';
 import 'film_artwork.dart';
+import 'film_match_dialog.dart';
 import 'film_segmented_control.dart';
 import 'glass_dialog.dart';
 import 'section_switcher.dart';
 import 'sp_controls.dart';
 import 'sp_dialog.dart';
+import 'sp_icons.dart';
 import 'sp_menu.dart';
+
+part 'film_episode_mapping_editor.dart';
 
 Future<void> showFilmMetadataEditor(
   BuildContext context,
@@ -106,7 +114,8 @@ class _MetadataEditorState extends State<_MetadataEditor> {
   final _changes = <String, dynamic>{};
   final _restore = <String>{};
   final _candidates = <String, List<Map<String, dynamic>>>{};
-  final _tabOffsets = List<double>.filled(3, 0);
+  final _tabOffsets = List<double>.filled(4, 0);
+  var _episodeDraft = _EpisodeMappingDraft();
   int _tab = 0;
   bool _animateTab = true;
   late String _image = widget.image ?? 'poster_path';
@@ -117,7 +126,8 @@ class _MetadataEditorState extends State<_MetadataEditor> {
       _canPop = false,
       _importing = false;
   final _fieldErrors = <String, String>{};
-  bool get _dirty => _changes.isNotEmpty || _restore.isNotEmpty;
+  bool get _metadataDirty => _changes.isNotEmpty || _restore.isNotEmpty;
+  bool get _dirty => _metadataDirty || _episodeDraft.edits.isNotEmpty;
   Map<String, dynamic> get _values => {
     ...?_snapshot?.values,
     for (final key in _restore) key: _snapshot!.source[key],
@@ -304,64 +314,82 @@ class _MetadataEditorState extends State<_MetadataEditor> {
   );
 
   Future<bool> _save({bool close = true}) async {
+    if (_busy) return false;
     setState(() {
       _busy = true;
       _error = null;
     });
+    var saved = false;
     try {
       _fieldErrors.clear();
-      final values = _values;
-      if ((values['title'] as String? ?? '').trim().isEmpty) {
-        _fieldErrors['title'] = '标题不能为空';
-      }
-      for (final key in _numbers) {
-        final v = values[key];
-        if (v != null &&
-            (v is! num ||
-                !v.isFinite ||
-                v < 0 ||
-                key == 'year' && (v < 1 || v > 9999 || v is! int) ||
-                key == 'runtime' && v is! int ||
-                key == 'vote_average' && v > 10)) {
-          _fieldErrors[key] = '年份、评分或时长格式不正确';
-        }
-      }
-      final date = values['release_date'] as String? ?? '';
-      if (date.isNotEmpty) {
-        final parsed = DateTime.tryParse(date);
-        if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(date) ||
-            parsed == null ||
-            parsed.toIso8601String().substring(0, 10) != date ||
-            values['year'] != null && parsed.year != values['year']) {
-          _fieldErrors['release_date'] = '日期格式不正确或与年份不一致';
-        }
-      }
-      if (_fieldErrors.isNotEmpty) {
-        _tab = 0;
+      if (!_episodeDraft.valid) {
+        _tab = 3;
         _animateTab = false;
-        throw const FilmCatalogException('invalidMetadata');
+        throw const FilmCatalogException('invalidEpisode');
       }
-      validateFilmMetadata(values);
+      if (_metadataDirty) {
+        final values = _values;
+        if ((values['title'] as String? ?? '').trim().isEmpty) {
+          _fieldErrors['title'] = '标题不能为空';
+        }
+        for (final key in _numbers) {
+          final v = values[key];
+          if (v != null &&
+              (v is! num ||
+                  !v.isFinite ||
+                  v < 0 ||
+                  key == 'year' && (v < 1 || v > 9999 || v is! int) ||
+                  key == 'runtime' && v is! int ||
+                  key == 'vote_average' && v > 10)) {
+            _fieldErrors[key] = '年份、评分或时长格式不正确';
+          }
+        }
+        final date = values['release_date'] as String? ?? '';
+        if (date.isNotEmpty) {
+          final parsed = DateTime.tryParse(date);
+          if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(date) ||
+              parsed == null ||
+              parsed.toIso8601String().substring(0, 10) != date ||
+              values['year'] != null && parsed.year != values['year']) {
+            _fieldErrors['release_date'] = '日期格式不正确或与年份不一致';
+          }
+        }
+        if (_fieldErrors.isNotEmpty) {
+          _tab = 0;
+          _animateTab = false;
+          throw const FilmCatalogException('invalidMetadata');
+        }
+        validateFilmMetadata(values);
+      }
       await widget.catalog.store.saveMetadata(
         _snapshot!,
         _changes,
         restore: _restore,
+        episodeMappings: _episodeDraft.mappings,
       );
+      saved = true;
+      _changes.clear();
+      _restore.clear();
+      _episodeDraft.edits.clear();
       await _artwork.cleanup(
         await widget.catalog.store.metadataArtworkReferences(),
       );
       if (!mounted) return false;
-      _changes.clear();
-      _restore.clear();
       if (close) {
         setState(() => _canPop = true);
         Navigator.pop(context);
       }
       return true;
     } on FilmCatalogException catch (e) {
-      if (mounted) _error = filmCatalogErrorText(e.code);
+      if (mounted) {
+        _error = e.code == 'staleMatch' && _episodeDraft.edits.isNotEmpty
+            ? '部分文件的季集或关联已变化，请重新打开编辑器核对'
+            : filmCatalogErrorText(e.code);
+      }
     } on FileSystemException {
-      if (mounted) _error = '无法保存元数据';
+      if (mounted) {
+        _error = saved ? '修改已保存，无法清理临时图片' : '无法保存元数据';
+      }
     } on DatabaseException {
       if (mounted) _error = filmCatalogErrorText('catalogStorageFailed');
     } finally {
@@ -408,9 +436,20 @@ class _MetadataEditorState extends State<_MetadataEditor> {
     Navigator.pop(context);
   }
 
-  Future<void> _switch(FilmMetadataTarget target) async {
+  Future<void> _switch(
+    FilmMetadataTarget target, {
+    int? mappingResource,
+  }) async {
     if (!await _leave() || !mounted) return;
     _target = target;
+    _snapshot = null;
+    _episodeDraft = _EpisodeMappingDraft(focusId: mappingResource);
+    _tabOffsets[3] = 0;
+    if (mappingResource != null) {
+      _tab = 3;
+    } else if (_tab == 3) {
+      _tab = 0;
+    }
     _imageError = null;
     _language = '*';
     _loadingImages = false;
@@ -737,6 +776,17 @@ class _MetadataEditorState extends State<_MetadataEditor> {
     FilmWork? work,
     FilmResource? r,
   ) {
+    if (tab == 3) {
+      return _EpisodeMappingEditor(
+        controller: controller,
+        catalog: widget.catalog,
+        workId: work!.id,
+        draft: _episodeDraft,
+        onEdited: () => setState(() {
+          _error = null;
+        }),
+      );
+    }
     if (tab == 2) {
       final visible = _visibleCandidates;
       return ListView.builder(
@@ -890,6 +940,14 @@ class _MetadataEditorState extends State<_MetadataEditor> {
     final snapshot = _snapshot;
     final r = snapshot?.resource;
     final work = snapshot?.work;
+    final tabLabels = [
+      '基本资料',
+      '分类与人员',
+      '图片',
+      if (_target.level == FilmMetadataLevel.work &&
+          work?.type == FilmMediaType.tv)
+        '季集调整',
+    ];
     final level = ['作品', '季', '单集', '当前资源'][_target.level.index];
     return PopScope(
       canPop: _canPop,
@@ -934,6 +992,19 @@ class _MetadataEditorState extends State<_MetadataEditor> {
                               : () => _switch(FilmMetadataTarget.work(work.id)),
                           child: Text(tr('编辑所属作品')),
                         ),
+                        if (r.type == FilmMediaType.tv &&
+                            work.type == FilmMediaType.tv &&
+                            r.availability == 'present')
+                          TextButton(
+                            key: const Key('edit-resource-episode-mapping'),
+                            onPressed: _busy
+                                ? null
+                                : () => _switch(
+                                    FilmMetadataTarget.work(work.id),
+                                    mappingResource: r.id,
+                                  ),
+                            child: Text(tr('季集调整')),
+                          ),
                         if (r.season != null)
                           TextButton(
                             onPressed: _busy
@@ -984,11 +1055,11 @@ class _MetadataEditorState extends State<_MetadataEditor> {
                       _animateTab = true;
                     }),
                     segments: [
-                      for (var i = 0; i < 3; i++)
+                      for (var i = 0; i < tabLabels.length; i++)
                         ButtonSegment(
                           value: i,
                           enabled: !_busy,
-                          label: Text(tr(['基本资料', '分类与人员', '图片'][i])),
+                          label: Text(tr(tabLabels[i])),
                         ),
                     ],
                   ),
@@ -1009,7 +1080,7 @@ class _MetadataEditorState extends State<_MetadataEditor> {
                         child: StreamPathSectionSwitcher<int>(
                           key: ObjectKey(_target),
                           selected: _tab,
-                          order: const [0, 1, 2],
+                          order: List.generate(tabLabels.length, (i) => i),
                           duration: FilmSegmentedControl.slideDuration,
                           animate: _animateTab,
                           shellBuilder: (_, _) => const SizedBox.shrink(),
@@ -1027,8 +1098,11 @@ class _MetadataEditorState extends State<_MetadataEditor> {
                           contentBuilder: (_, tab) => _MetadataTabScrollView(
                             initialOffset: _tabOffsets[tab],
                             saveOffset: (offset) => _tabOffsets[tab] = offset,
-                            builder: (controller) =>
-                                _editorBody(controller, tab, work, r),
+                            wrapScrollView: tab != 3,
+                            builder: (controller) => ExcludeFocus(
+                              excluding: _busy,
+                              child: _editorBody(controller, tab, work, r),
+                            ),
                           ),
                         ),
                       ),
@@ -1092,11 +1166,13 @@ class _MetadataTabScrollView extends StatefulWidget {
   const _MetadataTabScrollView({
     required this.initialOffset,
     required this.saveOffset,
+    required this.wrapScrollView,
     required this.builder,
   });
 
   final double initialOffset;
   final ValueChanged<double> saveOffset;
+  final bool wrapScrollView;
   final Widget Function(ScrollController) builder;
 
   @override
@@ -1117,6 +1193,7 @@ class _MetadataTabScrollViewState extends State<_MetadataTabScrollView> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      DirectoryScrollView(controller: _controller, builder: widget.builder);
+  Widget build(BuildContext context) => widget.wrapScrollView
+      ? DirectoryScrollView(controller: _controller, builder: widget.builder)
+      : widget.builder(_controller);
 }

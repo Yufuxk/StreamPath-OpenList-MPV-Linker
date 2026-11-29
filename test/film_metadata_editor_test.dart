@@ -14,6 +14,7 @@ import 'package:streampath/data/local/film_catalog_store.dart';
 import 'package:streampath/data/models/app_language.dart';
 import 'package:streampath/data/models/film_catalog_item.dart';
 import 'package:streampath/data/models/film_metadata_edit.dart';
+import 'package:streampath/data/models/media_source.dart';
 import 'package:streampath/domain/services/film_catalog_image_cache.dart';
 import 'package:streampath/domain/services/film_metadata_artwork.dart';
 import 'package:streampath/domain/services/tmdb_metadata_service.dart';
@@ -60,6 +61,287 @@ void main() {
         );
       }
     }
+  });
+
+  testWidgets('季集页按文件选择、批量编号、逐行预览并统一保存', (tester) async {
+    const longFolder =
+        'TV/动画归档与版本管理/进击的巨人特别篇与附赠影像整理目录/'
+        '原盘与重制版分集资料/保留字幕与音轨说明的完整文件路径';
+    await tester.binding.setSurfaceSize(const Size(620, 820));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final dir = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('episode-editor-'),
+    ))!;
+    final store = (await tester.runAsync(
+      () => FilmCatalogStore.open(p.join(dir.path, 'catalog.db')),
+    ))!;
+    final tmdb = TmdbMetadataService();
+    final catalog = FilmCatalogController(
+      store: store,
+      tmdb: tmdb,
+      images: FilmCatalogImageCache(Directory(p.join(dir.path, 'cache')), tmdb),
+      sourceFor: (_) => throw UnimplementedError(),
+      ownsResources: false,
+    );
+    addTearDown(() async {
+      catalog.dispose();
+      tmdb.close();
+      await store.close();
+      await dir.delete(recursive: true);
+    });
+    final rows = (await tester.runAsync(() async {
+      final rootId = await store.addRoot(
+        sourceId: 'local',
+        kind: MediaSourceKind.local,
+        path: 'TV',
+        type: FilmMediaType.tv,
+        name: 'Source A',
+      );
+      final root = (await store.root(rootId))!;
+      final generation = await store.beginScan(rootId);
+      await store.stage(root, generation, [
+        for (final name in [
+          '01-A.mkv',
+          '01-B.mkv',
+          '02.mkv',
+          'Special.mkv',
+          'Unmapped.mkv',
+        ])
+          FilmScanEntry(
+            path: '$longFolder/$name',
+            parentPath: longFolder,
+            name: name,
+            mediaKind: 'video',
+          ),
+      ]);
+      await store.commitScan(rootId, generation, cancelled: () => false);
+      await store.bind(
+        await store.resources(),
+        FilmWork(
+          type: FilmMediaType.tv,
+          tmdbId: 77,
+          title: 'Show',
+          originalTitle: 'Show',
+          overview: '',
+          language: 'zh-CN',
+          metadata: const {},
+        ),
+      );
+      final rows = {for (final r in await store.resources()) r.name: r};
+      await store.mapEpisodes({
+        rows['01-A.mkv']!: (1, 1),
+        rows['01-B.mkv']!: (1, 1),
+        rows['02.mkv']!: (2, 1),
+        rows['Special.mkv']!: (0, 1),
+      }, origin: 'filename');
+      return rows;
+    }))!;
+    final a = rows['01-A.mkv']!.id;
+    final b = rows['01-B.mkv']!.id;
+    final target = FilmMetadataTarget.resource(a);
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: AppLanguage.simplifiedChinese.locale,
+        supportedLocales: AppLanguage.values.map((e) => e.locale),
+        localizationsDelegates: const [
+          AppLocalizations.delegate,
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
+        theme: AppTheme.dark(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(1.5)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showFilmMetadataEditor(context, catalog, target),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    final list = find.byKey(const Key('episode-mapping-list'));
+    final seasonFilter = find.byKey(const Key('episode-mapping-season-filter'));
+    final search = find.byKey(const Key('episode-mapping-search'));
+    final searchHint = find.descendant(
+      of: search,
+      matching: find.text('搜索文件名或路径'),
+    );
+    Future<void> listStart() async {
+      tester.widget<CustomScrollView>(list).controller!.jumpTo(0);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> reveal(Finder finder) async {
+      if (finder.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          finder,
+          80,
+          scrollable: find
+              .descendant(of: list, matching: find.byType(Scrollable))
+              .first,
+        );
+      }
+      await tester.ensureVisible(finder);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> openMapping() async {
+      await tester.tap(find.text('Open'));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('edit-resource-episode-mapping')));
+      await settle(tester);
+      expect(
+        find.text('已选 1 · 已修改 0'),
+        findsOneWidget,
+        reason: tester
+            .widgetList<Text>(find.byType(Text))
+            .map((t) => t.data)
+            .toList()
+            .toString(),
+      );
+      await reveal(find.text('01-A.mkv'));
+      expect(find.text('01-A.mkv'), findsOneWidget);
+      expect(find.text('01-B.mkv'), findsNothing);
+      await listStart();
+    }
+
+    Finder select(int id) =>
+        find.byKey(ValueKey(('episode-mapping-select', id)));
+    Finder rowEpisode(int id, int? revision) =>
+        find.byKey(ValueKey(('episode-mapping-episode', id, revision)));
+    Future<void> tap(Finder finder) async {
+      await reveal(finder);
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> enter(Finder finder, String value) async {
+      await reveal(finder);
+      await tester.enterText(finder, value);
+      await tester.pumpAndSettle();
+    }
+
+    await openMapping();
+    for (final size in [const Size(1018, 982), const Size(620, 820)]) {
+      await tester.binding.setSurfaceSize(size);
+      await tester.pumpAndSettle();
+      expect(find.text('当前季'), findsNothing);
+      final searchRect = tester.getRect(search);
+      final hintRect = tester.getRect(searchHint);
+      expect(searchRect.contains(hintRect.topLeft), isTrue);
+      expect(searchRect.contains(hintRect.bottomRight), isTrue);
+      final hintColor = tester.widget<Text>(searchHint).style?.color;
+      expect(
+        hintColor,
+        Theme.of(tester.element(search)).inputDecorationTheme.hintStyle?.color,
+      );
+      expect(hintColor, isNot(Colors.white));
+      final row = find.byKey(ValueKey(('episode-mapping-row', a)));
+      final episodeField = rowEpisode(a, null);
+      await reveal(episodeField);
+      final path = find.descendant(
+        of: row,
+        matching: find.text('Source A · $longFolder/01-A.mkv'),
+      );
+      final label = find.descendant(of: row, matching: find.text('目标集号'));
+      expect(
+        tester.getTopLeft(label).dy - tester.getRect(path).bottom,
+        greaterThanOrEqualTo(12),
+      );
+      expect(
+        tester.getTopLeft(episodeField).dy - tester.getRect(label).bottom,
+        greaterThanOrEqualTo(6),
+      );
+      expect(tester.widget<Text>(path).maxLines, 2);
+      await listStart();
+    }
+    final hintAnimation = find.descendant(
+      of: find.ancestor(
+        of: searchHint,
+        matching: find.byWidgetPredicate(
+          (widget) => widget is AnimatedOpacity && widget.child is Text,
+        ),
+      ),
+      matching: find.byType(FadeTransition),
+    );
+    double hintOpacity() =>
+        tester.widget<FadeTransition>(hintAnimation).opacity.value;
+    expect(hintOpacity(), 1);
+    await tester.tap(search);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 75));
+    expect(hintOpacity(), inExclusiveRange(0, 1));
+    await tester.pumpAndSettle();
+    expect(hintOpacity(), 0);
+    tester.widget<TextField>(search).focusNode!.unfocus();
+    await tester.pumpAndSettle();
+    expect(hintOpacity(), 1);
+    await tap(seasonFilter);
+    await tap(find.text('全部季').hitTestable());
+    await enter(search, '01-');
+    await tap(select(a));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tap(select(b));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    expect(find.text('已选 2 · 已修改 0'), findsOneWidget);
+    await tap(find.text('批量编号'));
+    await enter(find.byKey(const Key('episode-mapping-batch-season')), '2');
+    await enter(find.byKey(const Key('episode-mapping-batch-episode')), '1');
+    await tap(find.text('按列表顺序连续编号'));
+    expect(find.text('已选 2 · 已修改 2'), findsOneWidget);
+    await listStart();
+    await reveal(find.text('目标集将有 2 个文件'));
+    expect(find.text('目标集将有 2 个文件'), findsOneWidget);
+    await enter(rowEpisode(b, 1), '0');
+    expect(find.text('编号无效'), findsOneWidget);
+    await enter(rowEpisode(b, 1), '5');
+    expect((await tester.runAsync(() => store.resource(a)))!.season, 1);
+    await listStart();
+    await enter(search, '02.mkv');
+    await tap(find.text('只看已修改'));
+    expect(find.text('已选 0 · 已修改 2'), findsOneWidget);
+    await reveal(find.text('01-A.mkv'));
+    expect(find.text('01-A.mkv'), findsOneWidget);
+    expect(find.text('02.mkv'), findsNothing);
+    await tap(find.text('基本资料'));
+    await enter(find.byKey(const ValueKey('metadata:title')), 'Updated show');
+    await tester.tap(find.text('保存'));
+    await settle(tester);
+    final resultA = (await tester.runAsync(() => store.resource(a)))!;
+    final resultB = (await tester.runAsync(() => store.resource(b)))!;
+    expect((resultA.season, resultA.episode), (2, 1));
+    expect((resultB.season, resultB.episode), (2, 5));
+    expect(
+      (await tester.runAsync(() => store.work(resultA.workId!)))!.title,
+      'Updated show',
+    );
+    expect(
+      (await tester.runAsync(
+        () => store.resource(rows['Special.mkv']!.id),
+      ))!.season,
+      0,
+    );
+    expect(
+      (await tester.runAsync(
+        () => store.resource(rows['Unmapped.mkv']!.id),
+      ))!.episode,
+      isNull,
+    );
+    await openMapping();
+    await enter(rowEpisode(a, null), '10');
+    await tap(find.text('取消'));
+    await tap(find.text('放弃'));
+    await settle(tester);
+    expect((await tester.runAsync(() => store.resource(a)))!.episode, 1);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   for (final language in AppLanguage.values) {

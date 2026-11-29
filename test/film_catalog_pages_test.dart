@@ -783,7 +783,9 @@ void main() {
     await tester.tap(officialCard, buttons: kSecondaryMouseButton);
     await settle();
     await tester.pumpAndSettle();
-    expect(find.text('调整季集'), findsOneWidget);
+    expect(find.text('调整季集'), findsNothing);
+    expect(find.text('选择此集'), findsNothing);
+    expect(find.text('编辑元数据…'), findsOneWidget);
     await tester.tap(find.text('查看来源信息'));
     await settle();
     await tester.pumpAndSettle();

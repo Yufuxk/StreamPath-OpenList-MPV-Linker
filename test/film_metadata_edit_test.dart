@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:streampath/data/local/film_catalog_store.dart';
 import 'package:streampath/data/models/film_catalog_item.dart';
+import 'package:streampath/data/models/media_connection.dart';
 import 'package:streampath/data/models/film_metadata_edit.dart';
 import 'package:streampath/data/models/film_playlist.dart';
 import 'package:streampath/data/models/media_source.dart';
@@ -80,6 +81,116 @@ void main() {
     await store.close();
     await temp.delete(recursive: true);
   });
+
+  test('作品资料、人工季集和固定播放列表成员一起保存，旧草稿整批回滚', () async {
+    final a = resources.first, b = resources.last;
+    final list = await store.createPlaylist(
+      'List',
+      'dav',
+      MediaSourceKind.webdav,
+      'TV',
+      FilmPlaylistScope.resource(a),
+    );
+    final before = (await store.playlistSnapshot(list)).entries.single;
+    final snapshot = await store.metadataSnapshot(
+      FilmMetadataTarget.work(work.id),
+    );
+    await store.mapEpisodes({b: (1, 4)});
+    await expectLater(
+      store.saveMetadata(
+        snapshot,
+        {'title': 'Edited'},
+        episodeMappings: {a: (0, 10), b: (2, 1)},
+      ),
+      throwsA(
+        isA<FilmCatalogException>().having((e) => e.code, 'code', 'staleMatch'),
+      ),
+    );
+    expect((await store.work(work.id))!.title, work.title);
+    expect((await store.resource(a.id))!.season, 1);
+    final liveB = (await store.resource(b.id))!;
+    expect(liveB.episode, 4);
+    await store.saveMetadata(
+      snapshot,
+      {'title': 'Edited'},
+      episodeMappings: {a: (0, 10), liveB: (2, 1)},
+    );
+    expect((await store.work(work.id))!.title, 'Edited');
+    final updatedA = (await store.resource(a.id))!;
+    final updatedB = (await store.resource(b.id))!;
+    expect(
+      (updatedA.season, updatedA.episode, updatedA.mappingOrigin),
+      (0, 10, 'manual'),
+    );
+    expect(
+      (updatedB.season, updatedB.episode, updatedB.mappingOrigin),
+      (2, 1, 'manual'),
+    );
+    final member = (await store.playlistSnapshot(list)).entries.single;
+    expect((member.id, member.season, member.episode), (before.id, 0, 10));
+    expect(member.pinnedPath, before.pinnedPath);
+  });
+
+  for (final kind in [MediaSourceKind.jellyfin, MediaSourceKind.emby]) {
+    test('$kind 同作品同步保留人工季集，其他版本仍使用服务器编号', () async {
+      final config = MediaConnection(
+        id: 'server',
+        kind: kind,
+        name: 'Server',
+        url: 'http://localhost',
+      );
+      final root = (await store.serverRoots(config))[FilmMediaType.tv]!;
+      final serverWorkId = await store.saveServerWork(config, 'host', {
+        'Id': 'show',
+        'Name': 'Show',
+      }, FilmMediaType.tv);
+      Future<void> sync(int episode, int workId) async {
+        final generation = await store.beginScan(root.id);
+        await store.saveServerResources(config, root, generation, {
+          'Id': 'episode',
+          'Name': 'Episode',
+          'ParentIndexNumber': 1,
+          'IndexNumber': episode,
+          'MediaSources': [
+            {'Id': 'a', 'Container': 'mkv'},
+            {'Id': 'b', 'Container': 'mkv'},
+          ],
+        }, workId);
+        await store.commitScan(root.id, generation, cancelled: () => false);
+      }
+
+      await sync(2, serverWorkId);
+      final rows = await store.resources(workId: serverWorkId);
+      final target = await store.metadataSnapshot(
+        FilmMetadataTarget.work(serverWorkId),
+      );
+      await store.saveMetadata(
+        target,
+        {},
+        episodeMappings: {rows.first: (0, 8)},
+      );
+      await sync(3, serverWorkId);
+      final a = (await store.resource(rows.first.id))!;
+      final b = (await store.resource(rows.last.id))!;
+      expect((a.season, a.episode, a.mappingOrigin), (0, 8, 'manual'));
+      expect((b.season, b.episode, b.mappingOrigin), (1, 3, 'server'));
+      final other = await store.saveServerWork(config, 'host', {
+        'Id': 'other',
+        'Name': 'Other',
+      }, FilmMediaType.tv);
+      await sync(4, other);
+      final rebound = (await store.resource(a.id))!;
+      expect(
+        (
+          rebound.workId,
+          rebound.season,
+          rebound.episode,
+          rebound.mappingOrigin,
+        ),
+        (other, 1, 4, 'server'),
+      );
+    });
+  }
 
   test('人工字段保护、来源更新及逐项恢复', () async {
     final target = FilmMetadataTarget.work(work.id);

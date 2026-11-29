@@ -2253,17 +2253,24 @@ class FilmCatalogStore extends ChangeNotifier {
 
   Future<void> _checkResource(
     DatabaseExecutor txn,
-    FilmResource snapshot,
-  ) async {
-    final rows = await txn.query(
-      'resources',
-      columns: ['id'],
-      where: 'id = ? AND root_id = ? AND path_key = ? AND binding_version = ?',
-      whereArgs: [
+    FilmResource snapshot, {
+    bool requireCurrentEpisode = false,
+  }) async {
+    final rows = await txn.rawQuery(
+      '''SELECT r.id FROM resources r JOIN catalog_roots c ON c.id = r.root_id
+      WHERE r.id = ? AND r.root_id = ? AND r.path_key = ? AND r.binding_version = ?
+      ${requireCurrentEpisode ? '''AND r.work_id = ? AND r.season_number IS ?
+      AND r.episode_number IS ? AND r.availability = 'present' AND c.media_type = 'tv' AND $_rootEnabledSql''' : ''}''',
+      [
         snapshot.id,
         snapshot.rootId,
         snapshot.pathKey,
         snapshot.bindingVersion,
+        if (requireCurrentEpisode) ...[
+          snapshot.workId,
+          snapshot.season,
+          snapshot.episode,
+        ],
       ],
     );
     if (rows.isEmpty) throw const FilmCatalogException('staleMatch');
@@ -2476,33 +2483,48 @@ class FilmCatalogStore extends ChangeNotifier {
     Map<FilmResource, (int, int)> mappings, {
     String origin = 'manual',
   }) async {
-    await _db.transaction((txn) async {
-      for (final entry in mappings.entries) {
-        final resource = entry.key;
-        await _checkResource(txn, resource);
-        if (resource.type != FilmMediaType.tv || resource.workId == null) {
-          throw const FilmCatalogException('wrongMediaType');
-        }
-        if (entry.value.$1 < 0 || entry.value.$2 <= 0) {
-          throw const FilmCatalogException('invalidEpisode');
-        }
-        await txn.update(
-          'resources',
-          {
-            'season_number': entry.value.$1,
-            'episode_number': entry.value.$2,
-            'episode_mapping_origin': origin,
-            'binding_version': resource.bindingVersion + 1,
-          },
-          where: 'id = ?',
-          whereArgs: [resource.id],
-        );
-      }
-    });
+    await _db.transaction(
+      (txn) => _writeEpisodeMappings(txn, mappings, origin: origin),
+    );
     for (final source in mappings.keys.map((r) => r.sourceId).toSet()) {
       await reconcilePlaylists(sourceId: source);
     }
     notifyListeners();
+  }
+
+  Future<void> _writeEpisodeMappings(
+    DatabaseExecutor txn,
+    Map<FilmResource, (int, int)> mappings, {
+    String origin = 'manual',
+    int? editorWorkId,
+  }) async {
+    for (final entry in mappings.entries) {
+      final resource = entry.key;
+      await _checkResource(
+        txn,
+        resource,
+        requireCurrentEpisode: editorWorkId != null,
+      );
+      if (resource.type != FilmMediaType.tv ||
+          resource.workId == null ||
+          editorWorkId != null && resource.workId != editorWorkId) {
+        throw const FilmCatalogException('wrongMediaType');
+      }
+      if (entry.value.$1 < 0 || entry.value.$2 <= 0) {
+        throw const FilmCatalogException('invalidEpisode');
+      }
+      await txn.update(
+        'resources',
+        {
+          'season_number': entry.value.$1,
+          'episode_number': entry.value.$2,
+          'episode_mapping_origin': origin,
+          'binding_version': resource.bindingVersion + 1,
+        },
+        where: 'id = ?',
+        whereArgs: [resource.id],
+      );
+    }
   }
 
   /// 把疑似误配的自动绑定退回待整理；人工作品与人工季集保持原样。

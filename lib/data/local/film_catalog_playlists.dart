@@ -499,73 +499,81 @@ extension FilmCatalogPlaylists on FilmCatalogStore {
 
   /// 只补齐新增成员，用户排除及已有顺序具有优先权。
   Future<void> reconcilePlaylists({String? sourceId}) async {
+    final changed = await _db.transaction(
+      (txn) => _reconcilePlaylists(txn, sourceId),
+    );
+    if (changed) _changed();
+  }
+
+  Future<bool> _reconcilePlaylists(
+    DatabaseExecutor txn,
+    String? sourceId,
+  ) async {
     var changed = false;
-    await _db.transaction((txn) async {
-      final lists = await txn.query(
-        'film_playlists',
-        where: "kind='custom'${sourceId == null ? '' : ' AND source_id=?'}",
-        whereArgs: [?sourceId],
+    final lists = await txn.query(
+      'film_playlists',
+      where: "kind='custom'${sourceId == null ? '' : ' AND source_id=?'}",
+      whereArgs: [?sourceId],
+    );
+    for (final list in lists) {
+      final source = list['source_id'] as String;
+      if (list['server_identity'] !=
+          await _playlistServerIdentity(txn, source)) {
+        continue;
+      }
+      // 固定资源后来取得季集身份时仍保留版本和位置。
+      final pinned = await txn.query(
+        'film_playlist_items',
+        where: 'playlist_id=? AND pinned_path IS NOT NULL',
+        whereArgs: [list['id']],
       );
-      for (final list in lists) {
-        final source = list['source_id'] as String;
-        if (list['server_identity'] !=
-            await _playlistServerIdentity(txn, source)) {
-          continue;
-        }
-        // 固定资源后来取得季集身份时仍保留版本和位置。
-        final pinned = await txn.query(
-          'film_playlist_items',
-          where: 'playlist_id=? AND pinned_path IS NOT NULL',
-          whereArgs: [list['id']],
-        );
-        if (pinned.isNotEmpty) {
-          final resources = {
-            for (final r in await _playlistResources(txn, source)) r.path: r,
-          };
-          for (final item in pinned) {
-            final r = resources[item['pinned_path']];
-            if (r != null && item['target_key'] != _playlistTarget(r)) {
-              await txn.update(
-                'film_playlist_items',
-                {
-                  'target_key': _playlistTarget(r),
-                  'work_id': r.workId,
-                  'season_number': r.season,
-                  'episode_number': r.episode,
-                },
-                where: 'id=?',
-                whereArgs: [item['id']],
-              );
-              changed = true;
-            }
+      if (pinned.isNotEmpty) {
+        final resources = {
+          for (final r in await _playlistResources(txn, source)) r.path: r,
+        };
+        for (final item in pinned) {
+          final r = resources[item['pinned_path']];
+          if (r != null && item['target_key'] != _playlistTarget(r)) {
+            await txn.update(
+              'film_playlist_items',
+              {
+                'target_key': _playlistTarget(r),
+                'work_id': r.workId,
+                'season_number': r.season,
+                'episode_number': r.episode,
+              },
+              where: 'id=?',
+              whereArgs: [item['id']],
+            );
+            changed = true;
           }
-          changed =
-              await _deduplicatePlaylist(txn, list['id'] as String) || changed;
         }
-        for (final scope in await txn.query(
-          'film_playlist_scopes',
-          where: 'playlist_id=?',
-          whereArgs: [list['id']],
-          orderBy: 'position',
+        changed =
+            await _deduplicatePlaylist(txn, list['id'] as String) || changed;
+      }
+      for (final scope in await txn.query(
+        'film_playlist_scopes',
+        where: 'playlist_id=?',
+        whereArgs: [list['id']],
+        orderBy: 'position',
+      )) {
+        for (final group in await _playlistGroups(
+          txn,
+          source,
+          FilmPlaylistScope.work(
+            scope['work_id'] as int,
+            season: scope['season_number'] == -1
+                ? null
+                : scope['season_number'] as int,
+          ),
         )) {
-          for (final group in await _playlistGroups(
-            txn,
-            source,
-            FilmPlaylistScope.work(
-              scope['work_id'] as int,
-              season: scope['season_number'] == -1
-                  ? null
-                  : scope['season_number'] as int,
-            ),
-          )) {
-            changed =
-                await _appendPlaylistGroup(txn, list['id'] as String, group) ||
-                changed;
-          }
+          changed =
+              await _appendPlaylistGroup(txn, list['id'] as String, group) ||
+              changed;
         }
       }
-    });
-    if (changed) _changed();
+    }
+    return changed;
   }
 
   Future<FilmPlaylistSnapshot> playlistSnapshot(String id) async {

@@ -450,21 +450,20 @@ extension FilmCatalogServerData on FilmCatalogStore {
           }
         }
         if (resource['binding_origin'] != 'manual') {
+          final preserveEpisode =
+              resource['work_id'] == workId &&
+              resource['episode_mapping_origin'] == 'manual';
+          final hasEpisode = season != null && episode != null && episode > 0;
           await txn.update(
             'resources',
             {
               'work_id': workId,
               'binding_origin': 'server',
-              'season_number': season != null && episode != null && episode > 0
-                  ? season
-                  : null,
-              'episode_number': season != null && episode != null && episode > 0
-                  ? episode
-                  : null,
-              'episode_mapping_origin':
-                  season != null && episode != null && episode > 0
-                  ? 'server'
-                  : 'unset',
+              if (!preserveEpisode) ...{
+                'season_number': hasEpisode ? season : null,
+                'episode_number': hasEpisode ? episode : null,
+                'episode_mapping_origin': hasEpisode ? 'server' : 'unset',
+              },
             },
             where: 'id=?',
             whereArgs: [resource['id']],
