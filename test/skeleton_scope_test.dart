@@ -55,7 +55,7 @@ void main() {
         .widget<Opacity>(
           find.ancestor(
             of: find.byType(_StateProbe),
-            matching: find.byType(Opacity),
+            matching: find.bySubtype<Opacity>(),
           ),
         )
         .opacity;

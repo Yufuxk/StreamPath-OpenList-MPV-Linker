@@ -1,6 +1,8 @@
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:streampath/data/local/film_catalog_store.dart';
@@ -121,6 +123,92 @@ void main() {
       }
       await tester.tap(poster.first);
       expect(opened, 1);
+    });
+  }
+
+  for (final opensSharedPoster in [true, false]) {
+    testWidgets('settled 60-poster wall keeps fractional hover motion '
+        'with a shared poster source = $opensSharedPoster', (tester) async {
+      tester.view.physicalSize = const Size(1600, 1000);
+      tester.view.devicePixelRatio = 1.25;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        frame(
+          FilmPosterGrid(
+            works: List.generate(
+              60,
+              (i) => FilmWork(
+                id: i + 1,
+                type: FilmMediaType.movie,
+                title: 'Poster ${i + 1}',
+                originalTitle: 'Poster ${i + 1}',
+                overview: '',
+                language: 'en',
+                year: 2026,
+              ),
+            ),
+            cache: images,
+            onOpen: (_) {},
+            onOpenPoster: opensSharedPoster ? (_, _) {} : null,
+            onMenu: (_, _) {},
+          ),
+        ),
+      );
+      final card = find.byType(FilmWorkCard).at(1);
+      final artwork = find.descendant(
+        of: card,
+        matching: find.byType(FilmArtwork),
+      );
+      final artworkState = tester.state(artwork);
+      final title = find.text('Poster 2');
+      final transform = find.descendant(
+        of: card,
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Transform && !widget.transformHitTests,
+        ),
+      );
+      final render = tester.renderObject<RenderTransform>(transform);
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(find.byType(CinematicSkeleton), findsWidgets);
+      expect(render.needsCompositing, isTrue);
+      await tester.pumpAndSettle();
+      expect(find.byType(CinematicSkeleton), findsNothing);
+      expect(tester.state(artwork), same(artworkState));
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+      final slot = tester.getRect(card);
+      final titleRect = tester.getRect(title);
+      final coverRect = tester.getRect(artwork);
+      for (final hovered in [true, false, true, false]) {
+        await mouse.moveTo(hovered ? coverRect.center : Offset.zero);
+        var previousWidth = tester.getRect(artwork).width;
+        for (var i = 0; i < 14; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(render.needsCompositing, isFalse);
+          expect(tester.getRect(card), slot);
+          expect(tester.getRect(title), titleRect);
+          final width = tester.getRect(artwork).width;
+          expect(
+            width,
+            hovered
+                ? greaterThanOrEqualTo(previousWidth)
+                : lessThanOrEqualTo(previousWidth),
+          );
+          previousWidth = width;
+        }
+        expect(
+          previousWidth,
+          closeTo(
+            coverRect.width * (hovered ? AppTheme.posterHoverScale : 1),
+            .001,
+          ),
+        );
+      }
     });
   }
 

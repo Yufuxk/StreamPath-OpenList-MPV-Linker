@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import '../theme/app_theme.dart';
 import 'cinematic_states.dart';
@@ -197,7 +198,7 @@ class SkeletonRegion extends StatelessWidget {
               excluding: progress != 1,
               child: IgnorePointer(
                 ignoring: progress != 1,
-                child: Opacity(opacity: opacity, child: child),
+                child: _SkeletonOpacity(opacity: opacity, child: child),
               ),
             ),
             if (progress != 1)
@@ -217,6 +218,23 @@ class SkeletonRegion extends StatelessWidget {
       },
     );
   }
+}
+
+class _SkeletonOpacity extends Opacity {
+  const _SkeletonOpacity({required super.opacity, super.child});
+
+  @override
+  RenderOpacity createRenderObject(BuildContext context) =>
+      _RenderSkeletonOpacity(opacity: opacity);
+}
+
+class _RenderSkeletonOpacity extends RenderOpacity {
+  _RenderSkeletonOpacity({required super.opacity});
+
+  // 渐显结束后用父层绘制正文，让海报位移保留亚像素精度。
+  @override
+  bool get alwaysNeedsCompositing =>
+      opacity < 1 && super.alwaysNeedsCompositing;
 }
 
 /// 骨架覆盖局部区域时，整张卡片的操作仍随正文一同启用。

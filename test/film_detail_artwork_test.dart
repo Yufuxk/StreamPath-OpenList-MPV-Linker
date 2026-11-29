@@ -807,7 +807,10 @@ void main() {
       tester
           .widget<Opacity>(
             find
-                .descendant(of: movieHeading, matching: find.byType(Opacity))
+                .descendant(
+                  of: movieHeading,
+                  matching: find.bySubtype<Opacity>(),
+                )
                 .first,
           )
           .opacity,
@@ -845,7 +848,10 @@ void main() {
       tester
           .widget<Opacity>(
             find
-                .descendant(of: movieHeading, matching: find.byType(Opacity))
+                .descendant(
+                  of: movieHeading,
+                  matching: find.bySubtype<Opacity>(),
+                )
                 .first,
           )
           .opacity,
@@ -3531,7 +3537,9 @@ void main() {
     final region = find.byKey(const Key('film-skeleton-logo'));
     final opacity = tester
         .widget<Opacity>(
-          find.descendant(of: region, matching: find.byType(Opacity)).first,
+          find
+              .descendant(of: region, matching: find.bySubtype<Opacity>())
+              .first,
         )
         .opacity;
     expect(
