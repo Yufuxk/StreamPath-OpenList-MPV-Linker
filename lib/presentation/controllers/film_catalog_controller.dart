@@ -753,28 +753,37 @@ class FilmCatalogController extends ChangeNotifier {
   Future<bool> run(
     Future<void> Function() action, {
     bool clearError = true,
+    ValueChanged<String>? onError,
   }) async {
-    if (clearError) {
+    if (clearError && onError == null) {
       error = null;
       _notify();
     }
+    void report(String code) {
+      if (onError == null) {
+        error = code;
+      } else {
+        onError(code);
+      }
+    }
+
     try {
       await action();
       return true;
     } on FilmCatalogException catch (e) {
-      error = e.code;
+      report(e.code);
       return false;
     } on AppException {
-      error = 'sourceUnavailable';
+      report('sourceUnavailable');
       return false;
     } on FileSystemException {
-      error = 'catalogStorageFailed';
+      report('catalogStorageFailed');
       return false;
     } on DatabaseException {
-      error = 'catalogStorageFailed';
+      report('catalogStorageFailed');
       return false;
     } finally {
-      _notify();
+      if (onError == null) _notify();
     }
   }
 

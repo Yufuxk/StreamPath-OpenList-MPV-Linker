@@ -18,6 +18,7 @@ import '../models/film_watch_state.dart';
 import '../models/film_extra.dart';
 import '../../domain/services/film_extra_classifier.dart';
 import '../../core/utils/video_filename_parser.dart';
+import '../../core/utils/file_sort.dart';
 import '../models/video_queue.dart';
 import '../models/film_collection.dart';
 import '../models/media_connection.dart';
@@ -1499,7 +1500,7 @@ class FilmCatalogStore extends ChangeNotifier {
   static const _resourceSelect =
       '''SELECT r.*, v.family_key AS version_key, v.family_name AS version_name, c.source_id, c.source_kind,
       $_resourceTypeSql AS media_type, c.root_path, c.display_name, c.media_type AS root_mode,
-      w.title AS matched_title, w.year AS matched_year FROM resources r
+      w.title AS matched_title, w.year AS matched_year, w.tmdb_id AS matched_tmdb_id FROM resources r
       JOIN catalog_roots c ON c.id = r.root_id
       LEFT JOIN works w ON w.id = r.work_id
       LEFT JOIN film_resource_versions v ON v.resource_id = r.id''';
@@ -1653,19 +1654,149 @@ class FilmCatalogStore extends ChangeNotifier {
     }
   }
 
-  Future<int> pendingCount({String? sourceId, int? rootId}) async =>
-      (await _db.rawQuery(
-            '''SELECT COUNT(*) AS count FROM resources r
-      JOIN catalog_roots c ON c.id = r.root_id
-      LEFT JOIN works w ON w.id = r.work_id
-      WHERE $_pendingResourceSql
-      AND r.availability = 'present'
-      AND $_rootEnabledSql
-      ${sourceId == null ? '' : 'AND c.source_id = ?'}
-      ${rootId == null ? '' : 'AND c.id = ?'}''',
-            [?sourceId, ?rootId],
-          )).single['count']
-          as int;
+  Future<int> pendingCount({String? sourceId, int? rootId}) async {
+    final page = await pendingResources(
+      sourceId: sourceId,
+      rootId: rootId,
+      limit: 0,
+    );
+    return page.total;
+  }
+
+  /// 计数和分页共用同一快照和目录排除规则。
+  Future<
+    ({
+      int total,
+      Map<FilmPendingReason, int> counts,
+      int filteredTotal,
+      List<FilmResource> rows,
+      List<FilmResource> selected,
+    })
+  >
+  pendingResources({
+    String? sourceId,
+    int? rootId,
+    required int limit,
+    String query = '',
+    FilmPendingReason? reason,
+    FilmPendingSort sort = FilmPendingSort.catalog,
+    Set<int> selectedIds = const {},
+  }) => _db.transaction((txn) async {
+    final needle = query.trim().toLowerCase();
+    final counts = {for (final value in FilmPendingReason.values) value: 0};
+    var total = 0;
+    var filteredTotal = 0;
+    var afterId = 0;
+    final page =
+        <({int id, String name, String directory, FilmPendingReason reason})>[];
+    final selected = <int>[];
+    const batchSize = 512;
+    while (true) {
+      final rows = await txn.rawQuery(
+        '''SELECT r.id, r.name, r.parent_path, r.work_id, r.review_required,
+          r.season_number, $_resourceTypeSql AS media_type, c.display_name,
+          r.relative_path, w.title, w.original_title
+        FROM resources r JOIN catalog_roots c ON c.id = r.root_id
+        LEFT JOIN works w ON w.id = r.work_id
+        WHERE $_pendingResourceSql AND r.availability = 'present'
+          AND $_rootEnabledSql AND r.id > ?
+          ${sourceId == null ? '' : 'AND c.source_id = ?'}
+          ${rootId == null ? '' : 'AND c.id = ?'}
+        ORDER BY r.id LIMIT $batchSize''',
+        [afterId, ?sourceId, ?rootId],
+      );
+      for (final row in rows) {
+        final id = row['id'] as int;
+        final parent = row['parent_path'] as String;
+        if (FilmExtraClassifier.excludedPath(parent)) continue;
+        final name = row['name'] as String;
+        final root = row['display_name'] as String;
+        if (needle.isNotEmpty &&
+            ![
+              name,
+              row['relative_path'],
+              root,
+              row['title'],
+              row['original_title'],
+            ].whereType<String>().any(
+              (s) => s.toLowerCase().contains(needle),
+            )) {
+          continue;
+        }
+        final unmatched = row['work_id'] == null;
+        final review = row['review_required'] == 1;
+        final episodes =
+            !unmatched &&
+            row['media_type'] == 'tv' &&
+            row['season_number'] == null;
+        total++;
+        if (unmatched) counts.update(FilmPendingReason.unmatched, (n) => n + 1);
+        if (review) counts.update(FilmPendingReason.review, (n) => n + 1);
+        if (episodes) counts.update(FilmPendingReason.episodes, (n) => n + 1);
+        if (!switch (reason) {
+          null => true,
+          FilmPendingReason.unmatched => unmatched,
+          FilmPendingReason.review => review,
+          FilmPendingReason.episodes => episodes,
+        }) {
+          continue;
+        }
+        filteredTotal++;
+        if (selectedIds.contains(id)) selected.add(id);
+        if (limit == 0 ||
+            sort == FilmPendingSort.catalog && page.length >= limit) {
+          continue;
+        }
+        page.add((
+          id: id,
+          name: name,
+          directory: '$root/$parent',
+          reason: unmatched
+              ? FilmPendingReason.unmatched
+              : review
+              ? FilmPendingReason.review
+              : FilmPendingReason.episodes,
+        ));
+      }
+      if (sort != FilmPendingSort.catalog) {
+        page.sort((a, b) {
+          final order = switch (sort) {
+            FilmPendingSort.name => naturalCompare(a.name, b.name),
+            FilmPendingSort.directory => naturalCompare(
+              a.directory,
+              b.directory,
+            ),
+            FilmPendingSort.reason => a.reason.index.compareTo(b.reason.index),
+            FilmPendingSort.catalog => 0,
+          };
+          return order != 0 ? order : a.id.compareTo(b.id);
+        });
+        if (page.length > limit) page.removeRange(limit, page.length);
+      }
+      if (rows.length < batchSize) break;
+      afterId = rows.last['id'] as int;
+    }
+    final ids = {...page.map((row) => row.id), ...selected}.toList();
+    final resources = <int, FilmResource>{};
+    for (var offset = 0; offset < ids.length; offset += batchSize) {
+      final batch = ids.skip(offset).take(batchSize).toList();
+      final rows = await txn.rawQuery(
+        '$_resourceSelect WHERE r.id IN (${List.filled(batch.length, '?').join(',')})',
+        batch,
+      );
+      for (final row in await _classifyExtraRows(rows, executor: txn)) {
+        final resource = FilmResource.fromRow(row);
+        resources[resource.id] = resource;
+      }
+    }
+    return (
+      total: total,
+      counts: counts,
+      filteredTotal: filteredTotal,
+      rows: [for (final row in page) resources[row.id]!],
+      selected: [for (final id in selected) resources[id]!],
+    );
+  });
 
   Future<FilmLibraryStatistics> statistics({String? sourceId}) async {
     final row = (await _db.rawQuery(
@@ -2478,20 +2609,25 @@ class FilmCatalogStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> confirmScrapeReview(FilmResource snapshot) async {
+  Future<void> confirmScrapeReview(FilmResource snapshot) =>
+      confirmScrapeReviews([snapshot]);
+
+  Future<void> confirmScrapeReviews(List<FilmResource> snapshots) async {
     await _db.transaction((txn) async {
-      await _checkResource(txn, snapshot);
-      final updated = await txn.update(
-        'resources',
-        {
-          'review_required': 0,
-          'binding_origin': 'manual',
-          'binding_version': snapshot.bindingVersion + 1,
-        },
-        where: 'id=? AND review_required=1 AND work_id IS NOT NULL',
-        whereArgs: [snapshot.id],
-      );
-      if (updated != 1) throw const FilmCatalogException('staleMatch');
+      for (final snapshot in snapshots) {
+        await _checkResource(txn, snapshot);
+        final updated = await txn.update(
+          'resources',
+          {
+            'review_required': 0,
+            'binding_origin': 'manual',
+            'binding_version': snapshot.bindingVersion + 1,
+          },
+          where: 'id=? AND review_required=1 AND work_id IS NOT NULL',
+          whereArgs: [snapshot.id],
+        );
+        if (updated != 1) throw const FilmCatalogException('staleMatch');
+      }
     });
     notifyListeners();
   }

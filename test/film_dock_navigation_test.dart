@@ -27,6 +27,7 @@ import 'package:streampath/presentation/widgets/film_artwork.dart';
 import 'package:streampath/presentation/widgets/film_shelf.dart';
 import 'package:streampath/presentation/widgets/file_tile.dart';
 import 'package:streampath/presentation/widgets/window_title_bar.dart';
+import 'package:streampath/presentation/widgets/transition_content.dart';
 
 import 'helpers/shell_test_app_state.dart';
 
@@ -254,26 +255,31 @@ void main() {
     );
     expect(dockCenter.dy, 360);
     expect(find.byKey(const Key('folders-search')), findsNothing);
-    final libraryHeader = tester.getRect(find.byType(AppBar));
-    final pendingHeader = Rect.fromLTWH(
-      libraryHeader.left,
-      libraryHeader.top,
-      libraryHeader.width,
-      48 + MediaQuery.paddingOf(tester.element(find.byType(AppBar))).top,
-    );
+    await tester.tap(find.byKey(const ValueKey('film-playlists-button')));
+    await settle();
+    final playlistHeader = tester.getRect(find.byType(AppBar));
+    final playlistBack = tester.getRect(find.byType(BackButton));
+    await tester.tap(find.byType(BackButton));
+    await settle();
     await tester.tap(find.byKey(const ValueKey('film-pending-button')));
     await settle();
     expect(find.byType(FilmPendingPage), findsOneWidget);
     expect(
+      find.ancestor(
+        of: find.byType(FilmPendingPage),
+        matching: find.byType(StreamPathTransitionContent),
+      ),
+      findsOneWidget,
+    );
+    expect(
       tester.getRect(find.byKey(const Key('film-library-background'))),
       const Rect.fromLTWH(0, 0, 1280, 720),
     );
-    expect(tester.getRect(find.byType(AppBar)), pendingHeader);
-    expect(find.byType(BackButton), findsNothing);
-    final pendingBack = find.byTooltip('返回');
-    expect(tester.getTopLeft(pendingBack).dx, greaterThanOrEqualTo(80));
-    final pendingHomeY = tester.getCenter(pendingBack).dy;
-    expect(pendingHomeY, pendingHeader.bottom + 40);
+    expect(tester.getRect(find.byType(AppBar)), playlistHeader);
+    final pendingBack = find.byType(BackButton);
+    expect(tester.getRect(pendingBack), playlistBack);
+    expect(find.widgetWithText(AppBar, '影视库'), findsNothing);
+    expect(find.widgetWithText(AppBar, '待整理'), findsOneWidget);
     await saveStartupFrame('pending');
     final customBackground = await tester.runAsync(() async {
       final recorder = ui.PictureRecorder();

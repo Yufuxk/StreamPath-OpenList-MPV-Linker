@@ -359,6 +359,11 @@ abstract final class SPIcons {
     fontFamily: _font,
     fontFamilyFallback: _fallback,
   );
+  static const radioOff = IconData(
+    0xECCA,
+    fontFamily: _font,
+    fontFamilyFallback: _fallback,
+  );
   static const blocked = IconData(
     0xF140,
     fontFamily: _font,

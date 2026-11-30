@@ -6,6 +6,10 @@ import 'video_playback_scope.dart';
 
 enum FilmMediaType { movie, tv }
 
+enum FilmPendingReason { unmatched, review, episodes }
+
+enum FilmPendingSort { catalog, name, directory, reason }
+
 enum FilmRootMode {
   movie(FilmMediaType.movie),
   tv(FilmMediaType.tv),
@@ -189,6 +193,7 @@ class FilmResource {
       reviewRequired = row['review_required'] == 1,
       matchedTitle = row['matched_title'] as String?,
       matchedYear = row['matched_year'] as int?,
+      matchedTmdbId = row['matched_tmdb_id'] as int?,
       season = row['season_number'] as int?,
       episode = row['episode_number'] as int?,
       versionKey = row['version_key'] as String?,
@@ -207,6 +212,7 @@ class FilmResource {
   final bool reviewRequired;
   final String? matchedTitle;
   final int? matchedYear;
+  final int? matchedTmdbId;
   final String sourceId, rootPath, rootName, path, pathKey, parentPath, name;
   final String mediaKind, availability, bindingOrigin, mappingOrigin;
   final MediaSourceKind sourceKind;
@@ -235,6 +241,8 @@ class FilmResource {
       type == FilmMediaType.movie && !isDisc && !isMovieMain;
 
   bool get isDisc => mediaKind == 'iso' || mediaKind == 'bdmv';
+  bool get needsPendingEpisodes =>
+      workId != null && type == FilmMediaType.tv && season == null;
   bool get canMarkWatched =>
       workId != null &&
       (isDisc ||

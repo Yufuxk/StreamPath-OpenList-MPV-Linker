@@ -1402,7 +1402,7 @@ void main() {
               );
             }
           }
-          final play = find.text(AppLocalizations(language).text('播放此文件'));
+          final play = find.byTooltip(AppLocalizations(language).text('播放此文件'));
           await tester.ensureVisible(play.first);
           await tester.tap(play.first);
           await tester.pump();

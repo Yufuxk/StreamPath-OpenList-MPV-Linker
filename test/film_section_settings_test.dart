@@ -26,12 +26,19 @@ class _GatedCatalog extends FilmCatalogController {
   Future<void> refresh({bool more = false, bool home = true}) =>
       refreshGate.future;
   @override
-  Future<bool> run(Future<void> Function() action, {bool clearError = true}) =>
-      super.run(() async {
-        await saveGate?.future;
-        if (failSave) throw const FilmCatalogException('catalogStorageFailed');
-        await action();
-      }, clearError: clearError);
+  Future<bool> run(
+    Future<void> Function() action, {
+    bool clearError = true,
+    ValueChanged<String>? onError,
+  }) => super.run(
+    () async {
+      await saveGate?.future;
+      if (failSave) throw const FilmCatalogException('catalogStorageFailed');
+      await action();
+    },
+    clearError: clearError,
+    onError: onError,
+  );
 }
 
 void main() {

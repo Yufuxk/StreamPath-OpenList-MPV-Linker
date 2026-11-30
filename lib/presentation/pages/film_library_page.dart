@@ -6,6 +6,7 @@ import 'film_library_shell.dart';
 import '../widgets/sp_menu.dart';
 import '../widgets/sp_controls.dart';
 import '../widgets/sp_control_bar.dart';
+import '../widgets/sp_search_field.dart';
 import '../widgets/sp_notice.dart';
 import 'film_related_page.dart';
 import 'film_featured_page.dart';
@@ -13,7 +14,6 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/models/film_catalog_item.dart';
@@ -394,42 +394,10 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                       SizedBox(
                         key: const ValueKey('film-library-search'),
                         width: widths[1],
-                        child: TextField(
-                          contextMenuBuilder: buildSPTextSelectionMenu,
-                          style: Theme.of(context).textTheme.bodySmall,
-                          expands: true,
-                          maxLines: null,
-                          textAlignVertical: TextAlignVertical.center,
-                          keyboardType: TextInputType.text,
-                          textInputAction: TextInputAction.search,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.singleLineFormatter,
-                          ],
+                        child: SPSearchField(
                           controller: _search,
-                          decoration: InputDecoration(
-                            hintText: context.l10n.text('搜索库内作品'),
-                            prefixIconConstraints: const BoxConstraints(
-                              minWidth: 40,
-                              minHeight: 40,
-                            ),
-                            prefixIcon: IconButton(
-                              iconSize: 18,
-                              constraints: const BoxConstraints.tightFor(
-                                width: 36,
-                                height: 36,
-                              ),
-                              style: const ButtonStyle(
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              ),
-                              icon: const Icon(SPIcons.search),
-                              onPressed: () {
-                                _showBrowse(true);
-                                c.query = _search.text;
-                                c.refresh(home: false);
-                              },
-                            ),
-                          ),
-                          onSubmitted: (value) {
+                          hintText: context.l10n.text('搜索库内作品'),
+                          onSearch: (value) {
                             _showBrowse(true);
                             c.query = value;
                             c.refresh(home: false);
