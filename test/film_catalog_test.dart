@@ -2928,7 +2928,7 @@ void main() {
       if (i != 1) {
         await store.bind(
           await store.resources(rootId: roots[i].id),
-          _work(roots[i].type, i + 1),
+          _work(roots[i].type!, i + 1),
         );
       }
     }

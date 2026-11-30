@@ -120,18 +120,35 @@ class FilmFileMetadata {
         : FilmImageReference('file', root.sourceId, path).encode();
   }
 
-  Future<FilmLocalMetadata?> load(FilmScanEntry entry, String language) async {
+  Future<FilmLocalMetadata?> load(
+    FilmScanEntry entry,
+    String language, {
+    FilmMediaType? episodeType,
+  }) async {
     if (root.sourceKind.isMediaServer) return null;
     final basename = p.posix.basenameWithoutExtension(entry.name);
     var directory = entry.parentPath;
+    var type = root.type;
     final itemNfo = await _find(directory, [
       '$basename.nfo',
-      if (root.type == FilmMediaType.movie) 'movie.nfo',
+      if (type == FilmMediaType.movie || type == null && episodeType == null)
+        'movie.nfo',
     ]);
     XmlElement? episodeNode;
+    XmlElement? node;
     String? workNfo = itemNfo;
-    if (root.type == FilmMediaType.tv) {
-      if (itemNfo != null) episodeNode = await _xml(itemNfo);
+    if (type == null && itemNfo != null) {
+      node = await _xml(itemNfo);
+      type = switch (node.name.local) {
+        'movie' => FilmMediaType.movie,
+        'tvshow' || 'episodedetails' => FilmMediaType.tv,
+        _ => throw const FilmCatalogException('invalidNfo'),
+      };
+    }
+    type ??= episodeType;
+    if (type == FilmMediaType.tv && node?.name.local != 'tvshow') {
+      if (itemNfo != null) episodeNode = node ?? await _xml(itemNfo);
+      node = null;
       workNfo = null;
       while (filmPathWithin(directory, root.path)) {
         workNfo = await _find(directory, ['tvshow.nfo']);
@@ -142,10 +159,9 @@ class FilmFileMetadata {
         if (directory == '.') directory = '';
       }
     }
-    if (workNfo == null) return null;
-    final node = await _xml(workNfo);
-    if (node.name.local !=
-        (root.type == FilmMediaType.movie ? 'movie' : 'tvshow')) {
+    if (workNfo == null || type == null) return null;
+    node ??= await _xml(workNfo);
+    if (node.name.local != (type == FilmMediaType.movie ? 'movie' : 'tvshow')) {
       throw const FilmCatalogException('invalidNfo');
     }
     final title = _text(node, 'title');
@@ -221,10 +237,10 @@ class FilmFileMetadata {
           ]);
     }
     final work = FilmWork(
-      type: root.type,
+      type: type,
       tmdbId: int.tryParse(provider['tmdb'] ?? '') ?? 0,
       identityKey:
-          'local:${root.sourceId}:$directory:${root.type == FilmMediaType.tv
+          'local:${root.sourceId}:$directory:${type == FilmMediaType.tv
               ? 'tvshow'
               : p.posix.basename(workNfo).toLowerCase() == 'movie.nfo'
               ? 'movie'
@@ -328,7 +344,7 @@ class FilmFileMetadata {
     final builder = XmlBuilder()
       ..processing('xml', 'version="1.0" encoding="UTF-8"');
     builder.element(
-      root.type == FilmMediaType.movie ? 'movie' : 'tvshow',
+      work.type == FilmMediaType.movie ? 'movie' : 'tvshow',
       nest: () {
         for (final field in {
           'title': work.title,
@@ -352,7 +368,7 @@ class FilmFileMetadata {
       },
     );
     var directory = seriesDirectory ?? resource.parentPath;
-    if (root.type == FilmMediaType.tv && seriesDirectory == null) {
+    if (work.type == FilmMediaType.tv && seriesDirectory == null) {
       var current = resource.parentPath;
       while (filmPathWithin(current, root.path)) {
         if (await _find(current, ['tvshow.nfo']) != null) {
@@ -364,7 +380,7 @@ class FilmFileMetadata {
         if (current == '.') current = '';
       }
     }
-    final basename = root.type == FilmMediaType.movie
+    final basename = work.type == FilmMediaType.movie
         ? p.posix.basenameWithoutExtension(resource.name)
         : 'tvshow';
     final prefix = directory.isEmpty ? '' : '$directory/';
@@ -376,7 +392,7 @@ class FilmFileMetadata {
     );
     if (poster != null) await create('${prefix}poster.jpg', poster);
     if (backdrop != null) await create('${prefix}fanart.jpg', backdrop);
-    if (root.type == FilmMediaType.tv &&
+    if (work.type == FilmMediaType.tv &&
         resource.season != null &&
         resource.episode != null &&
         seasonMetadata != null) {

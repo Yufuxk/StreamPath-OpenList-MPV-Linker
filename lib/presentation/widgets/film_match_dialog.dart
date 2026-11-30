@@ -47,6 +47,7 @@ class _FilmMatchDialogState extends State<FilmMatchDialog> {
   final _query = TextEditingController();
   final _id = TextEditingController();
   late FilmMatchHint _hint;
+  late FilmMediaType _type;
   List<FilmWork> _results = [];
   List<FilmResource> _resources = [];
   final Set<int> _selectedFiles = {};
@@ -61,6 +62,9 @@ class _FilmMatchDialogState extends State<FilmMatchDialog> {
   void initState() {
     super.initState();
     _hint = FilmCatalogMatcher.hint(widget.resource);
+    _type =
+        widget.resource.type ??
+        (_hint.episode == null ? FilmMediaType.movie : FilmMediaType.tv);
     _query.text = _hint.title;
     if (_hint.ids.length == 1) _id.text = _hint.ids.single.toString();
     _directory = widget.resource.parentPath;
@@ -95,7 +99,7 @@ class _FilmMatchDialogState extends State<FilmMatchDialog> {
     await _run(() async {
       final page = more ? _page + 1 : 1;
       final results = await widget.catalog.tmdb.search(
-        widget.resource.type,
+        _type,
         _query.text.trim(),
         await widget.catalog.store.language(),
         year: _hint.year,
@@ -118,10 +122,7 @@ class _FilmMatchDialogState extends State<FilmMatchDialog> {
       if (id == null || id <= 0) {
         throw const FilmCatalogException('invalidMetadata');
       }
-      final work = await widget.catalog.matcher.lookup(
-        widget.resource.type,
-        id,
-      );
+      final work = await widget.catalog.matcher.lookup(_type, id);
       if (mounted) {
         setState(() {
           _results = [work];
@@ -165,12 +166,16 @@ class _FilmMatchDialogState extends State<FilmMatchDialog> {
 
   Future<void> _save() async {
     final resources = _resources
-        .where((r) => _selectedFiles.contains(r.id))
+        .where(
+          (r) =>
+              _selectedFiles.contains(r.id) &&
+              (!_folder || r.type != FilmMediaType.movie),
+        )
         .toList();
     final ok = await _run(
       () => widget.catalog.matcher.confirm(
         resources,
-        widget.resource.type,
+        _selected!.type,
         _selected!.tmdbId,
         directoryPath: _folder ? _directory : null,
       ),
@@ -210,6 +215,34 @@ class _FilmMatchDialogState extends State<FilmMatchDialog> {
               ),
               if (_hint.conflicting) const AppText('文件与目录中的 TMDB ID 冲突，请人工确认'),
               const SizedBox(height: 12),
+              if (widget.resource.rootMode == FilmRootMode.mixed)
+                SPDropdownButtonFormField<FilmMediaType>(
+                  menuIcon: SPIcons.movies,
+                  initialValue: _type,
+                  decoration: const InputDecoration(label: AppText('作品类型')),
+                  items: const [
+                    DropdownMenuItem(
+                      value: FilmMediaType.movie,
+                      child: AppText('电影'),
+                    ),
+                    DropdownMenuItem(
+                      value: FilmMediaType.tv,
+                      child: AppText('剧集'),
+                    ),
+                  ],
+                  onChanged: _loading
+                      ? null
+                      : (type) {
+                          setState(() {
+                            _type = type!;
+                            _folder = false;
+                            _results = [];
+                            _selected = null;
+                            _more = false;
+                          });
+                          _scope();
+                        },
+                ),
               TextField(
                 contextMenuBuilder: buildSPTextSelectionMenu,
                 controller: _query,
@@ -264,7 +297,7 @@ class _FilmMatchDialogState extends State<FilmMatchDialog> {
                   onPressed: _loading ? null : () => _search(more: true),
                   label: const AppText('加载更多'),
                 ),
-              if (widget.resource.type == FilmMediaType.tv) ...[
+              if (_type == FilmMediaType.tv) ...[
                 const Divider(),
                 CheckboxListTile(
                   value: _folder,

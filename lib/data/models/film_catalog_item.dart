@@ -6,6 +6,15 @@ import 'video_playback_scope.dart';
 
 enum FilmMediaType { movie, tv }
 
+enum FilmRootMode {
+  movie(FilmMediaType.movie),
+  tv(FilmMediaType.tv),
+  mixed(null);
+
+  const FilmRootMode(this.type);
+  final FilmMediaType? type;
+}
+
 /// 影视库海报墙的排序字段。
 enum FilmCatalogSortMode { title, added, year, rating }
 
@@ -45,7 +54,7 @@ class FilmCatalogRoot {
       sourceId = row['source_id'] as String,
       sourceKind = MediaSourceKind.values.byName(row['source_kind'] as String),
       path = row['root_path'] as String,
-      type = FilmMediaType.values.byName(row['media_type'] as String),
+      mode = FilmRootMode.values.byName(row['media_type'] as String),
       displayName = row['display_name'] as String,
       enabled = row['enabled'] != 0,
       generation = row['scan_generation'] as int,
@@ -57,7 +66,9 @@ class FilmCatalogRoot {
   final String sourceId;
   final MediaSourceKind sourceKind;
   final String path;
-  final FilmMediaType type;
+  final FilmRootMode mode;
+  FilmMediaType? get type => mode.type;
+  bool get isMixed => mode == FilmRootMode.mixed;
   final String displayName;
   final bool enabled;
   final int generation;
@@ -158,7 +169,12 @@ class FilmResource {
       rootId = row['root_id'] as int,
       sourceId = row['source_id'] as String,
       sourceKind = MediaSourceKind.values.byName(row['source_kind'] as String),
-      type = FilmMediaType.values.byName(row['media_type'] as String),
+      type = (row['media_type'] as String?) == null
+          ? null
+          : FilmMediaType.values.byName(row['media_type'] as String),
+      rootMode = FilmRootMode.values.byName(
+        (row['root_mode'] ?? row['media_type']) as String,
+      ),
       rootPath = row['root_path'] as String,
       rootName = row['display_name'] as String,
       path = row['relative_path'] as String,
@@ -170,6 +186,9 @@ class FilmResource {
       workId = row['work_id'] as int?,
       bindingOrigin = row['binding_origin'] as String,
       bindingVersion = row['binding_version'] as int,
+      reviewRequired = row['review_required'] == 1,
+      matchedTitle = row['matched_title'] as String?,
+      matchedYear = row['matched_year'] as int?,
       season = row['season_number'] as int?,
       episode = row['episode_number'] as int?,
       versionKey = row['version_key'] as String?,
@@ -185,10 +204,14 @@ class FilmResource {
       );
 
   final int id, rootId, bindingVersion;
+  final bool reviewRequired;
+  final String? matchedTitle;
+  final int? matchedYear;
   final String sourceId, rootPath, rootName, path, pathKey, parentPath, name;
   final String mediaKind, availability, bindingOrigin, mappingOrigin;
   final MediaSourceKind sourceKind;
-  final FilmMediaType type;
+  final FilmMediaType? type;
+  final FilmRootMode rootMode;
   final int? workId, season, episode;
   final String? versionKey, versionName;
   final String? extraKind;
@@ -267,6 +290,7 @@ class FilmScanMatch {
     this.episode,
     this.seasonNumber,
     this.seasonMetadata,
+    this.reviewRequired = false,
   });
   final FilmWork work;
   final String origin;
@@ -274,6 +298,7 @@ class FilmScanMatch {
   final (int, int)? episode;
   final int? seasonNumber;
   final Map<String, dynamic>? seasonMetadata;
+  final bool reviewRequired;
 }
 
 String filmPathKey(String path, MediaSourceKind kind) =>

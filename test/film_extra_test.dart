@@ -373,6 +373,7 @@ void main() {
         'extra_status',
         'extra_rule_version',
         'extra_evidence_json',
+        'review_required',
       ]) {
         await db.execute('ALTER TABLE resources DROP COLUMN $field');
       }
@@ -389,7 +390,7 @@ void main() {
         path,
         options: OpenDatabaseOptions(singleInstance: false),
       );
-      expect(await verify.getVersion(), 13);
+      expect(await verify.getVersion(), 14);
       expect((await verify.query('resources')), hasLength(2));
       await verify.close();
     });

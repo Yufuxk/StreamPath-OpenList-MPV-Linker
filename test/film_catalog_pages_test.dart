@@ -59,6 +59,95 @@ import 'package:streampath/presentation/widgets/film_catalog_tasks.dart';
 
 void main() {
   setUpAll(sqfliteFfiInit);
+  testWidgets('待确认资源显示当前作品，仍可播放并直接确认', (tester) async {
+    const entry = FilmScanEntry(
+      path: 'Mixed/Unclear.mkv',
+      parentPath: 'Mixed',
+      name: 'Unclear.mkv',
+      mediaKind: 'video',
+    );
+    final (temp, catalog, resource) = (await tester.runAsync(() async {
+      final temp = await Directory.systemTemp.createTemp('film_review_ui_');
+      final store = await FilmCatalogStore.open(
+        p.join(temp.path, 'catalog.db'),
+      );
+      final tmdb = TmdbMetadataService(credentials: _NoCredentials());
+      final catalog = FilmCatalogController(
+        store: store,
+        tmdb: tmdb,
+        images: FilmCatalogImageCache(
+          Directory(p.join(temp.path, 'images')),
+          tmdb,
+        ),
+        sourceFor: (_) => throw const FilmCatalogException('sourceUnavailable'),
+      );
+      final id = await store.addRoot(
+        sourceId: 'local:fixture',
+        kind: MediaSourceKind.local,
+        path: 'Mixed',
+        type: null,
+        name: 'Mixed',
+      );
+      final root = (await store.root(id))!;
+      final generation = await store.beginScan(id);
+      await store.stage(root, generation, [entry]);
+      await store.commitScan(id, generation, cancelled: () => false);
+      await store.applyMetadata(id, {
+        filmPathKey(entry.path, root.sourceKind): const FilmScanMatch(
+          work: FilmWork(
+            type: FilmMediaType.movie,
+            tmdbId: 8,
+            title: 'Nearest title',
+            originalTitle: 'Nearest title',
+            year: 2014,
+            overview: '',
+            language: 'zh-CN',
+          ),
+          origin: 'search',
+          bindingVersion: 0,
+          reviewRequired: true,
+        ),
+      });
+      return (temp, catalog, (await store.resources(pending: true)).single);
+    }))!;
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() async {
+        await catalog.close();
+        await temp.delete(recursive: true);
+      });
+    });
+    var played = false;
+    final confirmed = Completer<FilmResource?>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: FilmResourceTile(
+            catalog: catalog,
+            resource: resource,
+            state: '可用',
+            onOpenItem: (_) async => played = true,
+            onChanged: () async =>
+                confirmed.complete(await catalog.store.resource(resource.id)),
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('Nearest title (2014)'), findsOneWidget);
+    expect(find.text('纠正作品匹配'), findsOneWidget);
+    await tester.tap(find.text('播放此文件'));
+    expect(played, isTrue);
+    await tester.tap(find.text('确认作品匹配'));
+    await pumpUntil(
+      tester,
+      () => confirmed.isCompleted,
+      reason: '确认后应保存关联并刷新资源',
+    );
+    final saved = await confirmed.future;
+    expect(saved?.reviewRequired, isFalse);
+    expect(saved?.workId, resource.workId);
+    await tester.pump(const Duration(milliseconds: 200));
+  });
   for (final language in AppLanguage.values) {
     testWidgets('影视库临时提示使用底部消息且自动消失 $language', (tester) async {
       tester.view.physicalSize = const Size(1280, 900);
@@ -474,7 +563,7 @@ void main() {
         await store.bind(
           await store.resources(rootId: id),
           FilmWork(
-            type: root.type,
+            type: root.type!,
             tmdbId: id,
             title: root.type == FilmMediaType.movie ? '电影作品' : '剧集作品',
             originalTitle: root.path,

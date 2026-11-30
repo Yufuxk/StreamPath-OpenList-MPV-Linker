@@ -166,8 +166,11 @@ void main() {
 class _Files extends FilmFileMetadata {
   _Files(super.source, super.root) : super(localMode: false, canWrite: false);
   @override
-  Future<FilmLocalMetadata?> load(FilmScanEntry entry, String language) async =>
-      null;
+  Future<FilmLocalMetadata?> load(
+    FilmScanEntry entry,
+    String language, {
+    FilmMediaType? episodeType,
+  }) async => null;
 }
 
 class _Metadata extends TmdbMetadataService {

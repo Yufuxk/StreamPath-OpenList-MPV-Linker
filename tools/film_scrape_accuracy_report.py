@@ -115,9 +115,10 @@ def main():
     expected_path = sys.argv[3] if len(sys.argv) > 3 else None
     with open(report_path, encoding="utf-8") as handle:
         report = json.load(handle)
-    with open(manifest_path, encoding="utf-8") as handle:
+    with open(manifest_path, encoding="utf-8-sig") as handle:
         manifest = json.load(handle)
     roots = {run["rootId"]: run["path"] for run in report["runs"]}
+    mixed_roots = {run["rootId"] for run in report["runs"] if run["type"] == "mixed"}
     rows = report["resources"]
     by_root = defaultdict(list)
     for row in rows:
@@ -138,8 +139,9 @@ def main():
                 print(f"     ... {len(unbound) - 40} more")
             if expected_path is None:
                 problems.append((run["path"], "unbound", [r["path"] for r in unbound]))
-        if run["type"] == "tv":
-            missing = [r for r in items if r["season"] is None or r["episode"] is None]
+        if run["type"] in ("tv", "mixed"):
+            missing = [r for r in items if r["type"] == "tv" and
+                       (r["season"] is None or r["episode"] is None)]
             print(f"   missing episode={len(missing)}")
             for row in missing[:20]:
                 print(f"     NOEP {row['path']}")
@@ -150,6 +152,8 @@ def main():
     works = defaultdict(set)
     episodes = defaultdict(set)
     for row in rows:
+        if row["rootId"] in mixed_roots:
+            continue
         root_path = roots.get(row["rootId"], "")
         container = container_of(row, root_path)
         # 直接位于根下的条目没有容器，不参与容器一致性判断。
@@ -175,21 +179,26 @@ def main():
     # 与真值 / oracle 对照
     if expected_path:
         with open(expected_path, encoding="utf-8") as handle:
-            expected = {row["path"]: row for row in json.load(handle)}
+            data = json.load(handle)
+        expected = data if isinstance(data, dict) else {row["path"]: row for row in data}
+        by_path = {row["path"]: row for row in rows}
         wrong = []
         missing = []
+        duplicate_paths = [path for path, count in Counter(r["path"] for r in rows).items() if count > 1]
+        extra = sorted(by_path.keys() - expected.keys())
         for path, truth in expected.items():
-            actual = next((r for r in rows if r["path"] == path), None)
+            actual = by_path.get(path)
             if actual is None:
                 missing.append(path)
                 continue
-            if actual["tmdbId"] != truth["tmdbId"]:
+            if any(actual.get(key) != truth.get(key) for key in ("type", "tmdbId", "season", "episode")
+                   if key in truth):
                 wrong.append((path, truth, actual))
-            elif truth.get("season") is not None and (
-                actual["season"] != truth["season"] or actual["episode"] != truth["episode"]
-            ):
-                wrong.append((path, truth, actual))
-        print(f"== expected files={len(expected)} missing={len(missing)} wrong={len(wrong)}")
+        reviewed = sum(bool(r.get("reviewRequired")) for r in rows)
+        matched = sum(path in by_path and by_path[path]["workId"] is not None for path in expected)
+        print(f"== expected files={len(expected)} bound={matched} correct={len(expected)-len(missing)-len(wrong)} "
+              f"missing={len(missing)} wrong={len(wrong)} extra={len(extra)} "
+              f"duplicate_paths={len(duplicate_paths)} review={reviewed}")
         for path, truth, actual in wrong[:40]:
             print(
                 f"   WRONG {path}\n     expected tmdb={truth['tmdbId']} s={truth.get('season')} e={truth.get('episode')}"
@@ -199,6 +208,8 @@ def main():
             print(f"   MISSING {path}")
         problems.append(("expected", "wrong", [(w[0], w[1]["tmdbId"], w[2]["tmdbId"]) for w in wrong]))
         problems.append(("expected", "missing", missing))
+        problems.append(("expected", "extra", extra))
+        problems.append(("expected", "duplicatePaths", duplicate_paths))
     else:
         token = read_token()
         disagreements = []

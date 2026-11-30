@@ -365,7 +365,11 @@ class _FilmLibraryManagePageState extends State<FilmLibraryManagePage>
             Wrap(
               spacing: 12,
               children: [
-                AppText(root.type == FilmMediaType.movie ? '电影' : '剧集'),
+                AppText(switch (root.mode) {
+                  FilmRootMode.movie => '电影',
+                  FilmRootMode.tv => '剧集',
+                  FilmRootMode.mixed => '混合',
+                }),
                 AppText(switch (root.status) {
                   'running' => '正在扫描…',
                   'completed' => '扫描完成',
@@ -453,7 +457,8 @@ class _FilmLibraryManagePageState extends State<FilmLibraryManagePage>
                 ),
                 TextButton.icon(
                   onPressed:
-                      root.type != FilmMediaType.tv || c.isScrapingRoot(root.id)
+                      root.type == FilmMediaType.movie ||
+                          c.isScrapingRoot(root.id)
                       ? null
                       : () => c.scrape(root, incremental: true),
                   icon: const Icon(SPIcons.refresh),
@@ -494,7 +499,7 @@ class _FilmLibraryManagePageState extends State<FilmLibraryManagePage>
                   const SizedBox(height: 8),
                   const AppText('温和扫描：逐目录串行读取名称，网盘请求间隔至少一秒，不探测媒体内容'),
                   const SizedBox(height: 8),
-                  const AppText('增量扫描收录新增和重新出现的文件；增量刮削只处理未匹配作品的剧集'),
+                  const AppText('增量扫描收录新增和重新出现的文件；增量刮削只处理未匹配作品的文件'),
                   const SizedBox(height: 16),
                   Wrap(
                     spacing: 12,
@@ -957,7 +962,7 @@ class _AddFilmRootDialog extends StatefulWidget {
 class _AddFilmRootDialogState extends State<_AddFilmRootDialog> {
   MediaSourceDescriptor? _source;
   String? _path;
-  FilmMediaType _type = FilmMediaType.movie;
+  FilmRootMode _mode = FilmRootMode.movie;
   final _name = TextEditingController();
   String? _error;
   bool _saving = false;
@@ -977,7 +982,7 @@ class _AddFilmRootDialogState extends State<_AddFilmRootDialog> {
         displayName: root.displayName,
       );
       _path = root.path;
-      _type = root.type;
+      _mode = root.mode;
       _name.text = root.displayName;
       _loadingSettings = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1072,12 +1077,15 @@ class _AddFilmRootDialogState extends State<_AddFilmRootDialog> {
           ? '${_source!.displayName} · ${_path!.isEmpty ? '/' : _path!}'
           : _name.text.trim();
       if (widget.root case final root?) {
+        if (_mode != root.mode && widget.catalog.isScrapingRoot(root.id)) {
+          throw const FilmCatalogException('scanBusy');
+        }
         await widget.catalog.store.updateRoot(
           root,
           sourceId: _source!.sourceId,
           kind: _source!.kind,
           path: _path!,
-          type: _type,
+          type: _mode.type,
           name: name,
         );
         await widget.catalog.store.setPreference(
@@ -1102,7 +1110,7 @@ class _AddFilmRootDialogState extends State<_AddFilmRootDialog> {
           sourceId: _source!.sourceId,
           kind: _source!.kind,
           path: _path!,
-          type: _type,
+          type: _mode.type,
           name: name,
         );
       }
@@ -1194,29 +1202,33 @@ class _AddFilmRootDialogState extends State<_AddFilmRootDialog> {
                         },
                 ),
                 const SizedBox(height: 16),
-                SPDropdownButtonFormField<FilmMediaType>(
+                SPDropdownButtonFormField<FilmRootMode>(
                   menuIcon: SPIcons.movies,
                   dropdownColor: AppTheme.dropdownMenuColor(Theme.of(context)),
                   borderRadius: AppTheme.dropdownBorderRadius,
                   isExpanded: true,
-                  initialValue: _type,
+                  initialValue: _mode,
                   decoration: const InputDecoration(
                     label: AppText('作品类型'),
                     prefixIcon: Icon(SPIcons.movies),
                   ),
                   items: const [
                     DropdownMenuItem(
-                      value: FilmMediaType.movie,
+                      value: FilmRootMode.movie,
                       child: AppText('电影'),
                     ),
                     DropdownMenuItem(
-                      value: FilmMediaType.tv,
+                      value: FilmRootMode.tv,
                       child: AppText('剧集'),
+                    ),
+                    DropdownMenuItem(
+                      value: FilmRootMode.mixed,
+                      child: AppText('混合'),
                     ),
                   ],
                   onChanged: _saving
                       ? null
-                      : (value) => setState(() => _type = value!),
+                      : (value) => setState(() => _mode = value!),
                 ),
                 const SizedBox(height: 16),
                 TextField(

@@ -974,6 +974,28 @@ const filmCatalogTranslations = <String, List<String>>{
   '清理影视图片缓存': ['清理影視圖片快取', '映像の画像キャッシュを消去', 'Clear film artwork cache'],
   '已有来源': ['已有來源', '既存の保存先', 'Existing source'],
   '作品类型': ['作品類型', '作品の種類', 'Media type'],
+  '混合': ['混合', '混在', 'Mixed'],
+  '待确认的作品：{title}': [
+    '待確認的作品：{title}',
+    '確認が必要な作品：{title}',
+    'Match to review: {title}',
+  ],
+  '确认作品匹配': ['確認作品配對', '作品の一致を確認', 'Confirm match'],
+  '已有资源的混合目录不能切换为单一类型': [
+    '已有資源的混合目錄不能切換為單一類型',
+    '登録済みのファイルがある混在フォルダーは単一の種類に変更できません',
+    'A mixed folder with indexed files cannot be switched to a single type',
+  ],
+  '当前文件已整理完成，新发现的未匹配或待确认文件会显示在这里。': [
+    '目前的檔案已整理完成，新發現的未配對或待確認檔案會顯示在這裡。',
+    '整理は完了しました。未一致または確認が必要なファイルはここに表示されます。',
+    'All files are organized. New unmatched files and matches that need review appear here.',
+  ],
+  '增量扫描收录新增和重新出现的文件；增量刮削只处理未匹配作品的文件': [
+    '增量掃描收錄新增及重新出現的檔案；增量刮削只處理未配對作品的檔案',
+    '増分スキャンは追加・再検出したファイルを登録し、増分取得は作品未一致のファイルを処理します',
+    'Incremental scanning adds new and returning files. Incremental scraping handles files without a matched title.',
+  ],
   '显示名称（可选）': ['顯示名稱（可選）', '表示名（任意）', 'Display name (optional)'],
   '选择来源内目录': ['選擇來源內目錄', '保存先内のフォルダーを選択', 'Choose a folder in this source'],
   '选择此目录': ['選擇此目錄', 'このフォルダーを選択', 'Select this folder'],

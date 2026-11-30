@@ -389,6 +389,7 @@ extension FilmCatalogPortability on FilmCatalogStore {
             values.addAll({
               'work_id': work,
               'binding_origin': row['binding_origin'],
+              'review_required': row['review_required'] ?? 0,
               'binding_version': (current['binding_version'] as int) + 1,
             });
           }

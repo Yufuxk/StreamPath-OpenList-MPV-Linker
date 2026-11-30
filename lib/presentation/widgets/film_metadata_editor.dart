@@ -806,7 +806,7 @@ class _MetadataEditorState extends State<_MetadataEditor> {
       children: [
         for (final key in _basic.where(_supported)) _field(key),
         SelectableText(
-          '${work?.type.name ?? r?.type.name ?? ''} · TMDB ${work?.tmdbId ?? ''}${r == null ? '' : '\n${r.path}'}${_target.season == null ? '' : '\nS${_target.season} E${_target.episode ?? ''}'}',
+          '${work?.type.name ?? r?.type?.name ?? ''} · TMDB ${work?.tmdbId ?? ''}${r == null ? '' : '\n${r.path}'}${_target.season == null ? '' : '\nS${_target.season} E${_target.episode ?? ''}'}',
           contextMenuBuilder: buildSPTextSelectionMenu,
         ),
       ],

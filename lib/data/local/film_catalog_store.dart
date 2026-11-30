@@ -531,16 +531,16 @@ class FilmCatalogStore extends ChangeNotifier {
     final db = await (factory ?? (Platform.isWindows ? databaseFactoryFfi : databaseFactory)).openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 13,
+        version: 14,
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
           final version = await db.getVersion();
-          if (version > 0 && version < 13 && path != inMemoryDatabasePath) {
+          if (version > 0 && version < 14 && path != inMemoryDatabasePath) {
             final backup =
                 '$path.before-v${version + 1}-${DateTime.now().microsecondsSinceEpoch}.bak';
             await db.execute("VACUUM INTO '${backup.replaceAll("'", "''")}'");
           }
-          if (version > 0 && version < 7) {
+          if (version > 0 && version < 14) {
             await db.execute('PRAGMA foreign_keys = OFF');
           }
         },
@@ -562,6 +562,7 @@ class FilmCatalogStore extends ChangeNotifier {
             await db.execute(statement);
           }
           await _upgradeExtras(db);
+          await db.execute(_reviewColumn);
           await db.execute(
             "ALTER TABLE resources ADD COLUMN metadata_override_json TEXT NOT NULL DEFAULT '{}'",
           );
@@ -660,6 +661,43 @@ class FilmCatalogStore extends ChangeNotifier {
             );
           }
           if (oldVersion < 13) await db.execute(_normalScrapeSchema);
+          if (oldVersion < 14) {
+            await db.execute(_reviewColumn);
+            final sequence = await db.query(
+              'sqlite_sequence',
+              columns: ['seq'],
+              where: "name='catalog_roots'",
+            );
+            await db.execute(
+              _schema
+                  .firstWhere(
+                    (sql) => sql.startsWith('CREATE TABLE catalog_roots '),
+                  )
+                  .replaceFirst('catalog_roots', 'catalog_roots_v14'),
+            );
+            await db.execute(
+              'INSERT INTO catalog_roots_v14 SELECT * FROM catalog_roots',
+            );
+            await db.execute('DROP TABLE catalog_roots');
+            await db.execute(
+              'ALTER TABLE catalog_roots_v14 RENAME TO catalog_roots',
+            );
+            if (sequence.isNotEmpty) {
+              final previous = sequence.single['seq'] as int;
+              final updated = await db.update('sqlite_sequence', {
+                'seq': previous,
+              }, where: "name='catalog_roots'");
+              if (updated == 0) {
+                await db.insert('sqlite_sequence', {
+                  'name': 'catalog_roots',
+                  'seq': previous,
+                });
+              }
+            }
+            if ((await db.rawQuery('PRAGMA foreign_key_check')).isNotEmpty) {
+              throw const FilmCatalogException('catalogStorageFailed');
+            }
+          }
         },
         onOpen: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
@@ -824,7 +862,7 @@ class FilmCatalogStore extends ChangeNotifier {
     required String sourceId,
     required MediaSourceKind kind,
     required String path,
-    required FilmMediaType type,
+    required FilmMediaType? type,
     required String name,
   }) async {
     validateFilmPath(path);
@@ -847,7 +885,7 @@ class FilmCatalogStore extends ChangeNotifier {
         'source_kind': kind.name,
         'root_path': path,
         'root_path_key': key,
-        'media_type': type.name,
+        'media_type': type?.name ?? 'mixed',
         'display_name': name,
         'created_at': DateTime.now().toUtc().millisecondsSinceEpoch,
       });
@@ -869,16 +907,17 @@ class FilmCatalogStore extends ChangeNotifier {
     required String sourceId,
     required MediaSourceKind kind,
     required String path,
-    required FilmMediaType type,
+    required FilmMediaType? type,
     required String name,
   }) async {
     validateFilmPath(path);
     final key = filmPathKey(path, kind);
+    final modeChanged = root.type != type;
     final identityChanged =
         root.sourceId != sourceId ||
         root.sourceKind != kind ||
         filmPathKey(root.path, root.sourceKind) != key ||
-        root.type != type;
+        modeChanged && type != null;
     if (identityChanged && _db.path != inMemoryDatabasePath) {
       final backup =
           '${_db.path}.before-root${root.id}-${DateTime.now().microsecondsSinceEpoch}.bak';
@@ -891,11 +930,36 @@ class FilmCatalogStore extends ChangeNotifier {
         whereArgs: [root.id],
       );
       if (current.isEmpty ||
-          current.single['scan_generation'] != root.generation) {
+          current.single['scan_generation'] != root.generation ||
+          current.single['media_type'] != root.mode.name) {
         throw const FilmCatalogException('staleScan');
       }
       if (current.single['scan_status'] == 'running') {
         throw const FilmCatalogException('scanBusy');
+      }
+      if (modeChanged) {
+        final fast = await txn.query(
+          'fast_task_roots',
+          columns: ['root_id'],
+          where: 'root_id=?',
+          whereArgs: [root.id],
+          limit: 1,
+        );
+        if (fast.isNotEmpty) {
+          throw const FilmCatalogException('fastTaskPending');
+        }
+        if (root.isMixed && type != null) {
+          final retained = await txn.query(
+            'resources',
+            columns: ['id'],
+            where: 'root_id=?',
+            whereArgs: [root.id],
+            limit: 1,
+          );
+          if (retained.isNotEmpty) {
+            throw const FilmCatalogException('mixedRootHasResources');
+          }
+        }
       }
       final others = await txn.query(
         'catalog_roots',
@@ -938,7 +1002,7 @@ class FilmCatalogStore extends ChangeNotifier {
           'source_kind': kind.name,
           'root_path': path,
           'root_path_key': key,
-          'media_type': type.name,
+          'media_type': type?.name ?? 'mixed',
           'display_name': name,
           if (identityChanged) ...{
             'scan_generation': root.generation + 1,
@@ -1181,7 +1245,7 @@ class FilmCatalogStore extends ChangeNotifier {
     for (final row in await _db.query(
       'normal_scrape_jobs',
       where:
-          "root_id=? AND state IN ('pending','retry_pending','retry_failed')",
+          "root_id=? AND state IN ('pending','waiting_evidence','retry_pending','retry_failed')",
       whereArgs: [rootId],
       orderBy: 'rowid',
     ))
@@ -1192,9 +1256,18 @@ class FilmCatalogStore extends ChangeNotifier {
           name: row['name'] as String,
           mediaKind: row['media_kind'] as String,
         ),
-        row['state'] != 'pending',
+        (row['state'] as String).startsWith('retry_'),
       ),
   ];
+
+  Future<void> waitForNormalScrapeEvidence(int rootId, String key) async {
+    await _db.update(
+      'normal_scrape_jobs',
+      {'state': 'waiting_evidence'},
+      where: 'root_id=? AND path_key=?',
+      whereArgs: [rootId, key],
+    );
+  }
 
   Future<void> deferNormalScraping(
     int rootId,
@@ -1354,6 +1427,7 @@ class FilmCatalogStore extends ChangeNotifier {
           {
             'work_id': workId,
             'binding_origin': match.origin,
+            'review_required': match.reviewRequired ? 1 : 0,
             'binding_version': ++version,
             if (rebind &&
                 row['extra_origin'] != 'manual' &&
@@ -1416,10 +1490,18 @@ class FilmCatalogStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  static const _resourceTypeSql =
+      "COALESCE(w.media_type, NULLIF(c.media_type, 'mixed'))";
+  static const _pendingResourceSql =
+      "(r.work_id IS NULL OR r.review_required=1 OR ($_resourceTypeSql = 'tv' AND r.season_number IS NULL))";
+  static const _reviewColumn =
+      'ALTER TABLE resources ADD COLUMN review_required INTEGER NOT NULL DEFAULT 0 CHECK(review_required IN (0,1))';
   static const _resourceSelect =
       '''SELECT r.*, v.family_key AS version_key, v.family_name AS version_name, c.source_id, c.source_kind,
-      c.media_type, c.root_path, c.display_name FROM resources r
+      $_resourceTypeSql AS media_type, c.root_path, c.display_name, c.media_type AS root_mode,
+      w.title AS matched_title, w.year AS matched_year FROM resources r
       JOIN catalog_roots c ON c.id = r.root_id
+      LEFT JOIN works w ON w.id = r.work_id
       LEFT JOIN film_resource_versions v ON v.resource_id = r.id''';
 
   Future<Map<String, FilmScanBinding>> scanBindings(
@@ -1524,9 +1606,7 @@ class FilmCatalogStore extends ChangeNotifier {
       args.add(sourceId);
     }
     if (pending) {
-      clauses.add(
-        "(r.work_id IS NULL OR (c.media_type = 'tv' AND r.season_number IS NULL))",
-      );
+      clauses.add(_pendingResourceSql);
     }
     final rows = await _db.rawQuery(
       '$_resourceSelect ${clauses.isEmpty ? '' : 'WHERE ${clauses.join(' AND ')}'} '
@@ -1550,11 +1630,35 @@ class FilmCatalogStore extends ChangeNotifier {
         : FilmResource.fromRow((await _classifyExtraRows(rows)).single);
   }
 
+  Stream<FilmScanEntry> committedScrapeEntries(int rootId) async* {
+    var previous = 0;
+    while (true) {
+      final rows = await _db.rawQuery(
+        '''SELECT r.id,r.relative_path,r.parent_path,r.name,r.media_kind FROM resources r
+        JOIN catalog_roots c ON c.id=r.root_id
+        WHERE r.root_id=? AND c.scan_status='completed'
+          AND r.availability='present' AND r.id>? ORDER BY r.id LIMIT 500''',
+        [rootId, previous],
+      );
+      if (rows.isEmpty) return;
+      previous = rows.last['id'] as int;
+      for (final row in rows) {
+        yield FilmScanEntry(
+          path: row['relative_path'] as String,
+          parentPath: row['parent_path'] as String,
+          name: row['name'] as String,
+          mediaKind: row['media_kind'] as String,
+        );
+      }
+    }
+  }
+
   Future<int> pendingCount({String? sourceId, int? rootId}) async =>
       (await _db.rawQuery(
             '''SELECT COUNT(*) AS count FROM resources r
       JOIN catalog_roots c ON c.id = r.root_id
-      WHERE (r.work_id IS NULL OR (c.media_type = 'tv' AND r.season_number IS NULL))
+      LEFT JOIN works w ON w.id = r.work_id
+      WHERE $_pendingResourceSql
       AND r.availability = 'present'
       AND $_rootEnabledSql
       ${sourceId == null ? '' : 'AND c.source_id = ?'}
@@ -2258,9 +2362,10 @@ class FilmCatalogStore extends ChangeNotifier {
   }) async {
     final rows = await txn.rawQuery(
       '''SELECT r.id FROM resources r JOIN catalog_roots c ON c.id = r.root_id
+      LEFT JOIN works w ON w.id = r.work_id
       WHERE r.id = ? AND r.root_id = ? AND r.path_key = ? AND r.binding_version = ?
       ${requireCurrentEpisode ? '''AND r.work_id = ? AND r.season_number IS ?
-      AND r.episode_number IS ? AND r.availability = 'present' AND c.media_type = 'tv' AND $_rootEnabledSql''' : ''}''',
+      AND r.episode_number IS ? AND r.availability = 'present' AND $_resourceTypeSql = 'tv' AND $_rootEnabledSql''' : ''}''',
       [
         snapshot.id,
         snapshot.rootId,
@@ -2286,7 +2391,7 @@ class FilmCatalogStore extends ChangeNotifier {
     await _db.transaction((txn) async {
       for (final resource in snapshots) {
         await _checkResource(txn, resource);
-        if (resource.type != work.type) {
+        if (resource.rootMode.type case final type? when type != work.type) {
           throw const FilmCatalogException('wrongMediaType');
         }
       }
@@ -2296,6 +2401,7 @@ class FilmCatalogStore extends ChangeNotifier {
         if (work.type != FilmMediaType.tv ||
             snapshots.any(
               (r) =>
+                  r.type == FilmMediaType.movie ||
                   r.rootId != first.rootId ||
                   !filmPathWithin(
                     filmPathKey(r.parentPath, r.sourceKind),
@@ -2330,6 +2436,7 @@ class FilmCatalogStore extends ChangeNotifier {
           {
             'work_id': workId,
             'binding_origin': origin,
+            'review_required': 0,
             'binding_version': resource.bindingVersion + 1,
             'season_number': null,
             'episode_number': null,
@@ -2368,6 +2475,24 @@ class FilmCatalogStore extends ChangeNotifier {
     for (final source in snapshots.map((r) => r.sourceId).toSet()) {
       await reconcilePlaylists(sourceId: source);
     }
+    notifyListeners();
+  }
+
+  Future<void> confirmScrapeReview(FilmResource snapshot) async {
+    await _db.transaction((txn) async {
+      await _checkResource(txn, snapshot);
+      final updated = await txn.update(
+        'resources',
+        {
+          'review_required': 0,
+          'binding_origin': 'manual',
+          'binding_version': snapshot.bindingVersion + 1,
+        },
+        where: 'id=? AND review_required=1 AND work_id IS NOT NULL',
+        whereArgs: [snapshot.id],
+      );
+      if (updated != 1) throw const FilmCatalogException('staleMatch');
+    });
     notifyListeners();
   }
 
@@ -2548,6 +2673,7 @@ class FilmCatalogStore extends ChangeNotifier {
           {
             'work_id': null,
             'binding_origin': 'unset',
+            'review_required': 0,
             'binding_version': (row['binding_version'] as int) + 1,
             'season_number': null,
             'episode_number': null,
@@ -2581,7 +2707,7 @@ class FilmCatalogStore extends ChangeNotifier {
     '''CREATE TABLE catalog_roots (id INTEGER PRIMARY KEY AUTOINCREMENT,
       source_id TEXT NOT NULL, source_kind TEXT NOT NULL CHECK(source_kind IN ('local','webdav','smb','ftp','nfs','jellyfin','emby')),
       root_path TEXT NOT NULL, root_path_key TEXT NOT NULL,
-      media_type TEXT NOT NULL CHECK(media_type IN ('movie','tv')), display_name TEXT NOT NULL,
+      media_type TEXT NOT NULL CHECK(media_type IN ('movie','tv','mixed')), display_name TEXT NOT NULL,
       scan_generation INTEGER NOT NULL DEFAULT 0, scan_status TEXT NOT NULL DEFAULT 'idle'
       CHECK(scan_status IN ('idle','running','completed','failed','cancelled')),
       last_success_at INTEGER, last_error TEXT, created_at INTEGER NOT NULL,

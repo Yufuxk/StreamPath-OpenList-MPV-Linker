@@ -1,6 +1,6 @@
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-/// 移除 v11/v12 字段，构造真实旧库而非仅降低版本号。
+/// 移除 v10 之后的表和字段，构造旧库。
 Future<void> restoreVersion10Fixture(Database db) async {
   await db.execute('DROP TABLE normal_scrape_jobs');
   await db.execute('DROP TABLE film_resource_watch_state');
@@ -11,6 +11,7 @@ Future<void> restoreVersion10Fixture(Database db) async {
     'extra_status',
     'extra_rule_version',
     'extra_evidence_json',
+    'review_required',
   ]) {
     await db.execute('ALTER TABLE resources DROP COLUMN $field');
   }

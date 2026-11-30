@@ -22,6 +22,32 @@ class FilmMatchHint {
   bool get conflicting => ids.length > 1;
 }
 
+typedef _ApproximateTitle = ({int id, double score, bool sameYear, int votes});
+typedef _TitleMatch = ({
+  FilmWork? work,
+  Set<int> ambiguous,
+  List<_ApproximateTitle> candidates,
+  bool fuzzy,
+});
+const _noTitleMatch = (
+  work: null,
+  ambiguous: <int>{},
+  candidates: <_ApproximateTitle>[],
+  fuzzy: false,
+);
+typedef _TitleQueryKey = (FilmMediaType, String, int?, bool);
+typedef _TypedId = (FilmMediaType, int);
+typedef _WorkFolder = ({String path, String title, int? year});
+typedef _EpisodeGroup = (String, String, int?);
+typedef _EntryMatch = ({
+  FilmWork? work,
+  String origin,
+  bool wait,
+  bool ambiguous,
+  _ApproximateTitle? approximate,
+  bool reviewRequired,
+});
+
 /// 核验 ID、标题与相近名称，歧义保留人工确认。
 class FilmCatalogMatcher {
   FilmCatalogMatcher(
@@ -220,18 +246,23 @@ class FilmCatalogMatcher {
     final prefix = root.isEmpty ? '' : '$root/';
     final inside = parent.substring(prefix.length);
     if (inside.isEmpty) return null;
-    var label = inside
-        .split('/')
-        .first
-        .replaceFirst(RegExp(r'^(?:19|20)\d{2}\s*[-–—]\s*'), '')
-        .replaceFirst(RegExp(r'^\d{1,2}[.、]\s*'), '')
-        .trim();
+    return _folderHint(inside.split('/').first);
+  }
+
+  static ({String title, int? year})? _folderHint(String name) {
+    var label = name.replaceFirst(RegExp(r'^\d{1,2}[.、]\s*'), '').trim();
     if (label.isEmpty) return null;
-    int? year;
-    final years = _directoryYear.allMatches(label).toList();
-    if (years.length == 1) {
-      year = int.parse(years.single[1]!);
-      label = label.replaceFirst(years.single[0]!, ' ');
+    final leadingYear = RegExp(
+      r'^((?:19|20)\d{2})\s*[-–—]\s*',
+    ).firstMatch(label);
+    final trailingYear = RegExp(
+      r'(?:[\s.-]+|[（(])((?:19|20)\d{2})[）)]?$',
+    ).firstMatch(label);
+    final year = int.tryParse(leadingYear?[1] ?? trailingYear?[1] ?? '');
+    if (leadingYear != null) {
+      label = label.substring(leadingYear.end);
+    } else if (trailingYear != null) {
+      label = label.substring(0, trailingYear.start);
     }
     label = label
         .replaceAll(RegExp(r'[《》「」『』]'), ' ')
@@ -241,6 +272,63 @@ class FilmCatalogMatcher {
     final stripped = VideoFilenameParser.stripVersionMarkers(label);
     final title = stripped.isEmpty ? label : stripped;
     return title.isEmpty ? null : (title: title, year: year);
+  }
+
+  static Iterable<_WorkFolder> _ancestors(String parent, String root) sync* {
+    for (
+      var directory = parent;
+      directory != root && filmPathWithin(directory, root);
+      directory = p.posix.dirname(directory) == '.'
+          ? ''
+          : p.posix.dirname(directory)
+    ) {
+      final name = p.posix.basename(directory);
+      if (genericContainerTitle(name)) continue;
+      final folder = _folderHint(name);
+      if (folder == null || genericContainerTitle(folder.title)) continue;
+      yield (path: directory, title: folder.title, year: folder.year);
+    }
+  }
+
+  static _WorkFolder? _namedFolder(
+    FilmScanEntry entry,
+    FilmCatalogRoot root,
+    FilmMatchHint hint,
+  ) {
+    final key = _identityKey(hint.title);
+    _WorkFolder? result;
+    for (final folder in _ancestors(entry.parentPath, root.path)) {
+      if (_identityKey(folder.title) == key &&
+          (folder.year == null ||
+              hint.year == null ||
+              hint.episode != null ||
+              folder.year == hint.year)) {
+        result = folder;
+      }
+    }
+    return result;
+  }
+
+  static FilmMediaType? _categoryType(String parent, String root) {
+    for (final folder in _ancestors(parent, root)) {
+      final type = switch (_identityKey(folder.title)) {
+        'movie' ||
+        'movies' ||
+        'moviesdata' ||
+        'films' ||
+        '电影' ||
+        '電影' => FilmMediaType.movie,
+        'tv' ||
+        'tvshows' ||
+        'series' ||
+        'episodedata' ||
+        '剧集' ||
+        '劇集' => FilmMediaType.tv,
+        _ => null,
+      };
+      if (type != null) return type;
+    }
+    return null;
   }
 
   Future<FilmWork> _details(FilmMediaType type, int id, String language) async {
@@ -378,8 +466,8 @@ class FilmCatalogMatcher {
             continue;
           }
           FilmWork? work;
-          if (suggestion.ids.isNotEmpty) {
-            final key = (resource.type, suggestion.ids.single);
+          if (suggestion.ids.isNotEmpty && resource.type != null) {
+            final key = (resource.type!, suggestion.ids.single);
             work = details[key] ??= await lookup(key.$1, key.$2);
           } else {
             work = folderWork;
@@ -478,6 +566,8 @@ class FilmCatalogMatcher {
   /// 同一作品的兄弟容器若剧集重叠且名称差异不是版本标记，保留证据最强的一方。
   /// 真实库中同级目录代表不同作品，把两个作品当作版本是身份识别错误。
   Future<int> resolveConflicts(int rootId) async {
+    final root = await store.root(rootId);
+    if (root == null) return 0;
     final resources = await store.resources(rootId: rootId);
     final containers = <String, List<FilmResource>>{};
     final episodes = <String, Set<(int?, int?)>>{};
@@ -485,7 +575,18 @@ class FilmCatalogMatcher {
       if (resource.type != FilmMediaType.tv || resource.workId == null) {
         continue;
       }
-      final container = _containerOf(resource);
+      final container = root.isMixed
+          ? _namedFolder(
+              FilmScanEntry(
+                path: resource.path,
+                parentPath: resource.parentPath,
+                name: resource.name,
+                mediaKind: resource.mediaKind,
+              ),
+              root,
+              hint(resource),
+            )?.path
+          : _containerOf(resource);
       if (container == null) continue;
       (containers[container] ??= []).add(resource);
       (episodes[container] ??= {}).add((resource.season, resource.episode));
@@ -687,17 +788,19 @@ class FilmScanMetadataSession {
   final bool Function() cancelled;
   final Map<String, FilmScanBinding> _existing;
   final matches = <String, FilmScanMatch>{};
-  final _lookupRequests = <int, Future<FilmWork>>{};
-  final _queryRequests = <(String, int?), Future<FilmWork?>>{};
-  final _titleRequests = <int, Future<List<String>>>{};
+  final _lookupRequests = <_TypedId, Future<FilmWork>>{};
+  final _queryRequests = <_TitleQueryKey, Future<_TitleMatch>>{};
+  final _titleRequests = <_TypedId, Future<List<String>>>{};
   final _seasonLoads = <(int, int), Future<Map<String, dynamic>?>>{};
-  final _queries = <(String, int?), FilmWork?>{};
-  final _works = <int, FilmWork>{};
-  final _titles = <int, List<String>>{};
+  final _queries = <_TitleQueryKey, _TitleMatch>{};
+  final _works = <_TypedId, FilmWork>{};
+  final _titles = <_TypedId, List<String>>{};
   final _seasons = <(int, int), Map<String, dynamic>?>{};
   static final _bilingualTitle = RegExp(
     r'^([\u3400-\u9fff][\u3400-\u9fff\s\d:：·!?！？~～–—-]*?)\s+([a-zA-Z].*)$',
   );
+  static final _subtitleSeparator = RegExp(r'[：:～〜]|\s[–—-]\s');
+  static final _titleNumber = RegExp(r'\d+');
   String? error;
   bool networkEnabled = true;
   FilmFileMetadata? files;
@@ -705,6 +808,10 @@ class FilmScanMetadataSession {
   bool staleBindings = false;
   bool lazyBindings = false;
   FilmExtraClassifier? _extraClassifier;
+  Future<void>? _evidenceLoad;
+  final _episodes = <_EpisodeGroup, Set<(int, int)>>{};
+  final _folderTypes = <String, Set<FilmMediaType>>{};
+  static const needsEvidence = 'needsEpisodeEvidence';
 
   void releaseCommitted(Iterable<String> keys) {
     for (final key in keys) {
@@ -734,9 +841,13 @@ class FilmScanMetadataSession {
       );
 
   // 归一化编辑距离支持错字、漏字和相邻字对调，保留续作数字。
-  static double _similarity(String a, String b) {
+  static double _similarity(String a, String b, {bool allowShort = false}) {
     if (a == b) return 1;
-    if (a.length < 4 || b.length < 4) return 0;
+    if (a.isEmpty ||
+        b.isEmpty ||
+        !allowShort && (a.length < 4 || b.length < 4)) {
+      return 0;
+    }
     final digits = RegExp(r'\d+');
     if (digits.allMatches(a).map((m) => m[0]).join(',') !=
         digits.allMatches(b).map((m) => m[0]).join(',')) {
@@ -768,48 +879,127 @@ class FilmScanMetadataSession {
     return 1 - distances[a.length][b.length] / length;
   }
 
-  Future<FilmWork> _lookup(int id) => _lookupRequests.putIfAbsent(
-    id,
-    () => _lookupUnshared(id).whenComplete(() {
-      _lookupRequests.remove(id);
-    }),
-  );
+  static _ApproximateTitle? _closer(
+    _ApproximateTitle? a,
+    _ApproximateTitle? b,
+  ) {
+    if (a == null) return b;
+    if (b == null) return a;
+    if (a.score != b.score) return a.score > b.score ? a : b;
+    if (a.sameYear != b.sameYear) return a.sameYear ? a : b;
+    if (a.votes != b.votes) return a.votes > b.votes ? a : b;
+    return a.id <= b.id ? a : b;
+  }
 
-  Future<FilmWork> _lookupUnshared(int id) async {
+  static _ApproximateTitle? _closest(
+    Iterable<_ApproximateTitle> candidates, {
+    Set<int>? compatible,
+    bool requireClear = false,
+  }) {
+    _ApproximateTitle? best;
+    for (final candidate in candidates) {
+      if (compatible == null || compatible.contains(candidate.id)) {
+        best = _closer(best, candidate);
+      }
+    }
+    if (requireClear && best != null) {
+      final closest = best;
+      if (closest.score < .8 ||
+          candidates.any(
+            (other) =>
+                other.id != closest.id &&
+                closest.score - other.score < .08 &&
+                (!closest.sameYear || other.sameYear),
+          )) {
+        return null;
+      }
+    }
+    return best;
+  }
+
+  static double _approximateSimilarity(
+    String title,
+    String fullKey,
+    String queryKey,
+    String Function(String) nameKey,
+    double score,
+  ) {
+    final separator = _subtitleSeparator.firstMatch(title);
+    if (score >= .92 ||
+        separator == null ||
+        queryKey.length < 4 ||
+        nameKey(title.substring(0, separator.start)) != queryKey) {
+      return score;
+    }
+    String numbers(String key) =>
+        _titleNumber.allMatches(key).map((m) => m[0]).join(',');
+    // 主标题相同可作为近似证据，续作编号仍参与判断。
+    return numbers(fullKey) == numbers(queryKey) ? .92 : score;
+  }
+
+  Future<FilmWork> _lookup(FilmMediaType type, int id) =>
+      _lookupRequests.putIfAbsent(
+        (type, id),
+        () => _lookupUnshared(type, id).whenComplete(() {
+          _lookupRequests.remove((type, id));
+        }),
+      );
+
+  Future<FilmWork> _lookupUnshared(FilmMediaType type, int id) async {
     if (cancelled()) throw const FilmCatalogException('cancelled');
-    if (_works[id] case final work?) return work;
-    final cached = await matcher.store.cachedWork(root.type, id);
+    if (_works[(type, id)] case final work?) return work;
+    final cached = await matcher.store.cachedWork(type, id);
     if (cancelled()) throw const FilmCatalogException('cancelled');
-    return _works[id] =
+    return _works[(type, id)] =
         cached?.language == language &&
-            (root.type != FilmMediaType.movie ||
+            (type != FilmMediaType.movie ||
                 cached!.metadataOrigin != 'network' ||
                 cached.metadata.containsKey('belongs_to_collection'))
         ? cached!
-        : await matcher._details(root.type, id, language);
+        : await matcher._details(type, id, language);
   }
 
-  Future<FilmWork?> _search(FilmMatchHint hint) => _queryRequests.putIfAbsent(
-    (_nameKey(hint.title), hint.year),
-    () => _searchUnshared(hint).whenComplete(() {
-      _queryRequests.remove((_nameKey(hint.title), hint.year));
-    }),
-  );
+  Future<_TitleMatch> _search(
+    FilmMediaType type,
+    FilmMatchHint hint, {
+    bool exactOnly = false,
+  }) {
+    final key = (
+      type,
+      FilmCatalogMatcher._identityKey(hint.title),
+      hint.year,
+      exactOnly,
+    );
+    return _queryRequests.putIfAbsent(
+      key,
+      () => _searchUnshared(key, hint).whenComplete(() {
+        _queryRequests.remove(key);
+      }),
+    );
+  }
 
-  Future<FilmWork?> _searchUnshared(FilmMatchHint hint) async {
-    if (hint.title.isEmpty) return null;
-    final key = (_nameKey(hint.title), hint.year);
-    if (_queries.containsKey(key)) return _queries[key];
+  Future<_TitleMatch> _searchUnshared(
+    _TitleQueryKey key,
+    FilmMatchHint hint,
+  ) async {
+    if (hint.title.isEmpty) return _noTitleMatch;
+    if (_queries[key] case final cached?) return cached;
     // 完整名称是主要证据，双语拆分只补充解释，不能推翻完整名称的结论。
-    var work = await _matchTitles(hint, [hint.title]);
-    if (work == null) {
+    var result = await _matchTitles(key, hint, [hint.title]);
+    if (result.work == null && result.ambiguous.isEmpty) {
       final parts = _splitBilingualTitle(hint.title);
       if (parts != null) {
-        work = await _matchTitles(hint, [hint.title, ...parts]);
+        final split = await _matchTitles(key, hint, [hint.title, ...parts]);
+        result = (
+          work: split.work,
+          ambiguous: split.ambiguous,
+          candidates: [...result.candidates, ...split.candidates],
+          fuzzy: split.fuzzy,
+        );
       }
     }
     if (cancelled()) throw const FilmCatalogException('cancelled');
-    return _queries[key] = work;
+    return _queries[key] = result;
   }
 
   /// 仅当两段分别以中文字符与拉丁字母为主时，才视为同一作品的双语标题并列。
@@ -845,15 +1035,22 @@ class FilmScanMetadataSession {
                 .length /
             value.runes.length;
 
-  Future<FilmWork?> _matchTitles(FilmMatchHint hint, List<String> names) async {
-    final nameKeys = names.map(_nameKey).toSet();
+  Future<_TitleMatch> _matchTitles(
+    _TitleQueryKey key,
+    FilmMatchHint hint,
+    List<String> names,
+  ) async {
+    final nameKey = hint.year == null || key.$4
+        ? FilmCatalogMatcher._identityKey
+        : _nameKey;
+    final nameKeys = names.map(nameKey).toSet();
     final candidates = <int, FilmWork>{};
     Future<void> collect(int page) async {
       // 双语名称分别检索并合并候选，名称证据冲突时保留待整理。
       for (final name in names) {
         if (cancelled()) throw const FilmCatalogException('cancelled');
         for (final candidate in await matcher.tmdb.search(
-          root.type,
+          key.$1,
           name,
           language,
           year: hint.year,
@@ -865,60 +1062,95 @@ class FilmScanMetadataSession {
     }
 
     await collect(1);
-    var work = await _rankTitles(hint, nameKeys, candidates);
     // 首页候选没有可用结论时补读第二页，只额外消耗一次请求。
-    if (work == null && candidates.length >= 20) {
+    if (hint.year == null && candidates.length >= 20) {
       await collect(2);
-      work = await _rankTitles(hint, nameKeys, candidates);
+      return _rankTitles(key, hint, nameKey, nameKeys, candidates);
     }
-    return work;
+    var result = await _rankTitles(key, hint, nameKey, nameKeys, candidates);
+    if (result.work == null && candidates.length >= 20) {
+      await collect(2);
+      result = await _rankTitles(key, hint, nameKey, nameKeys, candidates);
+    }
+    return result;
   }
 
-  Future<FilmWork?> _rankTitles(
+  Future<_TitleMatch> _rankTitles(
+    _TitleQueryKey query,
     FilmMatchHint hint,
+    String Function(String) nameKey,
     Set<String> nameKeys,
     Map<int, FilmWork> candidates,
   ) async {
+    final type = query.$1;
     final year = hint.year;
     final eligible = {
       for (final work in candidates.values)
-        if (root.type != FilmMediaType.movie ||
-            year == null ||
-            work.year == year)
+        if (type != FilmMediaType.movie || year == null || work.year == year)
           work.tmdbId: work,
     };
     final exact = {
       for (final work in eligible.values)
-        if (nameKeys.contains(_nameKey(work.title)) ||
-            nameKeys.contains(_nameKey(work.originalTitle)))
+        if (nameKeys.contains(nameKey(work.title)) ||
+            nameKeys.contains(nameKey(work.originalTitle)))
           work.tmdbId: work,
     };
+    final approximate = <_ApproximateTitle>[];
+    void consider(FilmWork work, double score) {
+      if (score <= 0) return;
+      approximate.add((
+        id: work.tmdbId,
+        score: score,
+        sameYear: year != null && work.year == year,
+        votes: (work.metadata['vote_count'] as num?)?.toInt() ?? 0,
+      ));
+    }
+
+    for (final work in exact.values) {
+      consider(work, 1);
+    }
     var fuzzy = false;
     if (exact.isEmpty) {
       final scores = <(int, double)>[];
       for (final candidate in eligible.values) {
         if (cancelled()) throw const FilmCatalogException('cancelled');
-        final titles = _titles[candidate.tmdbId] ??= await _titleRequests
-            .putIfAbsent(
-              candidate.tmdbId,
-              () => matcher.tmdb
-                  .matchingTitles(root.type, candidate.tmdbId)
-                  .whenComplete(() {
-                    _titleRequests.remove(candidate.tmdbId);
-                  }),
+        final key = (type, candidate.tmdbId);
+        final titles = _titles[key] ??= await _titleRequests.putIfAbsent(
+          key,
+          () => matcher.tmdb
+              .matchingTitles(type, candidate.tmdbId)
+              .whenComplete(() {
+                _titleRequests.remove(key);
+              }),
+        );
+        var score = 0.0;
+        var approximateScore = 0.0;
+        for (final title in [
+          candidate.title,
+          candidate.originalTitle,
+          ...titles,
+        ]) {
+          final titleKey = nameKey(title);
+          for (final name in nameKeys) {
+            final similarity = _similarity(titleKey, name, allowShort: true);
+            if (similarity > score) score = similarity;
+            final near = _approximateSimilarity(
+              title,
+              titleKey,
+              name,
+              nameKey,
+              similarity,
             );
-        final score = [candidate.title, candidate.originalTitle, ...titles]
-            .expand(
-              (title) =>
-                  nameKeys.map((name) => _similarity(_nameKey(title), name)),
-            )
-            .reduce((a, b) => a > b ? a : b);
+            if (near > approximateScore) approximateScore = near;
+          }
+        }
         scores.add((candidate.tmdbId, score));
+        consider(candidate, approximateScore);
         if (score == 1) {
           exact[candidate.tmdbId] = candidate;
         }
       }
-      if (exact.isEmpty && scores.isNotEmpty) {
+      if (!query.$4 && exact.isEmpty && scores.isNotEmpty) {
         scores.sort((a, b) => b.$2.compareTo(a.$2));
         if (scores.first.$2 >= .85 &&
             (scores.length == 1 || scores.first.$2 - scores[1].$2 >= .08)) {
@@ -929,7 +1161,7 @@ class FilmScanMetadataSession {
     }
     // 剧集年份仅消除同名歧义，后续季的发行年可以不同于首播年。
     var matchedYear = false;
-    if (root.type == FilmMediaType.tv && exact.length > 1 && year != null) {
+    if (type == FilmMediaType.tv && exact.length > 1 && year != null) {
       final sameYear = exact.values.where((work) => work.year == year).toList();
       if (sameYear.length == 1) {
         exact
@@ -940,26 +1172,310 @@ class FilmScanMetadataSession {
     }
     FilmWork? work;
     if (exact.length == 1) {
-      work = await _lookup(exact.keys.single);
-      final titles = [work.title, work.originalTitle, ...?_titles[work.tmdbId]];
+      work = await _lookup(type, exact.keys.single);
+      final titles = [
+        work.title,
+        work.originalTitle,
+        ...?_titles[(type, work.tmdbId)],
+      ];
       if (!titles.any((title) {
             return nameKeys.any(
-              (name) => _similarity(_nameKey(title), name) >= (fuzzy ? .85 : 1),
+              (name) => _similarity(nameKey(title), name) >= (fuzzy ? .85 : 1),
             );
           }) ||
-          ((root.type == FilmMediaType.movie || matchedYear) &&
+          ((type == FilmMediaType.movie || matchedYear) &&
               year != null &&
               work.year != year)) {
         work = null;
       }
     }
-    return work;
+    return (
+      work: work,
+      ambiguous: exact.length > 1 ? exact.keys.toSet() : const <int>{},
+      candidates: approximate,
+      fuzzy: fuzzy,
+    );
+  }
+
+  FilmMatchHint _hintFor(FilmScanEntry entry, FilmMediaType type) =>
+      FilmCatalogMatcher.scanHint(
+        entry.name,
+        entry.parentPath,
+        root.path,
+        type: type,
+      );
+
+  _EpisodeGroup _group(
+    FilmScanEntry entry,
+    FilmMatchHint hint,
+    _WorkFolder? folder,
+  ) => (
+    folder?.path ?? entry.parentPath,
+    FilmCatalogMatcher._identityKey(folder?.title ?? hint.title),
+    folder == null ? hint.year : folder.year,
+  );
+
+  Future<void> _loadEpisodeEvidence() => _evidenceLoad ??=
+      _buildEpisodeEvidence().onError<FilmCatalogException>((error, stack) {
+        _evidenceLoad = null;
+        Error.throwWithStackTrace(error, stack);
+      });
+
+  Future<void> _buildEpisodeEvidence() async {
+    _episodes.clear();
+    _folderTypes.clear();
+    await for (final entry in matcher.store.committedScrapeEntries(root.id)) {
+      if (cancelled()) throw const FilmCatalogException('cancelled');
+      if (FilmExtraClassifier.excludedPath(entry.parentPath)) continue;
+      final tv = _hintFor(entry, FilmMediaType.tv);
+      if (tv.conflicting) continue;
+      final extra = _extraClassifier!.classify(
+        name: entry.name,
+        path: entry.path,
+        rootPath: root.path,
+        mediaKind: entry.mediaKind,
+      );
+      if (extra.isExtra) continue;
+      final type =
+          root.type ??
+          (tv.episode != null ? FilmMediaType.tv : FilmMediaType.movie);
+      final hint = type == FilmMediaType.tv ? tv : _hintFor(entry, type);
+      final folder = FilmCatalogMatcher._namedFolder(entry, root, hint);
+      final episode = tv.episode;
+      if (root.isMixed &&
+          folder != null &&
+          (type == FilmMediaType.movie || (episode?.$1 ?? 0) > 0)) {
+        (_folderTypes[folder.path] ??= {}).add(type);
+      }
+      if (type == FilmMediaType.tv && episode != null && episode.$1 > 0) {
+        (_episodes[_group(entry, tv, folder)] ??= {}).add(episode);
+      }
+    }
+  }
+
+  Future<Map<String, dynamic>?> _season(FilmWork work, int number) {
+    final key = (work.tmdbId, number);
+    if (_seasons.containsKey(key)) return Future.value(_seasons[key]);
+    return _seasonLoads.putIfAbsent(key, () async {
+      try {
+        final cached = work.id == 0
+            ? null
+            : await matcher.store.season(work.id, number, language: language);
+        if (cancelled()) throw const FilmCatalogException('cancelled');
+        return _seasons[key] =
+            cached ?? await matcher.tmdb.season(work.tmdbId, number, language);
+      } on FilmCatalogException catch (error) {
+        if (error.code != 'metadataNotFound') rethrow;
+        return _seasons[key] = null;
+      } finally {
+        _seasonLoads.remove(key);
+      }
+    });
+  }
+
+  Future<FilmWork?> _matchEpisodes(Set<int> ids, Set<(int, int)> seen) async {
+    final seasons = <int, Set<int>>{};
+    for (final (season, episode) in seen) {
+      (seasons[season] ??= {}).add(episode);
+    }
+    int? compatible;
+    for (final id in ids) {
+      // 仅核验本地实际出现的季和集，资料请求与最终入库共用缓存。
+      final candidate = FilmWork(
+        type: FilmMediaType.tv,
+        tmdbId: id,
+        title: '',
+        originalTitle: '',
+        overview: '',
+        language: language,
+      );
+      var covers = true;
+      for (final season in seasons.entries) {
+        final data = await _season(candidate, season.key);
+        final episodes = (data?['episodes'] as List?)
+            ?.whereType<Map>()
+            .map((row) => row['episode_number'])
+            .toSet();
+        if (episodes == null || !episodes.containsAll(season.value)) {
+          covers = false;
+          break;
+        }
+      }
+      if (!covers) continue;
+      if (compatible != null) return null;
+      compatible = id;
+    }
+    return compatible == null ? null : _lookup(FilmMediaType.tv, compatible);
+  }
+
+  Future<_EntryMatch> _matchType(
+    FilmScanEntry entry,
+    FilmMediaType type,
+    FilmMatchHint hint, {
+    required bool extra,
+    required bool inputComplete,
+    required bool exactOnly,
+    _WorkFolder? trusted,
+  }) async {
+    final named = FilmCatalogMatcher._namedFolder(entry, root, hint);
+    final folder =
+        trusted ??
+        named ??
+        (root.isMixed && !exactOnly
+            ? FilmCatalogMatcher._ancestors(
+                entry.parentPath,
+                root.path,
+              ).where((folder) => folder.year != null).firstOrNull
+            : null);
+    final container = folder != null
+        ? (title: folder.title, year: folder.year)
+        : !root.isMixed
+        ? FilmCatalogMatcher.containerHint(entry.parentPath, root.path)
+        : null;
+    final containerHint =
+        container == null ||
+            FilmCatalogMatcher.genericContainerTitle(container.title)
+        ? null
+        : FilmMatchHint(
+            container.title,
+            container.year ??
+                (FilmCatalogMatcher._identityKey(container.title) ==
+                        FilmCatalogMatcher._identityKey(hint.title)
+                    ? hint.year
+                    : null),
+            const {},
+            null,
+          );
+    final original = FilmMatchHint(
+      hint.title,
+      hint.year ?? named?.year,
+      hint.ids,
+      hint.episode,
+    );
+    final queries = <(FilmMatchHint, String)>[
+      if (containerHint != null && type == FilmMediaType.tv)
+        (containerHint, 'folder'),
+      if (!(type == FilmMediaType.movie && extra) && trusted == null)
+        (original, 'search'),
+      if (containerHint != null &&
+          type == FilmMediaType.movie &&
+          (extra ||
+              FilmCatalogMatcher._identityKey(containerHint.title) !=
+                  FilmCatalogMatcher._identityKey(hint.title))) ...[
+        (containerHint, 'folder'),
+        if (containerHint.year != null)
+          (FilmMatchHint(containerHint.title, null, const {}, null), 'folder'),
+      ],
+    ];
+    _ApproximateTitle? approximate;
+    var ambiguous = false;
+    for (final (query, origin) in queries) {
+      _TitleMatch result;
+      try {
+        result = await _search(type, query, exactOnly: exactOnly);
+      } on FilmCatalogException catch (error) {
+        if (error.code == 'metadataNotFound' && origin == 'folder') continue;
+        rethrow;
+      }
+      final hasYear = original.year != null || containerHint?.year != null;
+      final requireClear = hasYear || (hint.episode?.$1 ?? 0) > 0;
+      if (result.work != null &&
+          (!result.fuzzy || hasYear || (hint.episode?.$1 ?? 0) > 0)) {
+        return (
+          work: result.work,
+          origin: origin,
+          wait: false,
+          ambiguous: false,
+          reviewRequired: result.fuzzy,
+          approximate: _closest(
+            result.candidates,
+            compatible: {result.work!.tmdbId},
+          ),
+        );
+      }
+      Set<(int, int)>? episodes;
+      if (type == FilmMediaType.tv &&
+          (result.ambiguous.isNotEmpty ||
+              (!hasYear && result.candidates.isNotEmpty))) {
+        if (!inputComplete) {
+          return (
+            work: null,
+            origin: origin,
+            wait: true,
+            ambiguous: false,
+            approximate: null,
+            reviewRequired: false,
+          );
+        }
+        await _loadEpisodeEvidence();
+        episodes = _episodes[_group(entry, hint, named ?? trusted)];
+        if (result.ambiguous.isNotEmpty && episodes?.isNotEmpty == true) {
+          final work = await _matchEpisodes(result.ambiguous, episodes!);
+          return (
+            work: work,
+            origin: origin,
+            wait: false,
+            ambiguous: work == null,
+            approximate: null,
+            reviewRequired: false,
+          );
+        }
+        if (result.work != null && episodes?.isNotEmpty == true) {
+          return (
+            work: result.work,
+            origin: origin,
+            wait: false,
+            ambiguous: false,
+            reviewRequired: result.fuzzy,
+            approximate: _closest(
+              result.candidates,
+              compatible: {result.work!.tmdbId},
+            ),
+          );
+        }
+      }
+      if (!extra ||
+          origin == 'folder' && trusted != null && result.ambiguous.isEmpty) {
+        approximate = _closer(
+          approximate,
+          _closest(result.candidates, requireClear: requireClear),
+        );
+      }
+      if (result.ambiguous.isNotEmpty) {
+        ambiguous = true;
+        break;
+      }
+    }
+    return (
+      work: null,
+      origin: 'search',
+      wait: false,
+      ambiguous: ambiguous,
+      approximate: approximate,
+      reviewRequired: false,
+    );
+  }
+
+  Future<FilmWork?> _explicitWork(FilmMediaType? type, int id) async {
+    if (type != null) return _lookup(type, id);
+    FilmWork? found;
+    for (final candidate in FilmMediaType.values) {
+      try {
+        final work = await _lookup(candidate, id);
+        if (found != null) return null;
+        found = work;
+      } on FilmCatalogException catch (error) {
+        if (error.code != 'metadataNotFound') rethrow;
+      }
+    }
+    return found;
   }
 
   Future<Map<String, String>> prepare(
     List<FilmScanEntry> entries, {
     Map<int, FilmWork?>? workCache,
     bool deferLocalFallback = false,
+    bool inputComplete = true,
   }) async {
     if (!enabled) return const {};
     if (lazyBindings && entries.isNotEmpty) {
@@ -983,12 +1499,8 @@ class FilmScanMetadataSession {
       final bound = staleBindings && existing?.bindingOrigin != 'manual'
           ? null
           : existing;
-      final hint = FilmCatalogMatcher.scanHint(
-        entry.name,
-        entry.parentPath,
-        root.path,
-        type: root.type,
-      );
+      final initialHint = _hintFor(entry, root.type ?? FilmMediaType.tv);
+      var hint = initialHint;
       if (_extraClassifier?.rules != matcher.store.extraRules) {
         _extraClassifier = FilmExtraClassifier(matcher.store.extraRules);
       }
@@ -1000,11 +1512,15 @@ class FilmScanMetadataSession {
       );
       if (hint.conflicting && existing?.bindingOrigin != 'manual') continue;
       FilmWork? work;
+      var reviewRequired = false;
       var origin = bound?.workId != null ? bound!.bindingOrigin : 'search';
       FilmLocalMetadata? local;
+      final episodeType = initialHint.episode == null ? null : FilmMediaType.tv;
       try {
-        if (files?.localMode == true) {
-          local = await files!.load(entry, language);
+        if (files != null &&
+            (files!.localMode ||
+                root.isMixed && bound?.workId == null && !deferLocalFallback)) {
+          local = await files!.load(entry, language, episodeType: episodeType);
         }
         if (local != null && existing?.bindingOrigin != 'manual') {
           work = local.work;
@@ -1014,7 +1530,19 @@ class FilmScanMetadataSession {
           if (!works.containsKey(id)) works[id] = await matcher.store.work(id);
           work = works[id];
         } else {
-          final folderWork = root.type == FilmMediaType.tv
+          final category = root.isMixed
+              ? FilmCatalogMatcher._categoryType(entry.parentPath, root.path)
+              : null;
+          final explicitEpisode =
+              hint.episode != null &&
+              !(category == FilmMediaType.movie &&
+                  extra.isExtra &&
+                  !FilmCatalogMatcher._singleEpisode.hasMatch(entry.name));
+          var type =
+              root.type ?? (explicitEpisode ? FilmMediaType.tv : category);
+          _WorkFolder? trusted;
+          final folderWork =
+              (type == FilmMediaType.tv || root.isMixed && extra.isExtra)
               ? await matcher.store.directoryWorkAt(
                   root.id,
                   entry.parentPath,
@@ -1027,57 +1555,100 @@ class FilmScanMetadataSession {
             continue;
           }
           if (hint.ids.isNotEmpty && networkEnabled) {
-            work = await _lookup(hint.ids.single);
+            work = await _explicitWork(type, hint.ids.single);
             origin = 'explicit';
           } else if (folderWork != null) {
             work = folderWork;
             origin = 'folder';
           } else if (networkEnabled) {
-            final container = FilmCatalogMatcher.containerHint(
-              entry.parentPath,
-              root.path,
-            );
-            // 剧集的条目容器就是作品身份，先按容器检索再退回文件名。
-            if (root.type == FilmMediaType.tv &&
-                container != null &&
-                !FilmCatalogMatcher.genericContainerTitle(container.title)) {
-              try {
-                work = await _search(
-                  FilmMatchHint(
-                    container.title,
-                    container.year,
-                    const {},
-                    null,
-                  ),
-                );
-              } on FilmCatalogException catch (cause) {
-                // 容器无资料时可改用文件名；无效响应保留为未完成任务。
-                if (cause.code != 'metadataNotFound') {
-                  rethrow;
+            if (root.isMixed && extra.isExtra) {
+              if (!inputComplete) {
+                (failures ??= {})[key] = needsEvidence;
+                continue;
+              }
+              await _loadEpisodeEvidence();
+              for (final folder in FilmCatalogMatcher._ancestors(
+                entry.parentPath,
+                root.path,
+              )) {
+                final types = _folderTypes[folder.path];
+                if (types == null && category != null && folder.year != null) {
+                  trusted = folder;
+                  break;
                 }
+                if (types == null) continue;
+                if (types.length == 1 &&
+                    (type == null || types.contains(type))) {
+                  type = types.single;
+                  trusted = folder;
+                }
+                break;
               }
-              if (work != null) origin = 'folder';
+              if (trusted == null && type == null) continue;
             }
-            // 通用特典文件名不代表作品，只允许使用可信作品容器。
-            if (!(root.type == FilmMediaType.movie && extra.isExtra)) {
-              work ??= await _search(hint);
-            }
-            // 电影的文件名无法确定时，用条目目录名称再检索一次；剧集已先按容器检索。
-            if (work == null &&
-                root.type == FilmMediaType.movie &&
-                container != null &&
-                !FilmCatalogMatcher.genericContainerTitle(container.title) &&
-                _nameKey(container.title) != _nameKey(hint.title)) {
-              // 电影先带目录年份筛选，目录年份过期时再去掉年份重试。
-              work = await _search(
-                FilmMatchHint(container.title, container.year, const {}, null),
+            final results = <FilmMediaType, _EntryMatch>{};
+            for (final candidate
+                in type == null ? FilmMediaType.values : [type]) {
+              results[candidate] = await _matchType(
+                entry,
+                candidate,
+                candidate == FilmMediaType.tv
+                    ? initialHint
+                    : _hintFor(entry, candidate),
+                extra: extra.isExtra,
+                inputComplete: inputComplete,
+                exactOnly: type == null,
+                trusted: trusted,
               );
-              if (work == null && container.year != null) {
-                work = await _search(
-                  FilmMatchHint(container.title, null, const {}, null),
-                );
+            }
+            if (category != null &&
+                !explicitEpisode &&
+                !extra.isExtra &&
+                trusted == null &&
+                results[category]?.work == null &&
+                results[category]?.ambiguous == false &&
+                results[category]?.wait == false) {
+              final other = category == FilmMediaType.movie
+                  ? FilmMediaType.tv
+                  : FilmMediaType.movie;
+              results[other] = await _matchType(
+                entry,
+                other,
+                _hintFor(entry, other),
+                extra: false,
+                inputComplete: inputComplete,
+                exactOnly: true,
+              );
+            }
+            if (results.values.any((result) => result.wait)) {
+              (failures ??= {})[key] = needsEvidence;
+              continue;
+            }
+            final selected = results.values
+                .where((result) => result.work != null)
+                .toList();
+            if (selected.length == 1 &&
+                !results.values.any((result) => result.ambiguous)) {
+              work = selected.single.work;
+              origin = selected.single.origin;
+              reviewRequired = selected.single.reviewRequired;
+            } else if (type != null ||
+                results.values.every(
+                  (result) =>
+                      (result.work == null && !result.ambiguous) ||
+                      result.approximate != null,
+                )) {
+              FilmMediaType? approximateType;
+              _ApproximateTitle? approximate;
+              for (final result in results.entries) {
+                final closer = _closer(approximate, result.value.approximate);
+                if (closer != approximate) approximateType = result.key;
+                approximate = closer;
               }
-              if (work != null) origin = 'folder';
+              if (approximate != null) {
+                work = await _lookup(approximateType!, approximate.id);
+                reviewRequired = true;
+              }
             }
           }
         }
@@ -1088,7 +1659,7 @@ class FilmScanMetadataSession {
                     !work.metadata.containsKey('belongs_to_collection')) &&
             networkEnabled &&
             work.tmdbId > 0) {
-          work = await _lookup(work.tmdbId);
+          work = await _lookup(work.type, work.tmdbId);
         }
       } on FilmCatalogException catch (cause) {
         if (cause.code != 'metadataNotFound') {
@@ -1099,7 +1670,7 @@ class FilmScanMetadataSession {
                   cancelled() ||
                   existing?.bindingOrigin == 'manual'
               ? null
-              : await files!.load(entry, language);
+              : await files!.load(entry, language, episodeType: episodeType);
           if (local == null) {
             (failures ??= {})[key] = cause.code;
             continue;
@@ -1110,7 +1681,7 @@ class FilmScanMetadataSession {
       }
       if (work == null && files != null && !cancelled()) {
         if (deferLocalFallback) continue;
-        local = await files!.load(entry, language);
+        local = await files!.load(entry, language, episodeType: episodeType);
         if (local != null) {
           work = local.work;
           origin = 'nfo';
@@ -1120,10 +1691,11 @@ class FilmScanMetadataSession {
         (failures ??= {})[key] = error ?? 'noToken';
       }
       if (work == null || cancelled()) continue;
-      Map<String, dynamic>? metadata;
+      hint = work.type == root.type ? initialHint : _hintFor(entry, work.type);
+      var metadata = local?.season;
       final episode =
           local?.episode ??
-          (root.type == FilmMediaType.tv && existing?.mappingOrigin != 'manual'
+          (work.type == FilmMediaType.tv && existing?.mappingOrigin != 'manual'
               ? hint.episode
               : null);
       final number =
@@ -1131,46 +1703,17 @@ class FilmScanMetadataSession {
           (existing?.mappingOrigin == 'manual'
               ? existing?.season
               : hint.episode?.$1);
-      metadata = local?.season;
-      if (root.type == FilmMediaType.tv &&
+      if (work.type == FilmMediaType.tv &&
           number != null &&
           metadata == null &&
           origin != 'nfo' &&
           networkEnabled &&
           work.tmdbId > 0) {
         try {
-          final seasonKey = (work.tmdbId, number);
-          if (!_seasons.containsKey(seasonKey)) {
-            _seasons[seasonKey] = await _seasonLoads.putIfAbsent(
-              seasonKey,
-              () async {
-                try {
-                  final cached = work!.id == 0
-                      ? null
-                      : await matcher.store.season(
-                          work.id,
-                          number,
-                          language: language,
-                        );
-                  if (cancelled()) {
-                    throw const FilmCatalogException('cancelled');
-                  }
-                  return cached ??
-                      await matcher.tmdb.season(work.tmdbId, number, language);
-                } finally {
-                  _seasonLoads.remove(seasonKey);
-                }
-              },
-            );
-          }
-          metadata = _seasons[seasonKey];
+          metadata = await _season(work, number);
         } on FilmCatalogException catch (cause) {
-          if (cause.code == 'metadataNotFound') {
-            _seasons[(work.tmdbId, number)] = null;
-          } else {
-            (failures ??= {})[key] = cause.code;
-            continue;
-          }
+          (failures ??= {})[key] = cause.code;
+          continue;
         }
       }
       if (cancelled()) break;
@@ -1181,6 +1724,7 @@ class FilmScanMetadataSession {
         episode: episode,
         seasonNumber: number,
         seasonMetadata: metadata,
+        reviewRequired: reviewRequired,
       );
       scraped++;
     }

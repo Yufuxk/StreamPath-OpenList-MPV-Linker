@@ -334,6 +334,7 @@ void main() {
         p.join(f.temp.path, 'catalog.db'),
       );
       await db.execute('DROP TABLE normal_scrape_jobs');
+      await db.execute('ALTER TABLE resources DROP COLUMN review_required');
       await db.setVersion(12);
       await db.close();
       await f.open();
@@ -1125,7 +1126,11 @@ class _OrderedFiles extends FilmFileMetadata {
     : super(localMode: false, canWrite: false);
   final completed = <String>[];
   @override
-  Future<FilmLocalMetadata?> load(FilmScanEntry entry, String language) async {
+  Future<FilmLocalMetadata?> load(
+    FilmScanEntry entry,
+    String language, {
+    FilmMediaType? episodeType,
+  }) async {
     await Future<void>.delayed(
       Duration(milliseconds: entry.name.startsWith('A') ? 50 : 1),
     );

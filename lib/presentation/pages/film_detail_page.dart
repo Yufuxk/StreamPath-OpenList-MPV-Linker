@@ -2946,6 +2946,14 @@ class FilmResourceTile extends StatelessWidget {
             '${resource.rootName} · ${resource.path}',
           ),
           AppText(state),
+          if (resource.reviewRequired && resource.matchedTitle != null)
+            Text(
+              context.l10n.format('待确认的作品：{title}', {
+                'title': resource.matchedYear == null
+                    ? resource.matchedTitle!
+                    : '${resource.matchedTitle} (${resource.matchedYear})',
+              }),
+            ),
           if (episode?['air_date'] != null)
             Text(
               context.l10n.format('播出日期：{date}', {
@@ -2981,6 +2989,16 @@ class FilmResourceTile extends StatelessWidget {
                 },
                 child: const AppText('纠正作品匹配'),
               ),
+              if (resource.reviewRequired)
+                TextButton(
+                  onPressed: () async {
+                    await catalog.run(
+                      () => catalog.store.confirmScrapeReview(resource),
+                    );
+                    await onChanged();
+                  },
+                  child: const AppText('确认作品匹配'),
+                ),
               if (resource.type == FilmMediaType.tv && resource.workId != null)
                 TextButton(
                   onPressed: () async {
@@ -3168,7 +3186,7 @@ class _FilmPendingPageState extends State<FilmPendingPage>
                                               icon: SPIcons.folderOpen,
                                               title: '没有待整理文件',
                                               description:
-                                                  '当前文件已整理完成，新发现的未匹配文件会显示在这里。',
+                                                  '当前文件已整理完成，新发现的未匹配或待确认文件会显示在这里。',
                                             ),
                                           ],
                                         ),

@@ -155,7 +155,8 @@ extension FilmCatalogFastTasks on FilmCatalogStore {
   }) async => [
     for (final row in await _db.rawQuery(
       '''SELECT j.* FROM fast_task_jobs j JOIN fast_task_roots r ON r.root_id=j.root_id
-      WHERE j.kind=? AND j.state=? ${rootId == null ? '' : 'AND j.root_id=?'} ORDER BY r.ordinal,j.id LIMIT ?''',
+      WHERE j.kind=? AND (j.state=? ${retry || kind != 'scrape' ? '' : "OR (j.state='waiting_evidence' AND r.scan_complete=1)"})
+      ${rootId == null ? '' : 'AND j.root_id=?'} ORDER BY r.ordinal,j.id LIMIT ?''',
       [kind, retry ? 'retry_pending' : 'pending', ?rootId, limit],
     ))
       FilmFastJob.fromRow(row),
@@ -171,12 +172,23 @@ extension FilmCatalogFastTasks on FilmCatalogStore {
         batch.update(
           'fast_task_jobs',
           {'state': retry ? 'retry_running' : 'running'},
-          where: 'id=? AND state=?',
-          whereArgs: [job.id, retry ? 'retry_pending' : 'pending'],
+          where: retry
+              ? "id=? AND state='retry_pending'"
+              : "id=? AND state IN ('pending','waiting_evidence')",
+          whereArgs: [job.id],
         );
       }
       await batch.commit(noResult: true);
     });
+  }
+
+  Future<void> waitForFastScrapeEvidence(List<FilmFastJob> jobs) async {
+    await _db.update(
+      'fast_task_jobs',
+      {'state': 'waiting_evidence'},
+      where: 'id IN (${List.filled(jobs.length, '?').join(',')})',
+      whereArgs: jobs.map((job) => job.id).toList(),
+    );
   }
 
   Future<void> deferFastScraping(

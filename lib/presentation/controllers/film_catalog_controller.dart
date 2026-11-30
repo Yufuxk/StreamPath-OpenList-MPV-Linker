@@ -38,7 +38,8 @@ class FilmCatalogController extends ChangeNotifier {
     this.fullSpeedGuard,
     this.prepareFastSources,
     Future<FilmFileMetadata?> Function(FilmCatalogRoot)? filesFor,
-  }) : scanner = FilmCatalogScanner(store),
+    Duration scanRemoteInterval = const Duration(seconds: 1),
+  }) : scanner = FilmCatalogScanner(store, remoteInterval: scanRemoteInterval),
        matcher = FilmCatalogMatcher(
          store,
          tmdb,
@@ -496,11 +497,13 @@ class FilmCatalogController extends ChangeNotifier {
   String? scrapeError;
   final _scrapeQueue = Queue<_FilmScrapeJob>();
   final _scrapeRetryQueue = Queue<_FilmScrapeJob>();
+  final _scrapeEvidenceQueue = Queue<_FilmScrapeJob>();
   final _scrapeFailed = Queue<_FilmScrapeJob>();
   String? _scrapeRetryError;
   bool get _scrapeQueuesEmpty =>
       _scrapeQueue.isEmpty &&
       _scrapeRetryQueue.isEmpty &&
+      _scrapeEvidenceQueue.isEmpty &&
       _scrapeFailed.isEmpty;
   final _scrapeSessions = <int, Future<FilmScanMetadataSession>>{};
   final _scrapeSeen = <(int, String)>{};
@@ -976,6 +979,10 @@ class FilmCatalogController extends ChangeNotifier {
 
   Future<void> _scrape() async {
     while (!_closed) {
+      if (_scrapeInputs == 0 && _scrapeEvidenceQueue.isNotEmpty) {
+        _scrapeQueue.addAll(_scrapeEvidenceQueue);
+        _scrapeEvidenceQueue.clear();
+      }
       if (_scrapeInputs == 0 && _scrapeQueuesEmpty) {
         if (scrapedCount > 0) {
           for (final rootId in _scrapeSessions.keys.toList()) {
@@ -1034,9 +1041,11 @@ class FilmCatalogController extends ChangeNotifier {
               next.entry.path,
               next.session.root.sourceKind,
             );
-            final failures = await next.session.prepare([
-              next.entry,
-            ], workCache: works);
+            final failures = await next.session.prepare(
+              [next.entry],
+              workCache: works,
+              inputComplete: _scrapeInputs == 0,
+            );
             final code = failures[key];
             if (_closed || scrapePaused || code == 'cancelled') break;
             if (code != null) {
@@ -1080,6 +1089,11 @@ class FilmCatalogController extends ChangeNotifier {
           }
         }
         if (failure case (final key, final code)) {
+          if (code == FilmScanMetadataSession.needsEvidence) {
+            await store.waitForNormalScrapeEvidence(job.session.root.id, key);
+            _scrapeEvidenceQueue.add(queue.removeFirst());
+            continue;
+          }
           if (!FilmScanMetadataSession.canRetryAtQueueEnd(code)) {
             throw FilmCatalogException(code);
           }
@@ -1138,7 +1152,7 @@ class FilmCatalogController extends ChangeNotifier {
     }
     if (_closed ||
         isScrapingRoot(root.id) ||
-        (incremental && root.type != FilmMediaType.tv)) {
+        (incremental && root.type == FilmMediaType.movie)) {
       return;
     }
     _beginScrapeInput();
@@ -1193,6 +1207,7 @@ class FilmCatalogController extends ChangeNotifier {
     } finally {
       _scrapeQueue.clear();
       _scrapeRetryQueue.clear();
+      _scrapeEvidenceQueue.clear();
       _scrapeFailed.clear();
       _scrapeSessions.clear();
       _scrapeSeen.clear();
@@ -1279,6 +1294,7 @@ String filmCatalogErrorText(String code) => switch (code) {
   'metadataWriteFailed' => '库内匹配已保存，但 NFO 或图片写回失败',
   'staleMatch' => '文件关联已更改，请重新打开纠错窗口',
   'wrongMediaType' => '作品类型与影视目录类型不一致',
+  'mixedRootHasResources' => '已有资源的混合目录不能切换为单一类型',
   'invalidEpisode' => '季集编号无效或文件尚未匹配同一剧集',
   'imageTooLarge' => '图片超过下载大小限制',
   'invalidImage' || 'imageFailed' => '图片读取失败，可手动重试',

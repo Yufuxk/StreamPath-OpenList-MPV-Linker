@@ -23,8 +23,8 @@ class MediaServerLibrary {
     final workIds = <String, int>{};
     final collections = <String>{};
     try {
-      for (final root in roots.values) {
-        generations[root.type] = await store.beginScan(root.id);
+      for (final entry in roots.entries) {
+        generations[entry.key] = await store.beginScan(entry.value.id);
       }
       await for (final page in api.items(types: 'Movie,Series')) {
         await _applyPage(page, (item) async {

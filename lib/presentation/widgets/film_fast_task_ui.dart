@@ -106,7 +106,7 @@ Future<void> showFilmFastTaskOptions(
             SwitchListTile(
               title: AppText(scrapeOnly ? '增量刮削' : '增量扫描'),
               value: incremental,
-              onChanged: scrapeOnly && root.type != FilmMediaType.tv
+              onChanged: scrapeOnly && root.type == FilmMediaType.movie
                   ? null
                   : (value) => setState(() => incremental = value),
             ),

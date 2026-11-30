@@ -39,14 +39,19 @@ FilmWork _work(
 );
 
 class _FakeTmdb extends TmdbMetadataService {
-  _FakeTmdb(this.works, this.results, {this.titles = const {}})
-    : super(credentials: const _MemoryToken(), dio: Dio());
+  _FakeTmdb(
+    this.works,
+    this.results, {
+    this.titles = const {},
+    this.seasons = const {},
+  }) : super(credentials: const _MemoryToken(), dio: Dio());
 
   final Map<int, FilmWork> works;
 
   /// 检索词 -> 候选作品 ID。
   final Map<String, List<int>> results;
   final Map<int, List<String>> titles;
+  final Map<(int, int), List<int>> seasons;
   final queries = <String>[];
 
   @override
@@ -61,7 +66,10 @@ class _FakeTmdb extends TmdbMetadataService {
     int page = 1,
   }) async {
     queries.add(query);
-    return [for (final id in results[query] ?? const <int>[]) works[id]!];
+    return [
+      for (final id in results[query] ?? const <int>[])
+        if (works[id]!.type == type) works[id]!,
+    ];
   }
 
   @override
@@ -81,7 +89,17 @@ class _FakeTmdb extends TmdbMetadataService {
     int id,
     int number,
     String language,
-  ) async => {'season_number': number, 'episodes': <Map<String, Object?>>[]};
+  ) async => {
+    'season_number': number,
+    'episodes': [
+      for (final value in seasons[(id, number)] ?? const [])
+        {
+          'episode_number': value,
+          'season_number': number,
+          'name': 'Episode $value',
+        },
+    ],
+  };
 }
 
 void main() {
@@ -275,6 +293,279 @@ void main() {
       name: name,
       mediaKind: 'strm',
     );
+
+    test('缺年份的同名剧集等清单提交，用正季集号消歧且排除 S00', () async {
+      final files = [
+        entry('TV/分类/同名剧/Season 01', '同名剧.S01E02.mkv'),
+        entry('TV/分类/同名剧/Season 01', '同名剧.S01E04.mkv'),
+        entry('TV/分类/同名剧/Season 00', '同名剧.S00E99.mkv'),
+      ];
+      final tmdb = _FakeTmdb(
+        {
+          101: _work(FilmMediaType.tv, 101, '同名剧', 'Same show'),
+          102: _work(FilmMediaType.tv, 102, '同名剧', 'Same show'),
+        },
+        {
+          '同名剧': [101, 102],
+        },
+        seasons: {
+          (101, 1): [1, 2, 3],
+          (102, 1): [1, 2, 3, 4],
+        },
+      );
+      addTearDown(tmdb.close);
+      final session = await FilmCatalogMatcher(
+        store,
+        tmdb,
+      ).scanSession(root, cancelled: () => false);
+      expect(
+        (await session.prepare([files.first], inputComplete: false)).values,
+        [FilmScanMetadataSession.needsEvidence],
+      );
+      await stage(files);
+      expect(await session.prepare(files), isEmpty);
+      expect(session.matches.values.map((match) => match.work.tmdbId), [
+        102,
+        102,
+        102,
+      ]);
+      expect(session.matches.values.map((match) => match.episode), [
+        (1, 2),
+        (1, 4),
+        (0, 99),
+      ]);
+    });
+
+    test('转换混合来源保留人工映射，同时入库电影和剧集', () async {
+      final retained = entry('TV/原剧集', '原剧集.S01E01.mkv');
+      await stage([retained]);
+      final before = (await store.resources(rootId: root.id)).single;
+      await store.bind([
+        before,
+      ], _work(FilmMediaType.tv, 13, '原剧集', 'Old show'));
+      final bound = (await store.resource(before.id))!;
+      await store.mapEpisodes({bound: (2, 7)});
+      root = (await store.root(root.id))!;
+      final beforeConversion = root;
+      await store.updateRoot(
+        root,
+        sourceId: root.sourceId,
+        kind: root.sourceKind,
+        path: root.path,
+        type: null,
+        name: root.displayName,
+      );
+      root = (await store.root(root.id))!;
+      expect(root.mode, FilmRootMode.mixed);
+      await expectLater(
+        store.updateRoot(
+          beforeConversion,
+          sourceId: root.sourceId,
+          kind: root.sourceKind,
+          path: root.path,
+          type: FilmMediaType.tv,
+          name: root.displayName,
+        ),
+        throwsA(
+          isA<FilmCatalogException>().having(
+            (e) => e.code,
+            'code',
+            'staleScan',
+          ),
+        ),
+      );
+      final after = (await store.resource(before.id))!;
+      expect(
+        (after.workId, after.season, after.episode, after.mappingOrigin),
+        (bound.workId, 2, 7, 'manual'),
+      );
+      final files = [
+        entry('TV/分类/深层/独立电影', '独立电影.mkv'),
+        entry('TV/分类/深层/新剧集/Season 1', '新剧集.S01E03.mkv'),
+      ];
+      await stage([retained, ...files]);
+      final tmdb = _FakeTmdb(
+        {
+          14: _work(FilmMediaType.movie, 14, '独立电影', 'New movie'),
+          15: _work(FilmMediaType.tv, 15, '新剧集', 'New show'),
+        },
+        {
+          '独立电影': [14],
+          '新剧集': [15],
+        },
+      );
+      addTearDown(tmdb.close);
+      final session = await FilmCatalogMatcher(
+        store,
+        tmdb,
+      ).scanSession(root, cancelled: () => false);
+      expect(await session.prepare(files), isEmpty);
+      await store.applyMetadata(root.id, session.matches);
+      final matched = await store.resources(rootId: root.id);
+      expect(matched.map((r) => r.type), [
+        FilmMediaType.tv,
+        FilmMediaType.movie,
+        FilmMediaType.tv,
+      ]);
+      expect(await store.pendingCount(rootId: root.id), 0);
+    });
+
+    for (final year in [null, 2014]) {
+      test('近似名称先入库和待整理，确认保留作品和资源身份 year=$year', () async {
+        await store.updateRoot(
+          root,
+          sourceId: root.sourceId,
+          kind: root.sourceKind,
+          path: root.path,
+          type: null,
+          name: root.displayName,
+        );
+        root = (await store.root(root.id))!;
+        final movie = entry(
+          year == null ? 'TV' : 'TV/Movies',
+          'The.Long.Journy${year == null ? '' : '.$year'}.mkv',
+        );
+        await stage([movie]);
+        final tmdb = _FakeTmdb(
+          {
+            18: _work(
+              FilmMediaType.movie,
+              18,
+              'The Long Journey',
+              'The Long Journey',
+              year: year,
+            ),
+            19: _work(
+              FilmMediaType.movie,
+              19,
+              'The Last Journey',
+              'The Last Journey',
+              year: year,
+            ),
+          },
+          {
+            'The Long Journy': [19, 18],
+          },
+        );
+        addTearDown(tmdb.close);
+        final session = await FilmCatalogMatcher(
+          store,
+          tmdb,
+        ).scanSession(root, cancelled: () => false);
+        expect(await session.prepare([movie]), isEmpty);
+        await store.applyMetadata(root.id, session.matches);
+        final pending = (await store.resources(
+          rootId: root.id,
+          pending: true,
+        )).single;
+        expect(pending.reviewRequired, isTrue);
+        expect(
+          (await store.works(type: FilmMediaType.movie)).single.tmdbId,
+          18,
+        );
+        await store.confirmScrapeReview(pending);
+        final confirmed = (await store.resource(pending.id))!;
+        expect(
+          (confirmed.workId, confirmed.reviewRequired, confirmed.bindingOrigin),
+          (pending.workId, false, 'manual'),
+        );
+        expect(await store.pendingCount(rootId: root.id), 0);
+      });
+    }
+
+    test('混合库内电影插曲编号不作为剧集集号', () async {
+      await store.updateRoot(
+        root,
+        sourceId: root.sourceId,
+        kind: root.sourceKind,
+        path: root.path,
+        type: null,
+        name: root.displayName,
+      );
+      root = (await store.root(root.id))!;
+      final movie = entry('TV/0.MoviesData/2007 -《远洋》', '远洋.2007.1080p.mkv');
+      final insert = entry(
+        'TV/0.MoviesData/2007 -《远洋》/《Specials》',
+        'Ocean.Voyage.2007.IN.01.BlueRay.1080P.AVC.LPCM.strm',
+      );
+      await stage([movie, insert]);
+      final tmdb = _FakeTmdb(
+        {20: _work(FilmMediaType.movie, 20, '远洋', 'Ocean Voyage', year: 2007)},
+        {
+          '远洋': [20],
+        },
+      );
+      addTearDown(tmdb.close);
+      final session = await FilmCatalogMatcher(
+        store,
+        tmdb,
+      ).scanSession(root, cancelled: () => false);
+      expect(await session.prepare([movie, insert]), isEmpty);
+      expect(session.matches.values.map((match) => match.work.tmdbId), [
+        20,
+        20,
+      ]);
+      expect(
+        session.matches.values.every((match) => match.episode == null),
+        isTrue,
+      );
+    });
+
+    test('TMDB 缺短别名时，带目录年份和正季集号的无职转生按主标题入库待确认', () async {
+      await store.updateRoot(
+        root,
+        sourceId: root.sourceId,
+        kind: root.sourceKind,
+        path: root.path,
+        type: null,
+        name: 'FilmDefault',
+      );
+      root = (await store.root(root.id))!;
+      final files = [
+        entry(
+          'TV/1.EpisodeData/2021 -《无职转生》/1.《无职转生 第一季》',
+          '无职转生.S01E01.BlueRay.Hybrid.REMUX.1080P.AVC.FLAC.strm',
+        ),
+        entry(
+          'TV/1.EpisodeData/2021 -《无职转生》/0.《Specials》',
+          '无职转生.S00E01.BlueRay.strm',
+        ),
+      ];
+      await stage(files);
+      final tmdb = _FakeTmdb(
+        {
+          94664: _work(
+            FilmMediaType.tv,
+            94664,
+            '无职转生～到了异世界就拿出真本事～',
+            '無職転生 ～異世界行ったら本気だす～',
+            year: 2021,
+          ),
+        },
+        {
+          '无职转生': [94664],
+        },
+        seasons: {
+          (94664, 1): [1],
+        },
+        titles: {
+          94664: ['无职转生～到了异世界就拿出真本事', 'Mushoku Tensei: Jobless Reincarnation'],
+        },
+      );
+      addTearDown(tmdb.close);
+      final session = await FilmCatalogMatcher(
+        store,
+        tmdb,
+      ).scanSession(root, cancelled: () => false);
+      expect(await session.prepare(files), isEmpty);
+      await store.applyMetadata(root.id, session.matches);
+      expect((await store.works(type: FilmMediaType.tv)).single.tmdbId, 94664);
+      final pending = await store.resources(rootId: root.id, pending: true);
+      expect(pending.map((r) => (r.season, r.episode, r.reviewRequired)), [
+        (1, 1, true),
+        (0, 1, true),
+      ]);
+    });
 
     test('进击的巨人 Q版剧场 绑定 224499 且不拆分覆盖', () async {
       const name = '进击的巨人 Q版剧场.S02E01.BlueRay.1080P.AVC.LPCM.strm';

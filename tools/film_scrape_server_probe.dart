@@ -158,7 +158,7 @@ void main() {
             )).where((r) => filmPathWithin(r.path, relative)).toList();
             expect(resources, isNotEmpty);
             results.add({
-              'type': root.type.name,
+              'type': root.mode.name,
               'path': relative,
               'resources': resources.length,
               'matched': resources.where((r) => r.workId != null).length,

@@ -63,7 +63,7 @@ class FilmFastTaskRunner {
       'sourceId': root.sourceId,
       'kind': root.sourceKind.name,
       'rootPath': root.path,
-      'type': root.type.name,
+      'type': root.mode.name,
       'enabled': root.enabled,
       'language': await store.language(),
       'exclusions': (await store.directoryExclusions()).toJson(),
@@ -460,27 +460,42 @@ class FilmFastTaskRunner {
       }
       final first = available.first;
       final session = _sessions[first.rootId]!;
+      final inputComplete = roots
+          .firstWhere((root) => root.rootId == first.rootId)
+          .scanComplete;
       final jobs = available
           .takeWhile((job) => job.rootId == first.rootId)
           .toList();
-      if (session.files?.localMode == true) jobs.removeRange(1, jobs.length);
+      final sequentialFiles =
+          session.files != null &&
+          (session.files!.localMode || session.root.isMixed);
+      if (sequentialFiles) jobs.removeRange(1, jobs.length);
       await store.claimFastJobs(jobs, retry: retry);
       final failures = <int, String>{};
+      final awaitingEvidence = <FilmFastJob>[];
       Future<void> prepare(
         FilmFastJob job, {
         bool deferLocalFallback = false,
       }) async {
         _check();
-        final result = await session.prepare([
-          FilmScanEntry(
-            path: job.path,
-            parentPath: job.parent,
-            name: job.name,
-            mediaKind: job.mediaKind,
-          ),
-        ], deferLocalFallback: deferLocalFallback);
+        final result = await session.prepare(
+          [
+            FilmScanEntry(
+              path: job.path,
+              parentPath: job.parent,
+              name: job.name,
+              mediaKind: job.mediaKind,
+            ),
+          ],
+          deferLocalFallback: deferLocalFallback,
+          inputComplete: inputComplete,
+        );
         final code = result[filmPathKey(job.path, session.root.sourceKind)];
         if (code == null) return;
+        if (code == FilmScanMetadataSession.needsEvidence) {
+          awaitingEvidence.add(job);
+          return;
+        }
         if (!FilmScanMetadataSession.canRetryAtQueueEnd(code)) {
           throw FilmCatalogException(code);
         }
@@ -489,20 +504,17 @@ class FilmFastTaskRunner {
 
       await Future.wait(
         jobs.map(
-          (job) => _guard(
-            () => prepare(
-              job,
-              deferLocalFallback: session.files?.localMode != true,
-            ),
-          ),
+          (job) =>
+              _guard(() => prepare(job, deferLocalFallback: !sequentialFiles)),
         ),
       );
       _check();
-      if (session.files != null && session.files?.localMode != true) {
+      if (session.files != null && !sequentialFiles) {
         for (final job in jobs) {
           _check();
           final key = filmPathKey(job.path, session.root.sourceKind);
           if (failures.containsKey(job.id) ||
+              awaitingEvidence.contains(job) ||
               session.matches.containsKey(key)) {
             continue;
           }
@@ -514,6 +526,7 @@ class FilmFastTaskRunner {
       final completedJobs = <FilmFastJob>[];
       final failedJobs = <FilmFastJob>[];
       for (final job in jobs) {
+        if (awaitingEvidence.contains(job)) continue;
         if (failures.containsKey(job.id)) {
           failedJobs.add(job);
           continue;
@@ -522,6 +535,9 @@ class FilmFastTaskRunner {
         final key = filmPathKey(job.path, session.root.sourceKind);
         final match = session.matches[key];
         if (match != null) matches[key] = match;
+      }
+      if (awaitingEvidence.isNotEmpty) {
+        await store.waitForFastScrapeEvidence(awaitingEvidence);
       }
       if (matches.values.any((match) => match.origin == 'nfo')) {
         for (final job in completedJobs) {
