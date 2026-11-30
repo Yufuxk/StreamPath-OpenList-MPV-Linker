@@ -14,6 +14,32 @@ import 'package:streampath/presentation/localization/video_cache_translations.da
 import 'package:streampath/presentation/widgets/playback_bar.dart';
 
 void main() {
+  test('托盘菜单、设置及提示覆盖四种语言', () {
+    const labels = {
+      '窗口行为',
+      '设置主窗口关闭按钮的行为。',
+      '托盘模式',
+      '点击标题栏或任务栏缩略图的叉号时收起窗口，并在后台继续运行。',
+      '打开 StreamPath',
+      '普通扫描与刮削',
+      '没有符合条件的文件型影视目录可全速扫描。',
+      '退出 StreamPath',
+      '无法收起到系统托盘',
+      '播放或影视库任务进行中，请稍后扫描。',
+      '没有符合条件的影视目录可扫描。',
+      '影视库暂时无法扫描，请稍后重试。',
+      '选择「关闭软件」将保存进度并暂停任务',
+    };
+    for (final key in labels) {
+      final rendered = AppLanguage.values
+          .map((language) => AppLocalizations(language).text(key))
+          .toSet();
+      expect(rendered, hasLength(4), reason: key);
+      expect(rendered.first, key);
+      expect(rendered.last, isNot(contains(RegExp(r'[\u4e00-\u9fff]'))));
+    }
+  });
+
   test('三种目标语言目录键、模板参数一致且英文无中文残留', () {
     final placeholders = RegExp(r'\{(\w+)\}');
     for (final catalog in [

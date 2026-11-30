@@ -21,6 +21,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart' show DatabaseException;
 
 import 'package:flutter/foundation.dart';
 
@@ -97,7 +98,8 @@ class AppState extends ChangeNotifier {
   }
 
   String get defaultVideoCacheDirectory =>
-      videoCache?.defaultDirectory ?? p.join(_videoCacheDataPath, 'video_cache');
+      videoCache?.defaultDirectory ??
+      p.join(_videoCacheDataPath, 'video_cache');
 
   String get videoCacheDirectory =>
       videoCache?.targetDirectory ?? defaultVideoCacheDirectory;
@@ -1053,6 +1055,8 @@ class AppState extends ChangeNotifier {
   }
 
   FilmScanScheduler? _filmScanScheduler;
+  VoidCallback? onTraySettingsRequested;
+  Future<void> Function()? onTrayFastScanRequested;
   bool catalogWritesSuspended = false;
   final fullSpeedExclusive = ValueNotifier(false);
 
@@ -1487,46 +1491,93 @@ class AppState extends ChangeNotifier {
         (_filmScanScheduler ??= FilmScanScheduler(
           store: catalog.store,
           isBusy: () => anyPlaybackActive(catalog: catalog),
-          scan: (roots) async {
-            await catalog.run(() async {
-              final enabled = roots
-                  .where(
-                    (root) =>
-                        root.sourceKind.isNativeStorage ||
-                            root.sourceKind.isMediaServer
-                        ? mediaConnections.any(
-                            (connection) =>
-                                connection.id == root.sourceId &&
-                                connection.enabled,
-                          )
-                        : root.sourceKind == MediaSourceKind.local
-                        ? localRoots.any(
-                            (local) =>
-                                local.sourceId == root.sourceId &&
-                                local.enabled,
-                          )
-                        : _configStore.current.mountedProfileIds.contains(
-                            root.sourceId,
-                          ),
-                  )
-                  .toList();
-              for (final root in enabled.where(
-                (r) => r.sourceKind.isNativeStorage,
-              )) {
-                await mountMediaConnection(root.sourceId);
-              }
-              final available = <FilmCatalogRoot>[];
-              for (final root in enabled) {
-                if (!await catalog.store.fastOwnsRoot(root.id)) {
-                  available.add(root);
-                }
-              }
-              if (available.isNotEmpty) await catalog.scanRoots(available);
-            });
-          },
+          scan: (roots) => _scanBackgroundFilmRoots(catalog, roots),
         )).start();
       }),
     );
+  }
+
+  Future<FilmScanRequestResult> scanFilmLibraryFromTray() async {
+    final scheduler = _filmScanScheduler;
+    if (scheduler == null || _closing || _disposed) {
+      return FilmScanRequestResult.unavailable;
+    }
+    try {
+      return await scheduler.scanNow();
+    } on DatabaseException catch (error) {
+      debugPrint('Cannot read scheduled film roots: ${error.runtimeType}');
+      return FilmScanRequestResult.unavailable;
+    }
+  }
+
+  Future<FilmScanRequestResult> _scanBackgroundFilmRoots(
+    FilmCatalogController catalog,
+    List<FilmCatalogRoot> roots,
+  ) async {
+    var outcome = FilmScanRequestResult.noEligibleRoots;
+    final ok = await catalog.run(() async {
+      final available = await _availableBackgroundFilmRoots(catalog, roots);
+      if (available.isEmpty) return;
+      for (final sourceId in {
+        for (final root in available)
+          if (root.sourceKind.isNativeStorage) root.sourceId,
+      }) {
+        if (_closing || _disposed) {
+          outcome = FilmScanRequestResult.unavailable;
+          return;
+        }
+        await mountMediaConnection(sourceId);
+      }
+      if (await anyPlaybackActive(catalog: catalog)) {
+        outcome = FilmScanRequestResult.busy;
+      } else if (_closing || _disposed) {
+        outcome = FilmScanRequestResult.unavailable;
+      } else {
+        await catalog.scanRoots(available);
+        outcome = switch (catalog.error) {
+          null => FilmScanRequestResult.ran,
+          'scanBusy' || 'fastTaskPending' => FilmScanRequestResult.busy,
+          _ => FilmScanRequestResult.unavailable,
+        };
+      }
+    });
+    return ok ? outcome : FilmScanRequestResult.unavailable;
+  }
+
+  Future<List<FilmCatalogRoot>> trayFastScanRoots(
+    FilmCatalogController catalog,
+  ) async {
+    final scheduler = _filmScanScheduler;
+    if (scheduler == null || _closing || _disposed) return const [];
+    final roots = await scheduler.enabledRoots();
+    return _availableBackgroundFilmRoots(
+      catalog,
+      roots.where((root) => !root.sourceKind.isMediaServer),
+    );
+  }
+
+  Future<List<FilmCatalogRoot>> _availableBackgroundFilmRoots(
+    FilmCatalogController catalog,
+    Iterable<FilmCatalogRoot> roots,
+  ) async {
+    final available = <FilmCatalogRoot>[];
+    for (final root in roots) {
+      final enabled = switch (root.sourceKind) {
+        final kind when kind.isNativeStorage || kind.isMediaServer =>
+          mediaConnections.any(
+            (connection) =>
+                connection.id == root.sourceId && connection.enabled,
+          ),
+        MediaSourceKind.local => localRoots.any(
+          (local) => local.sourceId == root.sourceId && local.enabled,
+        ),
+        _ => _configStore.current.mountedProfileIds.contains(root.sourceId),
+      };
+      if (enabled && !await catalog.store.fastOwnsRoot(root.id)) {
+        available.add(root);
+      }
+    }
+    return available;
   }
 
   Future<bool> anyPlaybackActive({

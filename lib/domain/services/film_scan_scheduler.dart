@@ -2,6 +2,8 @@ import 'dart:async';
 import '../../data/local/film_catalog_store.dart';
 import '../../data/models/film_catalog_item.dart';
 
+enum FilmScanRequestResult { ran, busy, noEligibleRoots, unavailable }
+
 /// 应用内调度；错过多个周期只执行一轮，忙碌时保持到期状态。
 class FilmScanScheduler {
   FilmScanScheduler({
@@ -11,7 +13,7 @@ class FilmScanScheduler {
   });
   final FilmCatalogStore store;
   final Future<bool> Function() isBusy;
-  final Future<void> Function(List<FilmCatalogRoot>) scan;
+  final Future<FilmScanRequestResult> Function(List<FilmCatalogRoot>) scan;
   Timer? _timer;
   Future<void>? _running;
   bool _closed = false;
@@ -26,13 +28,29 @@ class FilmScanScheduler {
 
   Future<void> tick({DateTime? now}) async {
     if (_closed || _running != null) return;
-    final task = _tick(now ?? DateTime.now());
+    await _run(_tick(now ?? DateTime.now()));
+  }
+
+  Future<FilmScanRequestResult> scanNow() async {
+    if (_closed) return FilmScanRequestResult.unavailable;
+    if (_running != null) return FilmScanRequestResult.busy;
+    return _run(_scanNow());
+  }
+
+  Future<T> _run<T>(Future<T> task) async {
     _running = task;
     try {
-      await task;
+      return await task;
     } finally {
       _running = null;
     }
+  }
+
+  Future<FilmScanRequestResult> _scanNow() async {
+    if (await isBusy()) return FilmScanRequestResult.busy;
+    final roots = await enabledRoots();
+    if (_closed) return FilmScanRequestResult.unavailable;
+    return scan(roots);
   }
 
   Future<void> _tick(DateTime now) async {
@@ -55,6 +73,13 @@ class FilmScanScheduler {
       return;
     }
     if (_closed || await isBusy()) return;
+    final roots = await enabledRoots();
+    if (_closed) return;
+    await store.setPreference('scan_last_attempt', now.millisecondsSinceEpoch);
+    if (!_closed) await scan(roots);
+  }
+
+  Future<List<FilmCatalogRoot>> enabledRoots() async {
     final roots = <FilmCatalogRoot>[];
     for (final root in await store.roots()) {
       if (root.enabled &&
@@ -62,9 +87,7 @@ class FilmScanScheduler {
         roots.add(root);
       }
     }
-    if (_closed) return;
-    await store.setPreference('scan_last_attempt', now.millisecondsSinceEpoch);
-    await scan(roots);
+    return roots;
   }
 
   Future<void> close() async {

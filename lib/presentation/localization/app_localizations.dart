@@ -10,6 +10,54 @@ import 'video_cache_translations.dart';
 import 'mpv_manager_translations.dart';
 import 'metadata_editor_translations.dart';
 
+const _trayTranslations = <String, List<String>>{
+  '窗口行为': ['視窗行為', 'ウィンドウの動作', 'Window behavior'],
+  '设置主窗口关闭按钮的行为。': [
+    '設定主視窗關閉按鈕的行為。',
+    'メインウィンドウの閉じるボタンの動作を設定します。',
+    'Choose what the main window’s close button does.',
+  ],
+  '托盘模式': ['系統匣模式', 'トレイモード', 'Tray mode'],
+  '点击标题栏或任务栏缩略图的叉号时收起窗口，并在后台继续运行。': [
+    '點選標題列或工作列縮圖的關閉按鈕時收起視窗，並在背景繼續執行。',
+    'タイトルバーやタスクバーのサムネイルの閉じるボタンでウィンドウを収納し、バックグラウンドで動作を続けます。',
+    'The close button in the title bar or taskbar preview hides the window and keeps the app running.',
+  ],
+  '打开 StreamPath': ['開啟 StreamPath', 'StreamPath を開く', 'Open StreamPath'],
+  '普通扫描与刮削': ['普通掃描與刮削', '通常のスキャンとメタデータ取得', 'Standard scan and scrape'],
+  '没有符合条件的文件型影视目录可全速扫描。': [
+    '沒有符合條件的檔案型影視目錄可全速掃描。',
+    '高速スキャンの対象となるファイルソースのライブラリフォルダーがありません。',
+    'There are no eligible file-based library folders for a full-speed scan.',
+  ],
+  '退出 StreamPath': ['結束 StreamPath', 'StreamPath を終了', 'Exit StreamPath'],
+  '无法收起到系统托盘': [
+    '無法收起至系統匣',
+    'システムトレイに収納できません',
+    'Could not hide to the system tray',
+  ],
+  '播放或影视库任务进行中，请稍后扫描。': [
+    '播放或影視庫工作執行中，請稍後掃描。',
+    '再生またはライブラリ処理の終了後にスキャンしてください。',
+    'Try again after playback or the current library task has finished.',
+  ],
+  '没有符合条件的影视目录可扫描。': [
+    '沒有符合條件的影視目錄可掃描。',
+    'スキャン対象のライブラリフォルダーがありません。',
+    'There are no eligible library folders to scan.',
+  ],
+  '影视库暂时无法扫描，请稍后重试。': [
+    '影視庫暫時無法掃描，請稍後再試。',
+    'ライブラリをスキャンできません。しばらくしてから再試行してください。',
+    'The library cannot be scanned right now. Try again shortly.',
+  ],
+  '选择「关闭软件」将保存进度并暂停任务': [
+    '選擇「關閉軟體」會儲存進度並暫停工作',
+    '「アプリを終了」を選ぶと進捗が保存され、処理が一時停止します',
+    'Select Close application to save progress and pause the task',
+  ],
+};
+
 /// StreamPath 项目文案的本地化入口。
 class AppLocalizations {
   const AppLocalizations(this.language);
@@ -28,6 +76,7 @@ class AppLocalizations {
         metadataEditorTranslations[source] ??
         mpvManagerTranslations[source] ??
         videoCacheTranslations[source] ??
+        _trayTranslations[source] ??
         appUpdateTranslations[source] ??
         filmCatalogTranslations[source];
     if (film != null && language != AppLanguage.simplifiedChinese) {

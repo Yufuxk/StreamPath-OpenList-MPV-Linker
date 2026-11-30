@@ -6,6 +6,7 @@ import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
 import 'package:flutter/services.dart';
 
+import '../../domain/services/film_scan_scheduler.dart';
 import '../theme/glass_tokens.dart';
 import 'glass_dialog.dart';
 import 'sp_dialog.dart';
@@ -23,12 +24,20 @@ class WindowTitleBar extends StatefulWidget {
     super.key,
     this.detailScrollProgress,
     this.onCloseRequested,
+    this.isTrayModeEnabled,
+    this.onTrayScanRequested,
+    this.onTrayFastScanRequested,
+    this.onTraySettingsRequested,
     this.taskLocked = false,
   });
 
   final double? detailScrollProgress;
   final bool taskLocked;
   final Future<void> Function()? onCloseRequested;
+  final bool Function()? isTrayModeEnabled;
+  final Future<FilmScanRequestResult> Function()? onTrayScanRequested;
+  final Future<void> Function()? onTrayFastScanRequested;
+  final VoidCallback? onTraySettingsRequested;
 
   /// 标题栏高度，与 Windows 11 系统标题栏高度一致。
   static const double height = 32;
@@ -145,8 +154,34 @@ class _WindowTitleBarState extends State<WindowTitleBar>
   }
 
   /// 原生窗口大小变化时同步最大化状态。
-  Future<void> _handleNativeCall(MethodCall call) async {
+  Future<Object?> _handleNativeCall(MethodCall call) async {
+    if (call.method == 'traySettingsRequested') {
+      widget.onTraySettingsRequested?.call();
+      WidgetsBinding.instance.scheduleForcedFrame();
+      await WidgetsBinding.instance.endOfFrame;
+      return null;
+    }
+    if (call.method == 'trayFastScanRequested') {
+      await widget.onTrayFastScanRequested?.call();
+      return null;
+    }
+    if (call.method == 'trayScanRequested') {
+      final l10n = context.l10n;
+      return switch (await widget.onTrayScanRequested?.call()) {
+        FilmScanRequestResult.ran => null,
+        FilmScanRequestResult.busy => l10n.text('播放或影视库任务进行中，请稍后扫描。'),
+        FilmScanRequestResult.noEligibleRoots => l10n.text('没有符合条件的影视目录可扫描。'),
+        _ => l10n.text('影视库暂时无法扫描，请稍后重试。'),
+      };
+    }
+    if (call.method == 'trayHideFailed') {
+      _showTrayHideFailure(call.arguments as String);
+      return null;
+    }
     if (call.method == 'closeRequested') {
+      if (call.arguments == true && widget.isTrayModeEnabled?.call() == true) {
+        return _trayMenuLabels();
+      }
       _closeNoticeTimer = Timer(const Duration(milliseconds: 300), () {
         if (!mounted) return;
         final tokens = Theme.of(context).glass;
@@ -188,21 +223,22 @@ class _WindowTitleBarState extends State<WindowTitleBar>
       } finally {
         _dismissCloseNotice();
       }
-      return;
+      return null;
     }
     if (call.method == 'fullscreenChanged') {
       if (mounted) setState(() => _fullscreen = call.arguments == true);
-      return;
+      return null;
     }
     if (call.method == 'accentChanged') {
       // 暂时固定主题配色，系统强调色变化不再触发主题更新。
-      return;
+      return null;
     }
-    if (call.method != 'maximizeChanged') return;
+    if (call.method != 'maximizeChanged') return null;
     final maximized = call.arguments == true;
     if (mounted && maximized != _maximized) {
       setState(() => _maximized = maximized);
     }
+    return null;
   }
 
   Future<void> _syncMaximizedState() async {
@@ -233,6 +269,35 @@ class _WindowTitleBarState extends State<WindowTitleBar>
       // 原生通道不可用时忽略，仅影响窗口操作。
     } on MissingPluginException {
       // 同上。
+    }
+  }
+
+  Future<void> _onCloseButtonPressed() async {
+    if (widget.isTrayModeEnabled?.call() != true) return _invoke('close');
+    try {
+      await _channel.invokeMethod<void>('hideToTray', _trayMenuLabels());
+    } on PlatformException catch (error) {
+      _showTrayHideFailure(error.code);
+    }
+  }
+
+  Map<String, String> _trayMenuLabels() {
+    final l10n = context.l10n;
+    return {
+      'open': l10n.text('打开 StreamPath'),
+      'scan': l10n.text('普通扫描与刮削'),
+      'fastScan': l10n.text('全速扫描/刮削'),
+      'settings': l10n.text('设置'),
+      'exit': l10n.text('退出 StreamPath'),
+    };
+  }
+
+  void _showTrayHideFailure(String code) {
+    debugPrint('Could not hide window to the system tray: $code');
+    if (mounted) {
+      ScaffoldMessenger.maybeOf(
+        context,
+      )?.showSnackBar(const SPNotice(content: AppText('无法收起到系统托盘')));
     }
   }
 
@@ -363,7 +428,7 @@ class _WindowTitleBarState extends State<WindowTitleBar>
                     icon: _WindowControlIconType.close,
                     iconKey: WindowTitleBar.closeIconKey,
                     tooltip: context.l10n.text('关闭'),
-                    onPressed: () => _invoke('close'),
+                    onPressed: _onCloseButtonPressed,
                     close: true,
                   ),
                 ],

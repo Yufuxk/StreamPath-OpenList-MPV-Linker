@@ -608,7 +608,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('全局背景在外观打开，目录位置记忆在通用编辑并跨分类保存', (tester) async {
+  testWidgets('通用设置中的目录位置记忆和托盘模式可跨分类保存', (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -637,6 +637,15 @@ void main() {
     await tester.tap(find.byKey(const Key('settings-section-general')));
     await tester.pumpAndSettle();
     expect(background, findsNothing);
+    final trayMode = find.byKey(const Key('tray-mode-switch'));
+    if (Platform.isWindows) {
+      expect(tester.widget<SwitchListTile>(trayMode).value, isFalse);
+      await tester.ensureVisible(trayMode);
+      await tester.tap(trayMode);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(trayMode).value, isTrue);
+      expect(configStore.current.appearance.trayModeEnabled, isFalse);
+    }
     await tester.ensureVisible(memory);
     await tester.tap(find.descendant(of: memory, matching: find.text('跨次保留')));
     await tester.pumpAndSettle();
@@ -653,8 +662,9 @@ void main() {
       reason: 'Global save should finish after leaving the edited category',
     );
     final saved = await tester.runAsync(configStore.load);
+    expect(saved!.appearance.trayModeEnabled, Platform.isWindows);
     expect(
-      saved!.appearance.directoryMemoryMode,
+      saved.appearance.directoryMemoryMode,
       DirectoryMemoryMode.persistent,
     );
     expect(tester.takeException(), isNull);
@@ -2244,6 +2254,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     const customAppearance = AppearanceConfig(
+      trayModeEnabled: true,
       style: InterfaceStyle.glass,
       material: WindowMaterialPreference.mica,
       glassOpacity: 0.70,
@@ -2329,6 +2340,7 @@ void main() {
     await tester.tap(find.byKey(const Key('cancel-reset-settings-button')));
     await tester.pump(const Duration(milliseconds: 500));
     expect(configStore.current.serverUrl, 'https://example.com/dav');
+    expect(configStore.current.appearance.trayModeEnabled, isTrue);
     expect(appState.navigationLocations.mode, DirectoryMemoryMode.persistent);
     expect(appState.navigationLocations.file.existsSync(), isTrue);
     expect(cachePolicyStore.current.enabled, isFalse);
@@ -2357,6 +2369,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
 
     expect(configStore.current.toJson(), StreamPathConfig.defaults().toJson());
+    expect(configStore.current.appearance.trayModeEnabled, isFalse);
     expect(appState.navigationLocations.mode, DirectoryMemoryMode.temporary);
     expect(appState.navigationLocations.file.existsSync(), isFalse);
     await tester.runAsync(

@@ -3981,6 +3981,23 @@ class SettingsPageState extends State<SettingsPage> {
           ),
         ),
         const SizedBox(height: 16),
+        if (Platform.isWindows) ...[
+          SettingsGroupCard(
+            icon: Icons.desktop_windows_outlined,
+            title: '窗口行为',
+            description: '设置主窗口关闭按钮的行为。',
+            child: SPToggleTile(
+              key: const Key('tray-mode-switch'),
+              title: const AppText('托盘模式'),
+              subtitle: const AppText('点击标题栏或任务栏缩略图的叉号时收起窗口，并在后台继续运行。'),
+              value: _draft.trayModeEnabled,
+              onChanged: _saving || _resettingSettings
+                  ? null
+                  : (value) => setState(() => _draft.trayModeEnabled = value),
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
         SettingsGroupCard(
           icon: SPIcons.folderOpen,
           title: '文件浏览',

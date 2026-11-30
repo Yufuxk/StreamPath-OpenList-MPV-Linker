@@ -20,7 +20,7 @@ import 'sp_dialog.dart';
 import 'sp_notice.dart';
 
 const fastTaskWarning =
-    '全速模式会提高并发请求和 CPU、内存、磁盘及带宽占用，可能影响系统响应。对于网盘等非您完全可控的服务器，可能触发限流、风控或账号访问限制。运行期间仅能关闭软件；关闭会保存进度并暂停任务，下次启动询问是否继续。请确认您有权访问所选来源并愿意承担这些风险。';
+    '全速模式会提高并发请求和 CPU、内存、磁盘及带宽占用，可能影响系统响应。对于网盘等非您完全可控的服务器，可能触发限流、风控或账号访问限制。运行期间会锁定常规窗口操作。退出软件会保存进度并暂停任务，下次启动询问是否继续。请确认您有权访问所选来源并愿意承担这些风险。';
 
 Future<void> runFilmFastTask(
   BuildContext context,
@@ -362,7 +362,7 @@ class _FilmFastTaskProgressState extends State<FilmFastTaskProgress> {
                             overflow: TextOverflow.ellipsis,
                           ),
                         const SizedBox(height: 12),
-                        const AppText('关闭软件将保存进度并暂停任务'),
+                        const AppText('选择「关闭软件」将保存进度并暂停任务'),
                       ],
                     ),
                     actions: [

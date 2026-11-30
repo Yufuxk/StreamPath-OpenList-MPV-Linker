@@ -24,6 +24,7 @@ void main() {
         scan: (_) async {
           calls++;
           await finishing.future;
+          return FilmScanRequestResult.ran;
         },
       );
       final date = DateTime(2026, 10, 7);
@@ -41,6 +42,7 @@ void main() {
         }
         await scheduler.tick(now: date.add(const Duration(days: 10)));
         expect(calls, 1);
+        expect(await scheduler.scanNow(), FilmScanRequestResult.busy);
         var closed = false;
         final close = scheduler.close().then((_) => closed = true);
         await Future<void>.delayed(Duration.zero);
@@ -49,8 +51,64 @@ void main() {
         await scan;
         await close;
         await scheduler.tick(now: date.add(const Duration(days: 20)));
+        expect(await scheduler.scanNow(), FilmScanRequestResult.unavailable);
         expect(calls, 1);
       } finally {
+        await scheduler.close();
+        await store.close();
+        await dir.delete(recursive: true);
+      }
+    },
+  );
+  test(
+    'manual scan shares schedule roots and leaves the due time unchanged',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('film_tray_schedule_');
+      final store = await FilmCatalogStore.open('${dir.path}/catalog.db');
+      final seen = <List<int>>[];
+      final entered = Completer<void>();
+      final finishing = Completer<void>();
+      var busy = true;
+      final scheduler = FilmScanScheduler(
+        store: store,
+        isBusy: () async => busy,
+        scan: (roots) async {
+          seen.add(roots.map((root) => root.id).toList());
+          entered.complete();
+          await finishing.future;
+          return FilmScanRequestResult.ran;
+        },
+      );
+      try {
+        Future<int> addRoot(String path) => store.addRoot(
+          sourceId: 'test',
+          kind: MediaSourceKind.local,
+          path: path,
+          type: FilmMediaType.movie,
+          name: path,
+        );
+        final enabled = await addRoot('enabled');
+        final disabled = await addRoot('disabled');
+        final excluded = await addRoot('excluded');
+        await store.setRootEnabled(disabled, false);
+        await store.setPreference('root_enabled:$excluded', false);
+        await store.setPreference('scan_enabled', false);
+        await store.setPreference('scan_last_attempt', 1);
+        expect(await scheduler.scanNow(), FilmScanRequestResult.busy);
+        busy = false;
+        final manual = scheduler.scanNow();
+        await entered.future;
+        await store.setPreference('scan_enabled', true);
+        await scheduler.tick(now: DateTime(2026, 11, 30));
+        expect(await scheduler.scanNow(), FilmScanRequestResult.busy);
+        expect(seen, [
+          [enabled],
+        ]);
+        finishing.complete();
+        expect(await manual, FilmScanRequestResult.ran);
+        expect(await store.preference('scan_last_attempt'), 1);
+      } finally {
+        if (!finishing.isCompleted) finishing.complete();
         await scheduler.close();
         await store.close();
         await dir.delete(recursive: true);

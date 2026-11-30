@@ -35,6 +35,7 @@ import 'features/cache_expiration/store/cache_expiration_config_store.dart';
 import 'features/video_cache/video_cache_models.dart';
 import 'presentation/pages/auto_connect_gate.dart';
 import 'presentation/pages/app_shell_page.dart';
+import 'presentation/pages/settings_page.dart';
 import 'presentation/localization/app_localizations.dart';
 import 'presentation/state/app_state.dart';
 import 'presentation/theme/app_theme.dart';
@@ -501,6 +502,32 @@ class _StreamPathAppState extends State<StreamPathApp> {
                               : Theme.of(context),
                           child: WindowTitleBar(
                             taskLocked: app.fullSpeedExclusive.value,
+                            isTrayModeEnabled: () => app
+                                .configStore
+                                .current
+                                .appearance
+                                .trayModeEnabled,
+                            onTrayScanRequested: app.scanFilmLibraryFromTray,
+                            onTrayFastScanRequested: () async {
+                              await app.onTrayFastScanRequested?.call();
+                            },
+                            onTraySettingsRequested: () {
+                              if (app.fullSpeedExclusive.value) return;
+                              app.onTraySettingsRequested?.call();
+                              final navigation = _mpvNavigation;
+                              if (navigation?.embeddedVisible.value == true) {
+                                navigation!.navigatorKey.currentState
+                                    ?.push<void>(
+                                      PageRouteBuilder<void>(
+                                        pageBuilder: (_, _, _) =>
+                                            const SettingsPage(),
+                                        transitionDuration: Duration.zero,
+                                        reverseTransitionDuration:
+                                            Duration.zero,
+                                      ),
+                                    );
+                              }
+                            },
                             detailScrollProgress: immersive
                                 ? progress ?? 0
                                 : null,

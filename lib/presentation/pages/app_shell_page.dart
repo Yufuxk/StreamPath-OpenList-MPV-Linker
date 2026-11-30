@@ -8,11 +8,13 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../../core/errors/app_exception.dart';
 import '../../data/models/media_library_item.dart';
 import '../../data/models/film_catalog_item.dart';
+import '../../data/models/film_fast_task.dart';
 import '../../domain/services/external_player_service.dart';
 import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
 import '../state/app_state.dart';
 import '../widgets/video_cache_widgets.dart';
+import '../widgets/film_fast_task_ui.dart';
 import '../widgets/sp_icons.dart';
 import '../widgets/film_segmented_control.dart';
 import '../widgets/directory_scroll_view.dart';
@@ -98,6 +100,8 @@ class _AppShellPageState extends State<AppShellPage>
   Timer? _hideTimer;
   late final AnimationController _slideController;
   late final CurvedAnimation _slideProgress;
+  late final AppState _app;
+  bool _trayFastScanPending = false;
 
   @override
   void initState() {
@@ -120,6 +124,9 @@ class _AppShellPageState extends State<AppShellPage>
     );
     _selected = _Section.films;
     _built.add(_selected);
+    _app = context.read<AppState>();
+    _app.onTraySettingsRequested = _openSettingsFromTray;
+    _app.onTrayFastScanRequested = _startFastScanFromTray;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         final app = context.read<AppState>();
@@ -146,6 +153,10 @@ class _AppShellPageState extends State<AppShellPage>
 
   @override
   void dispose() {
+    if (_app.onTraySettingsRequested == _openSettingsFromTray) {
+      _app.onTraySettingsRequested = null;
+      _app.onTrayFastScanRequested = null;
+    }
     for (final chrome in _detailChrome.values) {
       chrome.dispose();
     }
@@ -195,6 +206,46 @@ class _AppShellPageState extends State<AppShellPage>
         section == _Section.films;
     context.read<AppState>().mediaSourcesVisible = section == _Section.folders;
     _detailChromeChanged();
+  }
+
+  void _openSettingsFromTray() {
+    if (!_app.fullSpeedExclusive.value && _selected != _Section.settings) {
+      _select(_Section.settings);
+    }
+  }
+
+  Future<void> _startFastScanFromTray() async {
+    if (_trayFastScanPending) return;
+    _trayFastScanPending = true;
+    try {
+      final catalog = await _app.getFilmCatalog();
+      if (await _app.anyPlaybackActive(catalog: catalog)) {
+        _notice('播放或影视库任务进行中，请稍后扫描。');
+        return;
+      }
+      if (catalog.fastTaskState.value != null) {
+        _notice(filmCatalogErrorText('fastTaskPending'));
+        return;
+      }
+      final roots = await _app.trayFastScanRoots(catalog);
+      if (roots.isEmpty) {
+        _notice('没有符合条件的文件型影视目录可全速扫描。');
+        return;
+      }
+      if (!mounted) return;
+      await runFilmFastTask(
+        context,
+        catalog,
+        () => catalog.scanRoots(
+          roots,
+          executionMode: FilmTaskExecutionMode.fullSpeed,
+        ),
+      );
+    } on DatabaseException {
+      _notice('影视库暂时无法扫描，请稍后重试。');
+    } finally {
+      _trayFastScanPending = false;
+    }
   }
 
   void _setExpanded(bool expanded) {

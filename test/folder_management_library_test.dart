@@ -651,7 +651,10 @@ void main() {
         final scheduler = FilmScanScheduler(
           store: store,
           isBusy: () async => false,
-          scan: (roots) async => scans.addAll(roots.map((root) => root.id)),
+          scan: (roots) async {
+            scans.addAll(roots.map((root) => root.id));
+            return FilmScanRequestResult.ran;
+          },
         );
         final now = DateTime(2026, 10, 8);
         await scheduler.tick(now: now);

@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import 'package:streampath/data/models/app_language.dart';
 import 'package:streampath/data/models/appearance_config.dart';
+import 'package:streampath/domain/services/film_scan_scheduler.dart';
 import 'package:streampath/presentation/localization/app_localizations.dart';
 import 'package:streampath/presentation/theme/app_theme.dart';
 import 'package:streampath/presentation/theme/appearance_controller.dart';
@@ -13,6 +14,87 @@ import 'package:streampath/presentation/widgets/sp_icons.dart';
 import 'package:streampath/presentation/widgets/window_title_bar.dart';
 
 void main() {
+  testWidgets(
+    'tray close uses the saved preference and leaves real exit separate',
+    (tester) async {
+      const channel = MethodChannel('streampath/appearance');
+      const codec = StandardMethodCodec();
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      var enabled = false;
+      var exited = 0;
+      var fastRequests = 0;
+      var settingsRequests = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WindowTitleBar(
+              taskLocked: true,
+              isTrayModeEnabled: () => enabled,
+              onCloseRequested: () async {
+                exited++;
+              },
+              onTrayScanRequested: () async =>
+                  FilmScanRequestResult.noEligibleRoots,
+              onTrayFastScanRequested: () async {
+                fastRequests++;
+              },
+              onTraySettingsRequested: () {
+                settingsRequests++;
+              },
+            ),
+          ),
+        ),
+      );
+      calls.clear();
+      await tester.tap(find.byKey(WindowTitleBar.closeButtonKey));
+      enabled = true;
+      await tester.tap(find.byKey(WindowTitleBar.closeButtonKey));
+      expect(calls.map((call) => call.method), ['close', 'hideToTray']);
+      expect(calls.last.arguments, {
+        'open': '打开 StreamPath',
+        'scan': '普通扫描与刮削',
+        'fastScan': '全速扫描/刮削',
+        'settings': '设置',
+        'exit': '退出 StreamPath',
+      });
+      expect(exited, 0);
+      Future<Object?> native(String method, [Object? arguments]) async =>
+          codec.decodeEnvelope(
+            (await messenger.handlePlatformMessage(
+              channel.name,
+              codec.encodeMethodCall(MethodCall(method, arguments)),
+              null,
+            ))!,
+          );
+      expect(await native('trayScanRequested'), '没有符合条件的影视目录可扫描。');
+      await native('trayFastScanRequested');
+      expect(fastRequests, 1);
+      var settingsReplied = false;
+      final settingsReply = native('traySettingsRequested').then((_) {
+        settingsReplied = true;
+      });
+      expect(settingsRequests, 1);
+      expect(settingsReplied, false);
+      await tester.pump();
+      await settingsReply;
+      expect(settingsReplied, true);
+      expect(await native('closeRequested', true), calls.last.arguments);
+      expect(exited, 0);
+      await native('closeRequested', false);
+      expect(exited, 1);
+      enabled = false;
+      expect(await native('closeRequested', true), isNull);
+      expect(exited, 2);
+    },
+  );
+
   testWidgets(
     'task lock disables window controls and fullscreen keys while retaining close',
     (tester) async {

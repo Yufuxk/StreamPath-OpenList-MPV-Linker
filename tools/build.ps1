@@ -221,6 +221,7 @@ if ($Mode -eq 'debug') {
 }
 Write-Host "构建完成：$exe" -ForegroundColor Green
 Repair-StreamPathReleaseIntegrity -Path $BuildOutput
+if ($Mode -eq 'release') { Publish-StreamPathReleaseRunner -Path $exe }
 Copy-Item -LiteralPath (Join-Path $ScriptRoot 'streampath-updater.ps1') -Destination $BuildOutput -Force
 Write-StreamPathProgramManifest -Directory $BuildOutput -Version $ReleaseVersion.Name -BuildNumber $BuildNumber
 $ActualVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)

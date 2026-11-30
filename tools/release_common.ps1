@@ -15,6 +15,11 @@ public static class StreamPathReleaseSecurity {
         IntPtr descriptor, uint revision, uint info, out IntPtr text, out uint length);
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr pointer);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool MoveFileEx(string existing, string destination, uint flags);
+    public static void ReplaceRunner(string staged, string destination) {
+        if (!MoveFileEx(staged, destination, 1)) throw new Win32Exception();
+    }
     public static string ReadLabel(string path) {
         IntPtr owner, group, dacl, sacl, descriptor, text;
         uint error = GetNamedSecurityInfo(path, 1, 0x10, out owner, out group,
@@ -38,6 +43,32 @@ public static class StreamPathReleaseSecurity {
         & "$env:SystemRoot\System32\icacls.exe" $Item.FullName /setintegritylevel $Level | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "Could not restore medium integrity: $($Item.FullName)" }
         Write-Host "Restored medium integrity: $($Item.FullName)"
+    }
+}
+
+function Publish-StreamPathReleaseRunner {
+    param([string]$Path)
+    $Runner = (Get-Item -LiteralPath $Path -ErrorAction Stop).FullName
+    if ([StreamPathReleaseSecurity]::ReadLabel($Runner) -notmatch '\(ML;') { return }
+    $TempDirectory = [IO.Path]::GetTempPath()
+    if ([IO.Path]::GetPathRoot($TempDirectory) -ne [IO.Path]::GetPathRoot($Runner)) {
+        Write-Warning 'The runner retains its inherited integrity label because the temporary directory is on another volume.'
+        return
+    }
+    $StagedRunner = Join-Path $TempDirectory ('StreamPath-' + [guid]::NewGuid().ToString('N') + '.exe')
+    try {
+        Copy-Item -LiteralPath $Runner -Destination $StagedRunner
+        $Access = Get-Acl -LiteralPath $Runner
+        $Access.SetAccessRuleProtection($true, $true)
+        Set-Acl -LiteralPath $StagedRunner -AclObject $Access
+        if ([StreamPathReleaseSecurity]::ReadLabel($StagedRunner) -match '\(ML;') {
+            Write-Warning 'The runner retains its inherited integrity label because the temporary directory also has an integrity label.'
+            return
+        }
+        # 同卷替换保留暂存文件的默认完整性及原程序的访问权限。
+        [StreamPathReleaseSecurity]::ReplaceRunner($StagedRunner, $Runner)
+    } finally {
+        if (Test-Path -LiteralPath $StagedRunner) { Remove-Item -LiteralPath $StagedRunner }
     }
 }
 

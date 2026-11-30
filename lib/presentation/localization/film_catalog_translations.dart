@@ -176,10 +176,10 @@ const filmCatalogTranslations = <String, List<String>>{
     "再生、再生準備、他のバックグラウンドタスクが終了してから高速モードを開始してください",
     "Wait for playback, playback preparation, and other background tasks to finish before starting full-speed mode",
   ],
-  "全速模式会提高并发请求和 CPU、内存、磁盘及带宽占用，可能影响系统响应。对于网盘等非您完全可控的服务器，可能触发限流、风控或账号访问限制。运行期间仅能关闭软件；关闭会保存进度并暂停任务，下次启动询问是否继续。请确认您有权访问所选来源并愿意承担这些风险。": [
-    "全速模式會提高並行請求和 CPU、記憶體、磁碟及頻寬佔用，可能影響系統回應。對於網盤等非您完全可控的伺服器，可能觸發限流、風控或帳號存取限制。執行期間僅能關閉軟體；關閉會儲存進度並暫停任務，下次啟動詢問是否繼續。請確認您有權存取所選來源並願意承擔這些風險。",
-    "高速モードは同時リクエストと CPU・メモリ・ディスク・帯域の使用量を増やし、システムの応答に影響する場合があります。クラウドストレージなど管理外のサーバーでは、レート制限、不正利用検知、アカウントのアクセス制限が発生する可能性があります。実行中はアプリの終了のみ可能です。終了時は進行状況を保存して一時停止し、次回起動時に再開を確認します。選択したソースへのアクセス権があり、これらのリスクを承諾していることをご確認ください。",
-    "Full-speed mode increases concurrent requests and CPU, memory, disk, and bandwidth usage, which may affect system responsiveness. Servers outside your control, including cloud drives, may apply rate limits, risk controls, or account access restrictions. Only closing the application is available while running. Closing saves progress and pauses the task; the next launch asks whether to resume. Confirm that you have permission to access the selected sources and accept these risks.",
+  "全速模式会提高并发请求和 CPU、内存、磁盘及带宽占用，可能影响系统响应。对于网盘等非您完全可控的服务器，可能触发限流、风控或账号访问限制。运行期间会锁定常规窗口操作。退出软件会保存进度并暂停任务，下次启动询问是否继续。请确认您有权访问所选来源并愿意承担这些风险。": [
+    "全速模式會提高並行請求和 CPU、記憶體、磁碟及頻寬佔用，可能影響系統回應。對於網盤等非您完全可控的伺服器，可能觸發限流、風控或帳號存取限制。執行期間會鎖定一般視窗操作。結束軟體會儲存進度並暫停工作，下次啟動時會詢問是否繼續。請確認您有權存取所選來源並願意承擔這些風險。",
+    "高速モードは同時リクエストと CPU・メモリ・ディスク・帯域の使用量を増やし、システムの応答に影響する場合があります。クラウドストレージなど管理外のサーバーでは、レート制限、不正利用検知、アカウントのアクセス制限が発生する可能性があります。実行中は通常のウィンドウ操作がロックされます。終了時は進行状況を保存して一時停止し、次回起動時に再開を確認します。選択したソースへのアクセス権があり、これらのリスクを承諾していることをご確認ください。",
+    "Full-speed mode increases concurrent requests and CPU, memory, disk, and bandwidth usage, which may affect system responsiveness. Servers outside your control, including cloud drives, may apply rate limits, risk controls, or account access restrictions. Standard window controls are locked while the task runs. Exiting saves progress and pauses the task. The next launch asks whether to resume. Confirm that you have permission to access the selected sources and accept these risks.",
   ],
   '同一版本不能包含同一集的多个文件，请分别设置版本归属': [
     '同一版本不能包含同一集的多個檔案，請分別設定版本歸屬',

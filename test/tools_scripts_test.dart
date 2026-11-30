@@ -144,6 +144,15 @@ Repair-StreamPathReleaseIntegrity -Path $Exe
 Repair-StreamPathReleaseIntegrity -Path $Exe
 if ((& $Exe /groups | Out-String) -notmatch 'S-1-16-8192') { throw 'Expected medium integrity executable.' }
 if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($Exe)) -ne $Contents -or (Get-Acl -LiteralPath $Exe).Sddl -ne $Dacl) { throw 'File content or DACL changed.' }
+function Get-AccessRules($File) {
+    @((Get-Acl -LiteralPath $File).Access | ForEach-Object { "$($_.IdentityReference):$($_.FileSystemRights):$($_.AccessControlType)" } | Sort-Object) -join '|'
+}
+$Rules = Get-AccessRules $Exe
+$CallerIntegrity = [regex]::Match((& "$env:SystemRoot\System32\whoami.exe" /groups | Out-String), 'S-1-16-\d+').Value
+Publish-StreamPathReleaseRunner -Path $Exe
+if ([StreamPathReleaseSecurity]::ReadLabel($Exe) -match '\(ML;') { throw 'The runner still has an explicit integrity label.' }
+if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($Exe)) -ne $Contents -or (Get-AccessRules $Exe) -ne $Rules) { throw 'Runner bytes or effective access rules changed.' }
+if ((& $Exe /groups | Out-String) -notmatch $CallerIntegrity) { throw 'The runner did not inherit the launcher integrity.' }
 Write-Output 'Integrity fixture passed.'
 ''');
 

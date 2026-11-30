@@ -128,6 +128,7 @@ class SettingsConfigDraft {
   int interfaceFontWeightOffset = 0;
   int accentColor = AccentColorPreset.blue.argb;
   DirectoryMemoryMode directoryMemoryMode = DirectoryMemoryMode.temporary;
+  bool trayModeEnabled = false;
   AppLanguage language = AppLanguage.simplifiedChinese;
 
   void loadFrom({
@@ -251,6 +252,7 @@ class SettingsConfigDraft {
     interfaceFontWeightOffset = appearance.fontWeightOffset;
     accentColor = appearance.accentColor;
     directoryMemoryMode = fullConfig.appearance.directoryMemoryMode;
+    trayModeEnabled = fullConfig.appearance.trayModeEnabled;
     language = fullConfig.language;
     directoryFreshnessController.text = expirationConfig
         .directoryFreshnessMinutes
@@ -410,6 +412,7 @@ class SettingsConfigDraft {
     fontWeightOffset: interfaceFontWeightOffset,
     accentColor: accentColor,
     directoryMemoryMode: directoryMemoryMode,
+    trayModeEnabled: trayModeEnabled,
   );
 
   MediaLibraryConfig buildMediaLibraryConfig() => MediaLibraryConfig(

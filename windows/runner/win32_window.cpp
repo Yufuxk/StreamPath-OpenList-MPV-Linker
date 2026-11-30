@@ -82,11 +82,19 @@ LRESULT HitTestCustomFrame(HWND window, LPARAM lparam, bool fullscreen) {
 
 constexpr UINT_PTR kFlutterViewSubclassId = 1;
 
+bool IsAltF4(UINT message, WPARAM key, LPARAM flags) {
+  return message == WM_SYSKEYDOWN && key == VK_F4 && (flags & (1L << 29));
+}
+
 void ShowWindowMenu(HWND window, POINT point) {
   const HMENU menu = GetSystemMenu(window, FALSE);
   const UINT command = TrackPopupMenu(
       menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window, nullptr);
-  if (command != 0) PostMessage(window, WM_SYSCOMMAND, command, 0);
+  if (command == SC_CLOSE) {
+    PostMessage(window, Win32Window::kExplicitClose, 0, 0);
+  } else if (command != 0) {
+    PostMessage(window, WM_SYSCOMMAND, command, 0);
+  }
 }
 
 LRESULT CALLBACK FlutterViewSubclassProc(HWND window,
@@ -96,6 +104,10 @@ LRESULT CALLBACK FlutterViewSubclassProc(HWND window,
                                          UINT_PTR subclass_id,
                                          DWORD_PTR ref_data) {
   auto* host = reinterpret_cast<Win32Window*>(ref_data);
+  if (host != nullptr && IsAltF4(message, wparam, lparam)) {
+    PostMessage(host->GetHandle(), Win32Window::kExplicitClose, 0, 0);
+    return 0;
+  }
   if (message == WM_SYSKEYDOWN && wparam == VK_SPACE && host != nullptr &&
       !host->IsFullscreen()) {
     SendMessage(host->GetHandle(), WM_SYSCOMMAND, SC_KEYMENU, VK_SPACE);
@@ -424,6 +436,13 @@ Win32Window::MessageHandler(HWND hwnd,
     if (message == WM_NCLBUTTONDBLCLK || message == WM_NCRBUTTONUP) return 0;
   }
   switch (message) {
+    case WM_SYSKEYDOWN:
+      if (IsAltF4(message, wparam, lparam)) {
+        PostMessage(hwnd, kExplicitClose, 0, 0);
+        return 0;
+      }
+      break;
+
     case WM_NCCALCSIZE:
       // 最大化的系统边框位于屏幕外，客户区只覆盖可见区域。
       if (wparam && IsZoomed(hwnd)) {
@@ -441,6 +460,10 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
 
     case WM_NCACTIVATE: {
+      // WM_SETREDRAW(TRUE) 会让隐藏窗口重新可见。
+      if (!IsWindowVisible(hwnd)) {
+        return DefWindowProc(hwnd, message, wparam, static_cast<LPARAM>(-1));
+      }
       // 暂停窗口绘制，让默认过程更新 DWM 激活状态但不把默认框架画到窗口上。
       SendMessage(hwnd, WM_SETREDRAW, FALSE, 0);
       DisableDwmBorder(hwnd);
@@ -571,7 +594,7 @@ Win32Window::MessageHandler(HWND hwnd,
     }
 
     case WM_ACTIVATE:
-      if (child_content_ != nullptr) {
+      if (LOWORD(wparam) != WA_INACTIVE && child_content_ != nullptr) {
         SetFocus(child_content_);
       }
       return 0;

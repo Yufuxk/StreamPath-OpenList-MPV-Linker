@@ -73,7 +73,44 @@ int main() {
   GetWindowRect(window.GetHandle(), &after_command);
   if (!EqualRect(&locked_bounds, &after_command)) return 9;
   RemoveProp(window.GetHandle(), L"StreamPathTaskLocked");
+  SetWindowPos(window.GetHandle(), nullptr, 0, 0, 0, 0,
+               SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                   SWP_NOACTIVATE);
+  if (IsWindowVisible(window.GetHandle())) return 10;
+  SendMessage(window.GetHandle(), WM_NCACTIVATE, FALSE, 0);
+  if (IsWindowVisible(window.GetHandle())) {
+    std::cerr << "Nonclient activation made a hidden window visible\n";
+    return 11;
+  }
+  const HWND companion = CreateWindowExW(
+      WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1, nullptr,
+      nullptr, GetModuleHandleW(nullptr), nullptr);
+  if (!companion) return 12;
+  ShowWindow(companion, SW_SHOWNOACTIVATE);
+  ShowWindow(window.GetHandle(), SW_MAXIMIZE);
+  SetActiveWindow(window.GetHandle());
+  SetFocus(child);
+  ShowWindow(window.GetHandle(), SW_HIDE);
+  if (IsWindowVisible(window.GetHandle()) || GetFocus() == child) {
+    std::cerr << "Hiding an active maximized window kept its visibility or focus\n";
+    return 13;
+  }
+  SetFocus(companion);
+  if (GetFocus() != companion) return 14;
+  SendMessageW(window.GetHandle(), WM_ACTIVATE, WA_INACTIVE,
+               reinterpret_cast<LPARAM>(companion));
+  if (GetFocus() != companion) {
+    std::cerr << "The deactivating window redirected focus to its child\n";
+    return 15;
+  }
+  ShowWindow(window.GetHandle(), SW_SHOWNA);
+  SetActiveWindow(window.GetHandle());
+  if (GetFocus() != child) {
+    std::cerr << "Reactivating the window did not restore child focus\n";
+    return 16;
+  }
+  DestroyWindow(companion);
   window.Destroy();
-  std::cout << "PASS: minimize preserves content bounds; restore, maximize and resize apply bounds\n";
+  std::cout << "PASS: window bounds, hidden state and activation focus\n";
   return 0;
 }

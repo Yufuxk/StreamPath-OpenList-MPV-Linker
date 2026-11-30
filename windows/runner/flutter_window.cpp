@@ -1,18 +1,106 @@
 #include "flutter_window.h"
 
 #include <windows.h>
+#include <commctrl.h>
 #include <dwrite.h>
 #include <dwmapi.h>
 #include <optional>
+#include <shellapi.h>
 #include <shobjidl.h>
+#include <windowsx.h>
 #include <winternl.h>
 #include <wrl/client.h>
 #include <flutter/method_result_functions.h>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "resource.h"
 #include "utils.h"
 
 namespace {
+
+constexpr UINT kTrayCallback = WM_APP + 64;
+constexpr UINT kTrayIconId = 1;
+constexpr UINT kTrayOpen = 1;
+constexpr UINT kTrayScan = 2;
+constexpr UINT kTrayExit = 3;
+constexpr UINT kTrayFastScan = 4;
+constexpr UINT kTraySettings = 5;
+constexpr COLORREF kTrayMenuSurface = RGB(18, 25, 34);
+constexpr COLORREF kTrayMenuHover = RGB(38, 49, 62);
+constexpr COLORREF kTrayMenuText = RGB(231, 237, 245);
+constexpr COLORREF kTrayMenuDisabledText = RGB(123, 134, 147);
+constexpr UINT kTrayVisibilityFlags =
+    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+
+NOTIFYICONDATAW TrayIconData(HWND window) {
+  NOTIFYICONDATAW data{};
+  data.cbSize = sizeof(data);
+  data.hWnd = window;
+  data.uID = kTrayIconId;
+  return data;
+}
+
+struct TrayMenuStyle {
+  HFONT font;
+  UINT dpi;
+};
+
+LRESULT CALLBACK DrawTrayMenu(HWND hwnd, UINT message, WPARAM wparam,
+                             LPARAM lparam, UINT_PTR id, DWORD_PTR data) {
+  const auto& style = *reinterpret_cast<const TrayMenuStyle*>(data);
+  const int padding = MulDiv(14, style.dpi, 96);
+  if (message == WM_MEASUREITEM) {
+    auto* item = reinterpret_cast<MEASUREITEMSTRUCT*>(lparam);
+    if (item->CtlType == ODT_MENU) {
+      const auto* label = reinterpret_cast<const wchar_t*>(item->itemData);
+      if (!label) {
+        item->itemWidth = 0;
+        item->itemHeight = MulDiv(8, style.dpi, 96);
+      } else {
+        const HDC dc = GetDC(hwnd);
+        const HGDIOBJ old = SelectObject(dc, style.font);
+        SIZE size{};
+        GetTextExtentPoint32W(dc, label, lstrlenW(label), &size);
+        SelectObject(dc, old);
+        ReleaseDC(hwnd, dc);
+        item->itemWidth = size.cx + padding * 2;
+        item->itemHeight = std::max<int>(size.cy + MulDiv(8, style.dpi, 96),
+                                         MulDiv(29, style.dpi, 96));
+      }
+      return TRUE;
+    }
+  } else if (message == WM_DRAWITEM) {
+    const auto* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lparam);
+    if (item->CtlType == ODT_MENU) {
+      const auto* label = reinterpret_cast<const wchar_t*>(item->itemData);
+      const bool disabled = (item->itemState & (ODS_DISABLED | ODS_GRAYED)) != 0;
+      const bool selected = label && !disabled && (item->itemState & ODS_SELECTED);
+      const HDC dc = item->hDC;
+      const int saved = SaveDC(dc);
+      const auto brush = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+      RECT row = item->rcItem;
+      SetDCBrushColor(dc, selected ? kTrayMenuHover : kTrayMenuSurface);
+      FillRect(dc, &row, brush);
+      row.left += padding;
+      row.right -= padding;
+      if (label) {
+        SelectObject(dc, style.font);
+        SetTextColor(dc, disabled ? kTrayMenuDisabledText : kTrayMenuText);
+        SetBkMode(dc, TRANSPARENT);
+        DrawTextW(dc, label, -1, &row, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+      } else {
+        row.top = (row.top + row.bottom) / 2;
+        row.bottom = row.top + std::max(1, MulDiv(1, style.dpi, 96));
+        SetDCBrushColor(dc, RGB(54, 65, 78));
+        FillRect(dc, &row, brush);
+      }
+      RestoreDC(dc, saved);
+      return TRUE;
+    }
+  }
+  if (message == WM_NCDESTROY) RemoveWindowSubclass(hwnd, DrawTrayMenu, id);
+  return DefSubclassProc(hwnd, message, wparam, lparam);
+}
 
 std::optional<std::string> ReadFontFamilyName(IDWriteFontFamily* family) {
   Microsoft::WRL::ComPtr<IDWriteLocalizedStrings> names;
@@ -243,6 +331,7 @@ bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
     return false;
   }
+  taskbar_created_message_ = RegisterWindowMessageW(L"TaskbarCreated");
 
   RECT frame = GetClientArea();
 
@@ -373,8 +462,16 @@ bool FlutterWindow::OnCreate() {
           return;
         }
         if (method == "close") {
-          ::PostMessage(GetHandle(), WM_CLOSE, 0, 0);
+          ::PostMessage(GetHandle(), kExplicitClose, 0, 0);
           result->Success();
+          return;
+        }
+        if (method == "hideToTray") {
+          if (const char* error = HideToTray(call.arguments())) {
+            result->Error(error, "Cannot hide the main window to the tray");
+          } else {
+            result->Success();
+          }
           return;
         }
         if (method == "setFrameColor") {
@@ -530,6 +627,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (GetHandle()) RemoveTrayIcon(GetHandle());
   mpv_window_.reset();
   RemoveClipboardFormatListener(GetHandle());
   folder_picker_channel_.reset();
@@ -540,6 +638,163 @@ void FlutterWindow::OnDestroy() {
   }
 
   Win32Window::OnDestroy();
+}
+
+const char* FlutterWindow::HideToTray(const flutter::EncodableValue* arguments) {
+  if (tray_hidden_ || close_requested_ || close_approved_) return nullptr;
+  const auto* args = std::get_if<flutter::EncodableMap>(arguments);
+  if (!args) return "invalid_argument";
+  const auto label = [args](const char* key) -> std::wstring {
+    const auto entry = args->find(flutter::EncodableValue(key));
+    if (entry == args->end()) return {};
+    const auto* text = std::get_if<std::string>(&entry->second);
+    return text ? Utf16FromUtf8(*text) : std::wstring{};
+  };
+  tray_open_label_ = label("open");
+  tray_scan_label_ = label("scan");
+  tray_fast_scan_label_ = label("fastScan");
+  tray_settings_label_ = label("settings");
+  tray_exit_label_ = label("exit");
+  if (tray_open_label_.empty() || tray_scan_label_.empty() ||
+      tray_fast_scan_label_.empty() || tray_settings_label_.empty() ||
+      tray_exit_label_.empty()) return "invalid_argument";
+  if (!taskbar_created_message_ || !AddTrayIcon()) return "tray_registration_failed";
+  tray_hidden_ = true;
+  ShowWindow(GetHandle(), SW_HIDE);
+  if (!IsWindowVisible(GetHandle())) return nullptr;
+  RemoveTrayIcon(GetHandle());
+  return "tray_hide_failed";
+}
+
+bool FlutterWindow::AddTrayIcon() {
+  auto data = TrayIconData(GetHandle());
+  const HINSTANCE instance = GetModuleHandleW(nullptr);
+  data.hIcon = static_cast<HICON>(LoadImageW(
+      instance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+      GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
+  if (!data.hIcon) return false;
+  data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+  data.uCallbackMessage = kTrayCallback;
+  wcscpy_s(data.szTip, L"StreamPath");
+  const bool added = Shell_NotifyIconW(NIM_ADD, &data) != FALSE;
+  DestroyIcon(data.hIcon);
+  if (!added) return false;
+  data.uVersion = NOTIFYICON_VERSION_4;
+  if (Shell_NotifyIconW(NIM_SETVERSION, &data)) return true;
+  Shell_NotifyIconW(NIM_DELETE, &data);
+  return false;
+}
+
+void FlutterWindow::RemoveTrayIcon(HWND window) {
+  if (!tray_hidden_) return;
+  tray_hidden_ = false;
+  auto data = TrayIconData(window);
+  Shell_NotifyIconW(NIM_DELETE, &data);
+}
+
+void FlutterWindow::RequestActivation() {
+  if (tray_hidden_) {
+    if (close_requested_) return;
+    const HWND window = GetHandle();
+    if (!SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                      kTrayVisibilityFlags | SWP_SHOWWINDOW)) return;
+    RemoveTrayIcon(window);
+  }
+  Win32Window::RequestActivation();
+}
+
+void FlutterWindow::ShowTrayMenu(POINT anchor) {
+  const HWND window = GetHandle();
+  const HMENU menu = CreatePopupMenu();
+  if (!menu) return;
+  const HBRUSH background = CreateSolidBrush(kTrayMenuSurface);
+  MENUINFO menu_info{sizeof(menu_info)};
+  menu_info.fMask = MIM_BACKGROUND;
+  menu_info.hbrBack = background;
+  SetMenuInfo(menu, &menu_info);
+  const bool task_locked = GetPropW(window, L"StreamPathTaskLocked") != nullptr;
+  const auto append = [menu](UINT id, const std::wstring& label, bool disabled = false) {
+    if (!AppendMenuW(menu, MF_STRING | (disabled ? MF_GRAYED : MF_ENABLED),
+                     id, label.c_str())) return false;
+    MENUITEMINFOW item{sizeof(item)};
+    item.fMask = MIIM_FTYPE | MIIM_DATA;
+    item.fType = MFT_OWNERDRAW;
+    item.dwItemData = reinterpret_cast<ULONG_PTR>(label.c_str());
+    return SetMenuItemInfoW(menu, id, FALSE, &item) != FALSE;
+  };
+  UINT command = 0;
+  if (append(kTrayOpen, tray_open_label_) &&
+      append(kTrayScan, tray_scan_label_) &&
+      append(kTrayFastScan, tray_fast_scan_label_, task_locked) &&
+      append(kTraySettings, tray_settings_label_, task_locked) &&
+      AppendMenuW(menu, MF_OWNERDRAW | MF_GRAYED, 0, nullptr) &&
+      append(kTrayExit, tray_exit_label_)) {
+    SetMenuDefaultItem(menu, kTrayOpen, FALSE);
+    // 菜单关闭时 Windows 会激活其所有者，使用独立工具窗口保留主窗隐藏状态。
+    const HWND owner = CreateWindowExW(
+        WS_EX_TOOLWINDOW, L"STATIC", nullptr, WS_POPUP, anchor.x, anchor.y, 0,
+        0, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (owner) {
+      const UINT dpi = GetDpiForWindow(owner);
+      NONCLIENTMETRICSW metrics{sizeof(metrics)};
+      const HFONT font = SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS,
+          sizeof(metrics), &metrics, 0, dpi) ? CreateFontIndirectW(&metrics.lfMenuFont) : nullptr;
+      const TrayMenuStyle style{font ? font : static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT)), dpi};
+      SetWindowSubclass(owner, DrawTrayMenu, 1, reinterpret_cast<DWORD_PTR>(&style));
+      ShowWindow(owner, SW_SHOWNOACTIVATE);
+      SetForegroundWindow(owner);
+      command = TrackPopupMenu(menu,
+                               TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                               anchor.x, anchor.y, 0, owner, nullptr);
+      DestroyWindow(owner);
+      if (font) DeleteObject(font);
+      PostMessageW(window, WM_NULL, 0, 0);
+    }
+  }
+  DestroyMenu(menu);
+  DeleteObject(background);
+  if (!tray_hidden_ || close_requested_) return;
+  if (command == kTrayOpen) {
+    RequestActivation();
+  } else if (command == kTraySettings) {
+    if (GetPropW(window, L"StreamPathTaskLocked")) return;
+    // Flutter 在隐藏状态切页并绘制后再显示窗口。
+    appearance_channel_->InvokeMethod(
+        "traySettingsRequested", nullptr,
+        std::make_unique<flutter::MethodResultFunctions<flutter::EncodableValue>>(
+            [this](const auto*) { RequestActivation(); },
+            [this](const auto&, const auto&, const auto*) { RequestActivation(); },
+            [this]() { RequestActivation(); }));
+  } else if (command == kTrayFastScan) {
+    if (GetPropW(window, L"StreamPathTaskLocked")) return;
+    RequestActivation();
+    if (!tray_hidden_) {
+      appearance_channel_->InvokeMethod("trayFastScanRequested", nullptr);
+    }
+  } else if (command == kTrayExit) {
+    PostMessageW(window, kExplicitClose, 0, 0);
+  } else {
+    auto data = TrayIconData(window);
+    Shell_NotifyIconW(NIM_SETFOCUS, &data);
+    if (command == kTrayScan) ScanFromTray();
+  }
+}
+
+void FlutterWindow::ScanFromTray() {
+  appearance_channel_->InvokeMethod(
+      "trayScanRequested", nullptr,
+      std::make_unique<flutter::MethodResultFunctions<flutter::EncodableValue>>(
+          [this](const flutter::EncodableValue* result) {
+            if (!tray_hidden_ || close_requested_ || !result) return;
+            const auto* message = std::get_if<std::string>(result);
+            if (!message || message->empty()) return;
+            auto data = TrayIconData(GetHandle());
+            data.uFlags = NIF_INFO;
+            data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+            wcscpy_s(data.szInfoTitle, L"StreamPath");
+            wcsncpy_s(data.szInfo, Utf16FromUtf8(*message).c_str(), _TRUNCATE);
+            Shell_NotifyIconW(NIM_MODIFY, &data);
+          }, nullptr, nullptr));
 }
 
 bool FlutterWindow::SetFullscreen(bool enabled) {
@@ -592,10 +847,34 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_NCACTIVATE && tray_hidden_) {
+    // 收起期间窗口样式尚可能可见，跳过会重设 WS_VISIBLE 的边框重绘。
+    return DefWindowProcW(hwnd, message, wparam, static_cast<LPARAM>(-1));
+  }
   if (message == WM_SYSCOMMAND && mpv_window_ &&
       mpv_window_->HandleSystemCommand(wparam)) return 0;
+  const bool system_close = message == WM_SYSCOMMAND && (wparam & 0xfff0) == SC_CLOSE;
   constexpr UINT kCloseApproved = WM_APP + 61;
   constexpr UINT kCloseFailed = WM_APP + 62;
+  if (tray_hidden_ && message == taskbar_created_message_) {
+    auto data = TrayIconData(hwnd);
+    Shell_NotifyIconW(NIM_DELETE, &data);
+    if (!AddTrayIcon()) RequestActivation();
+    return 0;
+  }
+  if (message == kTrayCallback) {
+    if (!tray_hidden_ || close_requested_ || HIWORD(lparam) != kTrayIconId) return 0;
+    switch (LOWORD(lparam)) {
+      case WM_CONTEXTMENU:
+        ShowTrayMenu({GET_X_LPARAM(wparam), GET_Y_LPARAM(wparam)});
+        break;
+      case WM_LBUTTONDBLCLK:
+      case NIN_KEYSELECT:
+        RequestActivation();
+        break;
+    }
+    return 0;
+  }
   if (message == kCloseApproved) {
     close_approved_ = true;
     PostMessage(hwnd, WM_CLOSE, 0, 0);
@@ -603,15 +882,29 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
   if (message == kCloseFailed) {
     close_requested_ = false;
+    if (tray_hidden_) RequestActivation();
     return 0;
   }
-  if (message == WM_CLOSE && appearance_channel_ && !close_approved_) {
+  if (message == WM_DESTROY) RemoveTrayIcon(hwnd);
+  if ((message == WM_CLOSE || message == kExplicitClose || system_close) &&
+      appearance_channel_ && !close_approved_) {
     if (!close_requested_) {
       close_requested_ = true;
       // 先等待 Dart 停止扫描和同步，再销毁窗口与引擎。
-      appearance_channel_->InvokeMethod("closeRequested", nullptr,
+      appearance_channel_->InvokeMethod("closeRequested",
+          std::make_unique<flutter::EncodableValue>(message != kExplicitClose),
           std::make_unique<flutter::MethodResultFunctions<flutter::EncodableValue>>(
-              [hwnd, kCloseApproved](const auto*) { PostMessage(hwnd, kCloseApproved, 0, 0); },
+              [this, hwnd, kCloseApproved](const flutter::EncodableValue* value) {
+                if (value && std::holds_alternative<flutter::EncodableMap>(*value)) {
+                  close_requested_ = false;
+                  if (const char* error = HideToTray(value)) {
+                    appearance_channel_->InvokeMethod("trayHideFailed",
+                        std::make_unique<flutter::EncodableValue>(error));
+                  }
+                  return;
+                }
+                PostMessage(hwnd, kCloseApproved, 0, 0);
+              },
               [hwnd, kCloseFailed](const auto&, const auto&, const auto*) { PostMessage(hwnd, kCloseFailed, 0, 0); },
               [hwnd, kCloseApproved]() { PostMessage(hwnd, kCloseApproved, 0, 0); }));
     }

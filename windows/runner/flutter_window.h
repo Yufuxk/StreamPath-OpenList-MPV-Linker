@@ -18,6 +18,7 @@ class FlutterWindow : public Win32Window {
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
   explicit FlutterWindow(const flutter::DartProject& project);
   virtual ~FlutterWindow();
+  void RequestActivation() override;
   bool IsFullscreen() const override { return fullscreen_; }
 
  protected:
@@ -29,10 +30,22 @@ class FlutterWindow : public Win32Window {
 
  private:
   bool SetFullscreen(bool enabled);
+  const char* HideToTray(const flutter::EncodableValue* arguments);
+  bool AddTrayIcon();
+  void RemoveTrayIcon(HWND window);
+  void ShowTrayMenu(POINT anchor);
+  void ScanFromTray();
   std::unique_ptr<MpvWindowHost> mpv_window_;
   bool fullscreen_ = false;
   bool close_requested_ = false;
   bool close_approved_ = false;
+  UINT taskbar_created_message_ = 0;
+  bool tray_hidden_ = false;
+  std::wstring tray_open_label_;
+  std::wstring tray_scan_label_;
+  std::wstring tray_fast_scan_label_;
+  std::wstring tray_settings_label_;
+  std::wstring tray_exit_label_;
   WINDOWPLACEMENT windowed_placement_ = {sizeof(WINDOWPLACEMENT)};
   LONG_PTR windowed_style_ = 0;
   // The project to run.

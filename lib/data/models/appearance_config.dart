@@ -37,6 +37,7 @@ class AppearanceConfig {
     this.sidebarMode = SidebarDisplayMode.pinned,
     this.sidebarCompact = false,
     this.directoryMemoryMode = DirectoryMemoryMode.temporary,
+    this.trayModeEnabled = false,
   });
 
   static const double defaultGlassOpacity = 0.60;
@@ -63,6 +64,7 @@ class AppearanceConfig {
   final SidebarDisplayMode sidebarMode;
   final bool sidebarCompact;
   final DirectoryMemoryMode directoryMemoryMode;
+  final bool trayModeEnabled;
 
   bool get isGlass => style == InterfaceStyle.glass;
 
@@ -78,6 +80,7 @@ class AppearanceConfig {
     'sidebarMode': sidebarMode.name,
     'sidebarCompact': sidebarCompact,
     'directoryMemoryMode': directoryMemoryMode.name,
+    'trayModeEnabled': trayModeEnabled,
   };
 
   factory AppearanceConfig.fromJson(Map<String, dynamic>? json) {
@@ -126,6 +129,7 @@ class AppearanceConfig {
           json['directoryMemoryMode'] == DirectoryMemoryMode.persistent.name
           ? DirectoryMemoryMode.persistent
           : DirectoryMemoryMode.temporary,
+      trayModeEnabled: json['trayModeEnabled'] == true,
     );
   }
 
@@ -136,6 +140,7 @@ class AppearanceConfig {
     SidebarDisplayMode? sidebarMode,
     bool? sidebarCompact,
     DirectoryMemoryMode? directoryMemoryMode,
+    bool? trayModeEnabled,
   }) => AppearanceConfig(
     style: style,
     material: material,
@@ -146,5 +151,6 @@ class AppearanceConfig {
     sidebarMode: sidebarMode ?? this.sidebarMode,
     sidebarCompact: sidebarCompact ?? this.sidebarCompact,
     directoryMemoryMode: directoryMemoryMode ?? this.directoryMemoryMode,
+    trayModeEnabled: trayModeEnabled ?? this.trayModeEnabled,
   );
 }

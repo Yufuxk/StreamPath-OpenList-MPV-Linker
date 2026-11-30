@@ -13,6 +13,7 @@
 class Win32Window {
  public:
   static constexpr const wchar_t* kWindowClassName = L"StreamPath.MainWindow";
+  static constexpr UINT kExplicitClose = WM_APP + 65;
 
   struct Point {
     unsigned int x;
@@ -37,7 +38,7 @@ class Win32Window {
   bool Show();
 
   // 恢复并一次性前置窗口；首帧未显示时延后激活。
-  void RequestActivation();
+  virtual void RequestActivation();
 
   // Release OS resources associated with window.
   void Destroy();
