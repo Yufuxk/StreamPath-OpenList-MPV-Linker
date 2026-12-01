@@ -365,7 +365,7 @@ class _SPDropdownField<T> extends StatefulWidget {
 }
 
 class _SPDropdownFieldState<T> extends State<_SPDropdownField<T>> {
-  bool _focused = false, _open = false;
+  bool _open = false;
   final _ownedFocusNode = FocusNode();
   FocusNode get _focusNode => field.focusNode ?? _ownedFocusNode;
   SPDropdownButtonFormField<T> get field =>
@@ -374,7 +374,7 @@ class _SPDropdownFieldState<T> extends State<_SPDropdownField<T>> {
     if (!field.enabled || _open) return;
     _focusNode.requestFocus();
     field.onTap?.call();
-    _open = true;
+    setState(() => _open = true);
     try {
       final box = context.findRenderObject()! as RenderBox;
       final overlay =
@@ -417,8 +417,10 @@ class _SPDropdownFieldState<T> extends State<_SPDropdownField<T>> {
       widget.state.didChange(value);
       field.onChanged!(value);
     } finally {
-      _open = false;
-      if (mounted) field.onMenuClosed?.call();
+      if (mounted) {
+        setState(() => _open = false);
+        field.onMenuClosed?.call();
+      }
     }
   }
 
@@ -467,9 +469,6 @@ class _SPDropdownFieldState<T> extends State<_SPDropdownField<T>> {
           focusNode: _focusNode,
           autofocus: field.autofocus,
           canRequestFocus: field.enabled,
-          onFocusChange: (value) {
-            if (mounted) setState(() => _focused = value);
-          },
           child: Semantics(
             button: true,
             enabled: field.enabled,
@@ -481,7 +480,7 @@ class _SPDropdownFieldState<T> extends State<_SPDropdownField<T>> {
                 constraints: decoration.constraints ?? const BoxConstraints(),
                 child: InputDecorator(
                   expands: field.expands,
-                  isFocused: _focused,
+                  isFocused: _open,
                   isEmpty: label == null,
                   decoration: decoration,
                   child: DefaultTextStyle(

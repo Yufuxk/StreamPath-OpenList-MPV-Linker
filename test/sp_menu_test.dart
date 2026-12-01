@@ -97,12 +97,29 @@ void main() {
       await tester.tap(find.text('First'));
       await tester.pumpAndSettle();
       expect(
+        tester.widget<InputDecorator>(find.byType(InputDecorator)).isFocused,
+        true,
+      );
+      expect(
         find.byType(BackdropFilter),
         material == null ? findsNothing : findsOneWidget,
       );
       await tester.tap(find.text('Second').last);
       await tester.pumpAndSettle();
       expect(choice, 'two');
+      expect(
+        tester.widget<InputDecorator>(find.byType(InputDecorator)).isFocused,
+        false,
+      );
+      await tester.tap(find.text('Second'));
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(10, 500));
+      await tester.pumpAndSettle();
+      expect(find.byType(SPMenuSurface), findsNothing);
+      expect(
+        tester.widget<InputDecorator>(find.byType(InputDecorator)).isFocused,
+        false,
+      );
       await tester.pumpWidget(const SizedBox());
       focus.dispose();
     });
@@ -211,6 +228,10 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
       expect(find.byType(SPMenuSurface), findsOneWidget);
+      expect(
+        tester.widget<InputDecorator>(find.byType(InputDecorator)).isFocused,
+        true,
+      );
       await tester.tap(find.text('Disabled'));
       await tester.pump();
       expect(choice, isNull);
@@ -219,6 +240,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(field.currentState!.value, 'one');
       expect(focus.hasFocus, true);
+      expect(
+        tester.widget<InputDecorator>(find.byType(InputDecorator)).isFocused,
+        false,
+      );
       await tester.tap(find.text('One'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Two'));

@@ -45,6 +45,51 @@ struct TrayMenuStyle {
   UINT dpi;
 };
 
+void FillTrayMenuFrame(HWND hwnd, HDC dc) {
+  RECT bounds{}, client{};
+  GetWindowRect(hwnd, &bounds);
+  GetClientRect(hwnd, &client);
+  MapWindowPoints(hwnd, nullptr, reinterpret_cast<POINT*>(&client), 2);
+  OffsetRect(&client, -bounds.left, -bounds.top);
+  OffsetRect(&bounds, -bounds.left, -bounds.top);
+  const int saved = SaveDC(dc);
+  ExcludeClipRect(dc, client.left, client.top, client.right, client.bottom);
+  SetDCBrushColor(dc, kTrayMenuSurface);
+  FillRect(dc, &bounds, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+  RestoreDC(dc, saved);
+}
+
+LRESULT CALLBACK PaintTrayMenuFrame(HWND hwnd, UINT message, WPARAM wparam,
+                                   LPARAM lparam, UINT_PTR id, DWORD_PTR) {
+  if (message == WM_NCPAINT) {
+    if (const HDC dc = GetWindowDC(hwnd)) {
+      FillTrayMenuFrame(hwnd, dc);
+      ReleaseDC(hwnd, dc);
+      return 0;
+    }
+  } else if (message == WM_PRINT && (lparam & PRF_NONCLIENT)) {
+    // 菜单展开动画会先在离屏设备上下文中绘制整窗。
+    const LRESULT result = DefSubclassProc(hwnd, message, wparam, lparam);
+    FillTrayMenuFrame(hwnd, reinterpret_cast<HDC>(wparam));
+    return result;
+  }
+  if (message == WM_NCDESTROY) {
+    RemoveWindowSubclass(hwnd, PaintTrayMenuFrame, id);
+  }
+  return DefSubclassProc(hwnd, message, wparam, lparam);
+}
+
+LRESULT CALLBACK AttachTrayMenuFrame(int code, WPARAM wparam, LPARAM lparam) {
+  if (code == HCBT_CREATEWND) {
+    const auto hwnd = reinterpret_cast<HWND>(wparam);
+    constexpr ULONG_PTR kMenuWindowClass = 32768;
+    if (GetClassLongPtrW(hwnd, GCW_ATOM) == kMenuWindowClass) {
+      SetWindowSubclass(hwnd, PaintTrayMenuFrame, 1, 0);
+    }
+  }
+  return CallNextHookEx(nullptr, code, wparam, lparam);
+}
+
 LRESULT CALLBACK DrawTrayMenu(HWND hwnd, UINT message, WPARAM wparam,
                              LPARAM lparam, UINT_PTR id, DWORD_PTR data) {
   const auto& style = *reinterpret_cast<const TrayMenuStyle*>(data);
@@ -743,9 +788,13 @@ void FlutterWindow::ShowTrayMenu(POINT anchor) {
       SetWindowSubclass(owner, DrawTrayMenu, 1, reinterpret_cast<DWORD_PTR>(&style));
       ShowWindow(owner, SW_SHOWNOACTIVATE);
       SetForegroundWindow(owner);
+      // 弹出菜单窗口首次绘制前接管系统非客户区边框。
+      const HHOOK menu_hook = SetWindowsHookExW(
+          WH_CBT, AttachTrayMenuFrame, nullptr, GetCurrentThreadId());
       command = TrackPopupMenu(menu,
                                TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
                                anchor.x, anchor.y, 0, owner, nullptr);
+      if (menu_hook) UnhookWindowsHookEx(menu_hook);
       DestroyWindow(owner);
       if (font) DeleteObject(font);
       PostMessageW(window, WM_NULL, 0, 0);

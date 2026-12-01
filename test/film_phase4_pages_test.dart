@@ -996,8 +996,17 @@ void main() {
           expect(tester.getSize(back), Size.square(height));
           final search = find.byKey(const ValueKey('film-library-search'));
           final playlist = find.byKey(const ValueKey('film-playlists-button'));
+          final sort = find.byKey(const ValueKey('film-sort-direction'));
+          final sortField = find.byKey(const ValueKey('film-sort-filter'));
+          final sortIcon = find.descendant(
+            of: sort,
+            matching: find.byType(Icon),
+          );
           expect(tester.getSize(search).height, height);
           expect(tester.getSize(playlist).height, height);
+          expect(tester.getSize(sort), Size.square(height));
+          expect(tester.getCenter(sort).dy, tester.getCenter(sortField).dy);
+          expect(tester.getCenter(sortIcon), tester.getCenter(sort));
           ButtonStyle styleOf(Finder container) => tester
               .widget<OutlinedButton>(
                 find.descendant(
@@ -1008,6 +1017,7 @@ void main() {
               .style!;
           final backStyle = styleOf(back);
           final playlistStyle = styleOf(playlist);
+          final sortStyle = tester.widget<OutlinedButton>(sort).style!;
           for (final states in [
             <WidgetState>{},
             {WidgetState.hovered},
@@ -1024,6 +1034,18 @@ void main() {
             );
             expect(
               backStyle.shape!.resolve(states),
+              playlistStyle.shape!.resolve(states),
+            );
+            expect(
+              sortStyle.backgroundColor!.resolve(states),
+              playlistStyle.backgroundColor!.resolve(states),
+            );
+            expect(
+              sortStyle.side!.resolve(states),
+              playlistStyle.side!.resolve(states),
+            );
+            expect(
+              sortStyle.shape!.resolve(states),
               playlistStyle.shape!.resolve(states),
             );
           }

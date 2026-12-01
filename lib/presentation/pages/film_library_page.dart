@@ -362,6 +362,8 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                     .map((width) => math.min(width, constraints.maxWidth))
                     .toList();
                 final controlHeight = _toolbarControlHeight(context);
+                final sortAscending =
+                    c.sortDirection == FilmCatalogSortDirection.ascending;
                 return Wrap(
                   spacing: 12,
                   runSpacing: 12,
@@ -498,33 +500,28 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                                   ),
                             ),
                             const SizedBox(width: 8),
-                            IconButton(
-                              key: const ValueKey('film-sort-direction'),
-                              tooltip: context.l10n.text(
-                                c.sortDirection ==
-                                        FilmCatalogSortDirection.ascending
-                                    ? '升序'
-                                    : '降序',
+                            Tooltip(
+                              message: context.l10n.text(
+                                sortAscending ? '升序' : '降序',
                               ),
-                              iconSize: 16,
-                              padding: EdgeInsets.zero,
-                              constraints: BoxConstraints.tightFor(
-                                width: 40,
-                                height: controlHeight,
+                              child: SizedBox.square(
+                                dimension: controlHeight,
+                                child: SPButton(
+                                  controlKey: const ValueKey(
+                                    'film-sort-direction',
+                                  ),
+                                  padding: EdgeInsets.zero,
+                                  minimumHeight: controlHeight,
+                                  label: Icon(
+                                    sortAscending ? SPIcons.up : SPIcons.down,
+                                    size: 16,
+                                  ),
+                                  onPressed: () {
+                                    c.toggleSortDirection();
+                                    c.refresh(home: false);
+                                  },
+                                ),
                               ),
-                              style: const ButtonStyle(
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              ),
-                              icon: Icon(
-                                c.sortDirection ==
-                                        FilmCatalogSortDirection.ascending
-                                    ? SPIcons.up
-                                    : SPIcons.down,
-                              ),
-                              onPressed: () {
-                                c.toggleSortDirection();
-                                c.refresh(home: false);
-                              },
                             ),
                           ],
                         ),
