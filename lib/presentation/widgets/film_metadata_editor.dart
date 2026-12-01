@@ -609,26 +609,34 @@ class _MetadataEditorState extends State<_MetadataEditor> {
           spacing: 8,
           runSpacing: 8,
           children: [
-            OutlinedButton(
+            SPButton.dialog(
+              minimumHeight: 36,
+              icon: const Icon(SPIcons.image, size: 16),
               onPressed: () => _import(() async {
                 final file = await WindowsFolderPicker.pickImage(
                   title: tr('选择图片'),
                 );
                 return file == null ? null : _artwork.fromFile(File(file));
               }),
-              child: Text(tr('本地图片')),
+              label: Text(tr('本地图片')),
             ),
-            OutlinedButton(
+            SPButton.dialog(
+              minimumHeight: 36,
+              icon: const Icon(SPIcons.link, size: 16),
               onPressed: () => _import(_url),
-              child: Text(tr('图片网址')),
+              label: Text(tr('图片网址')),
             ),
-            TextButton(
+            SPButton.dialog(
+              minimumHeight: 36,
+              icon: const Icon(SPIcons.hide, size: 16),
               onPressed: () => _change(_image, ''),
-              child: Text(tr('不显示该图')),
+              label: Text(tr('不显示该图')),
             ),
-            TextButton(
+            SPButton.dialog(
+              minimumHeight: 36,
+              icon: const Icon(SPIcons.refresh, size: 16),
               onPressed: _loadingImages ? null : _loadImages,
-              child: Text(tr('刷新图片候选')),
+              label: Text(tr('刷新图片候选')),
             ),
           ],
         ),
@@ -822,7 +830,11 @@ class _MetadataEditorState extends State<_MetadataEditor> {
           children: [
             for (final key in _classification.where(_supported)) _field(key),
             if (_target.level != FilmMetadataLevel.season)
-              Wrap(children: [Text(tr('演职员')), _custom('credits')]),
+              Wrap(
+                spacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [Text(tr('演职员')), _custom('credits')],
+              ),
           ],
         ),
         if (_target.level != FilmMetadataLevel.season)
@@ -847,7 +859,9 @@ class _MetadataEditorState extends State<_MetadataEditor> {
       SliverToBoxAdapter(
         child: Align(
           alignment: AlignmentDirectional.centerStart,
-          child: TextButton(
+          child: SPButton.dialog(
+            minimumHeight: 36,
+            icon: const Icon(SPIcons.add, size: 16),
             onPressed: () => _change('credits', {
               ...credits,
               kind: [
@@ -860,7 +874,7 @@ class _MetadataEditorState extends State<_MetadataEditor> {
                 },
               ],
             }),
-            child: Text(tr('添加人员')),
+            label: Text(tr('添加人员')),
           ),
         ),
       ),
@@ -878,6 +892,7 @@ class _MetadataEditorState extends State<_MetadataEditor> {
     return Padding(
       padding: const EdgeInsets.only(top: 10, bottom: 14),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           TextFormField(
             contextMenuBuilder: buildSPTextSelectionMenu,
@@ -895,10 +910,14 @@ class _MetadataEditorState extends State<_MetadataEditor> {
             decoration: InputDecoration(labelText: tr('角色/职务')),
             onChanged: (v) => update(kind == 'cast' ? 'character' : 'job', v),
           ),
-          const SizedBox(height: 4),
-          Row(
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
             children: [
-              TextButton(
+              SPButton.dialog(
+                minimumHeight: 32,
+                icon: const Icon(SPIcons.up, size: 16),
                 onPressed: index == 0
                     ? null
                     : () {
@@ -907,9 +926,11 @@ class _MetadataEditorState extends State<_MetadataEditor> {
                         list.insert(index - 1, p);
                         _change('credits', {...credits, kind: list});
                       },
-                child: Text(tr('上移')),
+                label: Text(tr('上移')),
               ),
-              TextButton(
+              SPButton.dialog(
+                minimumHeight: 32,
+                icon: const Icon(SPIcons.down, size: 16),
                 onPressed: index == people.length - 1
                     ? null
                     : () {
@@ -918,15 +939,17 @@ class _MetadataEditorState extends State<_MetadataEditor> {
                         list.insert(index + 1, p);
                         _change('credits', {...credits, kind: list});
                       },
-                child: Text(tr('下移')),
+                label: Text(tr('下移')),
               ),
-              TextButton(
+              SPButton.dialog(
+                minimumHeight: 32,
+                icon: const Icon(SPIcons.delete, size: 16),
                 onPressed: () {
                   final list = [...people];
                   list.removeAt(index);
                   _change('credits', {...credits, kind: list});
                 },
-                child: Text(tr('删除')),
+                label: Text(tr('删除')),
               ),
             ],
           ),
@@ -1110,51 +1133,52 @@ class _MetadataEditorState extends State<_MetadataEditor> {
             ],
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: _busy || snapshot == null
-                ? null
-                : () async {
-                    final yes = await showGlassDialog<bool>(
-                      context: context,
-                      builder: (context) => SPDialog(
-                        title: Text(tr('恢复全部自定义项？')),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(context, false),
-                            child: Text(tr('取消')),
-                          ),
-                          FilledButton(
-                            onPressed: () => Navigator.pop(context, true),
-                            child: Text(tr('恢复')),
-                          ),
-                        ],
-                      ),
-                    );
-                    if (yes == true && mounted) {
-                      for (final key in {
-                        ...snapshot.overrides.keys,
-                        ..._changes.keys,
-                      }) {
-                        _reset(key);
-                      }
+        leadingAction: SPButton.dialog(
+          onPressed: _busy || snapshot == null
+              ? null
+              : () async {
+                  final yes = await showGlassDialog<bool>(
+                    context: context,
+                    builder: (context) => SPDialog(
+                      title: Text(tr('恢复全部自定义项？')),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(context, false),
+                          child: Text(tr('取消')),
+                        ),
+                        FilledButton(
+                          onPressed: () => Navigator.pop(context, true),
+                          child: Text(tr('恢复')),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (yes == true && mounted) {
+                    for (final key in {
+                      ...snapshot.overrides.keys,
+                      ..._changes.keys,
+                    }) {
+                      _reset(key);
                     }
-                  },
-            child: Text(tr('恢复全部')),
-          ),
-          TextButton(
+                  }
+                },
+          label: Text(tr('恢复全部')),
+        ),
+        actions: [
+          SPButton.dialog(
             onPressed: _importing
                 ? _artwork.cancelDownloads
                 : _busy
                 ? null
                 : _close,
-            child: Text(tr(_importing ? '取消下载' : '取消')),
+            label: Text(tr(_importing ? '取消下载' : '取消')),
           ),
-          FilledButton(
+          SPButton.dialog(
+            kind: SPButtonKind.primary,
             onPressed: _busy || snapshot == null || !_dirty
                 ? null
                 : () => _save(),
-            child: Text(tr('保存')),
+            label: Text(tr('保存')),
           ),
         ],
       ),

@@ -470,9 +470,19 @@ void main() {
         reason: 'name search returns candidates',
       );
       expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+      await tester.pumpAndSettle();
+      final disabledSize = tester.getSize(confirm);
+      final cancel = find.widgetWithText(OutlinedButton, '取消');
+      expect(tester.getCenter(cancel).dy, tester.getCenter(confirm).dy);
       await tester.tap(find.text('Candidate 100'));
       await tester.pump();
-      expect(tester.widget<FilledButton>(confirm).onPressed, isNotNull);
+      final confirmButton = tester.widget<FilledButton>(confirm);
+      expect(confirmButton.onPressed, isNotNull);
+      expect(tester.getSize(confirm), disabledSize);
+      final style = confirmButton.style!;
+      final focusSide = style.side!.resolve({WidgetState.focused})!;
+      expect(focusSide.width, 2);
+      expect(focusSide.color, isNot(style.backgroundColor!.resolve({})));
       final list = find
           .descendant(
             of: find.byType(CustomScrollView).first,

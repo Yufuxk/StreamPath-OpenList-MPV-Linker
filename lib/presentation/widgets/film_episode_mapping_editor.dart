@@ -315,60 +315,87 @@ class _EpisodeMappingEditorState extends State<_EpisodeMappingEditor> {
     final versionResources = selected
         .where((r) => r.season != null && r.episode != null && !r.isDisc)
         .toList();
-    return Wrap(
-      spacing: AppTheme.controlGap,
+    final buttons = Wrap(
+      spacing: 8,
       runSpacing: 4,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        Text(
-          context.l10n.format('已选 {selected} · 已修改 {changed}', {
-            'selected': selected.length,
-            'changed': draft.edits.length,
-          }),
-        ),
-        TextButton(
+        SPButton.dialog(
+          minimumHeight: 36,
+          icon: const Icon(SPIcons.checklist, size: 16),
           onPressed: selected.length == visible.length
               ? null
               : () => setState(() {
                   draft.selected.addAll(visible.map((r) => r.id));
                 }),
-          child: Text(tr('全选筛选结果')),
+          label: Text(tr('全选筛选结果')),
         ),
-        TextButton(
+        SPButton.dialog(
+          minimumHeight: 36,
           onPressed: draft.selected.isEmpty
               ? null
               : () => setState(draft.clearSelection),
-          child: Text(tr('清空选择')),
+          label: Text(tr('清空选择')),
         ),
-        TextButton(
+        SPButton.dialog(
+          minimumHeight: 36,
+          icon: const Icon(SPIcons.sort, size: 16),
           onPressed: selected.isEmpty
               ? null
               : () {
                   setState(() => draft.showBatch = !draft.showBatch);
                   if (draft.showBatch) widget.controller.jumpTo(0);
                 },
-          child: Text(tr('批量编号')),
+          label: Text(tr('批量编号')),
         ),
         if (versionResources.isNotEmpty)
-          TextButton(
+          SPButton.dialog(
+            minimumHeight: 36,
             onPressed: () => showFilmVersionMapping(
               context,
               widget.catalog,
               versionResources,
             ),
-            child: Text(tr('设置版本归属')),
+            label: Text(tr('设置版本归属')),
           ),
-        FilterChip(
+        SPButton.dialog(
+          minimumHeight: 36,
+          icon: Icon(
+            draft.changedOnly ? SPIcons.completed : SPIcons.view,
+            size: 16,
+          ),
           label: Text(tr('只看已修改')),
           selected: draft.changedOnly,
-          onSelected: (selected) => _filter(() {
-            draft.changedOnly = selected;
-            if (selected) {
+          onPressed: () => _filter(() {
+            draft.changedOnly = !draft.changedOnly;
+            if (draft.changedOnly) {
               draft.filter = 'all';
               draft.query = '';
               _search.clear();
             }
           }),
+        ),
+      ],
+    );
+    final theme = Theme.of(context);
+    return OverflowBar(
+      alignment: MainAxisAlignment.spaceBetween,
+      spacing: 16,
+      overflowAlignment: OverflowBarAlignment.end,
+      overflowSpacing: 6,
+      children: [
+        buttons,
+        Padding(
+          padding: const EdgeInsetsDirectional.only(end: 12),
+          child: Text(
+            context.l10n.format('已选 {selected} · 已修改 {changed}', {
+              'selected': selected.length,
+              'changed': draft.edits.length,
+            }),
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
         ),
       ],
     );

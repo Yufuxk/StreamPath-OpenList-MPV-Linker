@@ -233,6 +233,15 @@ void main() {
       await tester.binding.setSurfaceSize(size);
       await tester.pumpAndSettle();
       expect(find.text('当前季'), findsNothing);
+      final countRect = tester.getRect(find.text('已选 1 · 已修改 0'));
+      final selectAllRect = tester.getRect(
+        find.widgetWithText(OutlinedButton, '全选筛选结果'),
+      );
+      expect(
+        countRect.left >= selectAllRect.right ||
+            countRect.top >= selectAllRect.bottom,
+        isTrue,
+      );
       final searchRect = tester.getRect(search);
       final hintRect = tester.getRect(searchHint);
       expect(searchRect.contains(hintRect.topLeft), isTrue);
@@ -305,7 +314,29 @@ void main() {
     expect((await tester.runAsync(() => store.resource(a)))!.season, 1);
     await listStart();
     await enter(search, '02.mkv');
+    final changedOnly = find.widgetWithText(OutlinedButton, '只看已修改');
+    final toggleBounds = tester.getRect(changedOnly);
+    ui.Tristate toggleState() => tester
+        .getSemantics(changedOnly)
+        .getSemanticsData()
+        .flagsCollection
+        .isToggled;
+    expect(toggleState(), ui.Tristate.isFalse);
+    final mouse = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+    await mouse.addPointer(location: toggleBounds.center);
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(tester.getRect(changedOnly), toggleBounds);
+    await mouse.down(toggleBounds.center);
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(tester.getRect(changedOnly), toggleBounds);
+    await mouse.moveTo(toggleBounds.topLeft - const Offset(8, 8));
+    await mouse.up();
+    await mouse.removePointer();
+    await tester.pumpAndSettle();
+    expect(toggleState(), ui.Tristate.isFalse);
     await tap(find.text('只看已修改'));
+    expect(toggleState(), ui.Tristate.isTrue);
+    expect(tester.getRect(changedOnly), toggleBounds);
     expect(find.text('已选 0 · 已修改 2'), findsOneWidget);
     await reveal(find.text('01-A.mkv'));
     expect(find.text('01-A.mkv'), findsOneWidget);
@@ -532,6 +563,20 @@ void main() {
           }
           page.jumpTo(0);
           await tester.pump();
+          final heading = find.text('演职员');
+          await tester.scrollUntilVisible(heading, 250, scrollable: scrollable);
+          final headingActions = find.ancestor(
+            of: heading,
+            matching: find.byType(Wrap),
+          );
+          final restoreCredits = find.descendant(
+            of: headingActions,
+            matching: find.widgetWithText(TextButton, '恢复来源值'),
+          );
+          expect(
+            tester.getCenter(heading).dy,
+            closeTo(tester.getCenter(restoreCredits).dy, .5),
+          );
           final firstPerson = find.byKey(const ValueKey('fixture:0:name:cast'));
           await tester.scrollUntilVisible(
             firstPerson,
@@ -539,6 +584,10 @@ void main() {
             scrollable: scrollable,
           );
           expect(firstPerson, findsOneWidget);
+          final up = find.widgetWithText(OutlinedButton, '上移').first;
+          final down = find.widgetWithText(OutlinedButton, '下移').first;
+          expect(tester.widget<OutlinedButton>(up).onPressed, isNull);
+          expect(tester.widget<OutlinedButton>(down).onPressed, isNotNull);
           expect(
             find.byKey(const ValueKey('fixture:179:name:cast')),
             findsNothing,
@@ -584,6 +633,14 @@ void main() {
         await tester.binding.setSurfaceSize(const Size(620, 820));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
+        final restore = find.widgetWithText(OutlinedButton, l10n.text('恢复全部'));
+        final cancel = find.widgetWithText(OutlinedButton, l10n.text('取消'));
+        final save = find.widgetWithText(FilledButton, l10n.text('保存'));
+        expect(
+          tester.getRect(restore).right,
+          lessThan(tester.getRect(cancel).left),
+        );
+        expect(tester.getCenter(cancel).dy, tester.getCenter(save).dy);
         if (language == AppLanguage.english) {
           final boundary =
               previewKey.currentContext!.findRenderObject()!

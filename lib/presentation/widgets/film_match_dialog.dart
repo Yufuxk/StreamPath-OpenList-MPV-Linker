@@ -366,16 +366,17 @@ class _FilmMatchDialogState extends State<FilmMatchDialog> {
               height: 18,
               child: const CircularProgressIndicator(strokeWidth: 2),
             ),
-          TextButton(
+          SPButton.dialog(
             onPressed: _saving
                 ? null
                 : () => Navigator.of(
                     context,
                   ).pop(_saved || _saveUncertain ? true : null),
-            child: AppText(_saved || _saveUncertain ? '关闭' : '取消'),
+            label: AppText(_saved || _saveUncertain ? '关闭' : '取消'),
           ),
           if (!_saved && !_saveUncertain)
-            FilledButton(
+            SPButton.dialog(
+              kind: SPButtonKind.primary,
               onPressed:
                   pending ||
                       _scopeError != null ||
@@ -383,7 +384,7 @@ class _FilmMatchDialogState extends State<FilmMatchDialog> {
                       _selectedFiles.isEmpty
                   ? null
                   : _save,
-              child: Text(commitLabel),
+              label: Text(commitLabel),
             ),
         ],
       ),

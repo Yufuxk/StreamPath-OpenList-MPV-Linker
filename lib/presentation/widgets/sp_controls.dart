@@ -43,7 +43,21 @@ class SPButton extends StatelessWidget {
     this.padding = const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
     this.minimumHeight = AppTheme.controlHeight,
     this.borderRadius = AppTheme.controlRadius,
-  });
+  }) : _dialogStyle = false,
+       selected = null;
+
+  const SPButton.dialog({
+    super.key,
+    this.controlKey,
+    required this.onPressed,
+    required this.label,
+    this.icon,
+    this.kind = SPButtonKind.secondary,
+    this.minimumHeight = AppTheme.controlHeight,
+    this.selected,
+  }) : _dialogStyle = true,
+       padding = const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+       borderRadius = AppTheme.controlRadius;
 
   final Key? controlKey;
   final VoidCallback? onPressed;
@@ -53,12 +67,21 @@ class SPButton extends StatelessWidget {
   final EdgeInsetsGeometry padding;
   final double minimumHeight;
   final BorderRadius borderRadius;
+  final bool? selected;
+  final bool _dialogStyle;
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final background = switch (kind) {
       SPButtonKind.primary => scheme.primary,
+      SPButtonKind.secondary when selected == true => scheme.primary.withValues(
+        alpha: 0.18,
+      ),
+      SPButtonKind.secondary when _dialogStyle => scheme.onSurface.withValues(
+        alpha: 0.07,
+      ),
       SPButtonKind.secondary => scheme.surfaceContainerHigh,
       SPButtonKind.tonal => scheme.primaryContainer,
       SPButtonKind.subtle => Colors.transparent,
@@ -68,8 +91,14 @@ class SPButton extends StatelessWidget {
       SPButtonKind.tonal => scheme.onPrimaryContainer,
       _ => scheme.onSurface,
     };
+    final focusColor = _dialogStyle && kind == SPButtonKind.primary
+        ? scheme.onPrimary
+        : scheme.primary;
     Color stateBackground(Set<WidgetState> states) {
       if (states.contains(WidgetState.disabled)) {
+        if (_dialogStyle && kind == SPButtonKind.subtle) {
+          return Colors.transparent;
+        }
         return scheme.onSurface.withValues(alpha: 0.06);
       }
       if (states.contains(WidgetState.pressed)) {
@@ -81,23 +110,29 @@ class SPButton extends StatelessWidget {
       return background;
     }
 
+    final foregroundColor = WidgetStateProperty.resolveWith<Color>(
+      (states) => states.contains(WidgetState.disabled)
+          ? scheme.onSurface.withValues(alpha: 0.38)
+          : foreground,
+    );
     final style = ButtonStyle(
-      animationDuration: AppTheme.hoverDuration,
+      animationDuration: _dialogStyle && MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : AppTheme.hoverDuration,
       backgroundColor: WidgetStateProperty.resolveWith(stateBackground),
-      foregroundColor: WidgetStateProperty.resolveWith(
-        (states) => states.contains(WidgetState.disabled)
-            ? scheme.onSurface.withValues(alpha: 0.38)
-            : foreground,
-      ),
+      foregroundColor: foregroundColor,
+      iconColor: _dialogStyle ? foregroundColor : null,
       overlayColor: const WidgetStatePropertyAll(Colors.transparent),
       splashFactory: NoSplash.splashFactory,
       elevation: const WidgetStatePropertyAll(0),
       side: WidgetStateProperty.resolveWith(
         (states) => BorderSide(
           color: states.contains(WidgetState.focused)
-              ? scheme.primary
+              ? focusColor
+              : selected == true && !states.contains(WidgetState.disabled)
+              ? scheme.primary.withValues(alpha: 0.72)
               : kind == SPButtonKind.secondary
-              ? Theme.of(context).glass.borderColor
+              ? theme.glass.borderColor
               : Colors.transparent,
           width: states.contains(WidgetState.focused) ? 2 : 1,
         ),
@@ -113,7 +148,11 @@ class SPButton extends StatelessWidget {
         ? label
         : Row(
             mainAxisSize: MainAxisSize.min,
-            children: [icon!, const SizedBox(width: 8), label],
+            children: [
+              icon!,
+              const SizedBox(width: 8),
+              if (_dialogStyle) Flexible(child: label) else label,
+            ],
           );
     final button = switch (kind) {
       SPButtonKind.primary || SPButtonKind.tonal => FilledButton(
@@ -135,7 +174,12 @@ class SPButton extends StatelessWidget {
         child: child,
       ),
     };
-    return kind == SPButtonKind.primary && onPressed != null
+    if (selected != null) {
+      return MergeSemantics(
+        child: Semantics(toggled: selected, child: button),
+      );
+    }
+    return !_dialogStyle && kind == SPButtonKind.primary && onPressed != null
         ? DecoratedBox(
             decoration: BoxDecoration(
               borderRadius: borderRadius,
