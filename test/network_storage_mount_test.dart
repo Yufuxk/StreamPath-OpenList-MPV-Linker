@@ -3,10 +3,12 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:streampath/core/errors/app_exception.dart';
 import 'package:streampath/data/local/playback_history_store.dart';
 import 'package:streampath/data/local/playback_progress_db.dart';
 import 'package:streampath/data/local/stream_path_config_store.dart';
 import 'package:streampath/data/models/server_profile.dart';
+import 'package:streampath/data/models/film_catalog_item.dart';
 import 'package:streampath/data/models/stream_path_config.dart';
 import 'package:streampath/presentation/state/app_state.dart';
 
@@ -140,6 +142,58 @@ void main() {
     expect(state.webDavService, isNot(same(activeService)));
     expect(notifications, greaterThan(2));
     expect(requestCounts, {'a': 2, 'b': 1});
+
+    final currentService = state.webDavService;
+    await state.refreshMountedProfile(second.profileId);
+    expect(requestCounts, {'a': 2, 'b': 2});
+    expect(state.webDavService, same(currentService));
+    expect(store.current.profileId, first.profileId);
+
+    state.fullSpeedExclusive.value = true;
+    await expectLater(
+      state.setMountedProfileEnabled(second.profileId, false),
+      throwsA(
+        isA<FilmCatalogException>().having(
+          (e) => e.code,
+          'code',
+          'sourcePlaybackActive',
+        ),
+      ),
+    );
+    state.fullSpeedExclusive.value = false;
+    await state.setMountedProfileEnabled(second.profileId, false);
+    expect(store.current.mountedProfileIds, [first.profileId]);
+    expect(store.current.configuredMountedProfileIds, [
+      first.profileId,
+      second.profileId,
+    ]);
+    expect(state.mountedService(second.profileId), isNull);
+    final disabledConfig = await StreamPathConfigStore.forPath(
+      configPath,
+    ).load();
+    expect(disabledConfig.mountedProfileIds, [first.profileId]);
+    expect(disabledConfig.disabledMountedProfileIds, [second.profileId]);
+    await state.restoreMountedProfiles();
+    await expectLater(
+      state.mountProfile(second.profileId),
+      throwsA(isA<AppException>()),
+    );
+    await expectLater(
+      state.refreshMountedProfile(second.profileId),
+      throwsA(isA<AppException>()),
+    );
+    expect(requestCounts, {'a': 2, 'b': 2});
+
+    await state.saveWebDavMountProfile(second.copyWith(name: '新名称'));
+    expect(store.current.disabledMountedProfileIds, [second.profileId]);
+    expect(store.current.profiles.last.name, '新名称');
+    await state.setMountedProfileEnabled(second.profileId, true);
+    expect(store.current.mountedProfileIds, [
+      first.profileId,
+      second.profileId,
+    ]);
+    await state.refreshMountedProfile(second.profileId);
+    expect(requestCounts, {'a': 2, 'b': 3});
 
     await state.unmountProfile(first.profileId);
     expect(store.current.mountedProfileIds, [second.profileId]);

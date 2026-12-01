@@ -61,7 +61,8 @@ class StreamPathConfig {
   const StreamPathConfig({
     this.schemaVersion = currentSchemaVersion,
     this.profiles = const [],
-    this.mountedProfileIds = const [],
+    List<String> mountedProfileIds = const [],
+    this.disabledMountedProfileIds = const [],
     this.localRoots = const [],
     this.activeProfileId = '',
     this.credentialStorageMode = CredentialStorageMode.windowsCredential,
@@ -115,7 +116,8 @@ class StreamPathConfig {
         AppConstants.defaultPlayerStartupTimeoutSeconds,
     this.mediaLibrary = const MediaLibraryConfig(),
     this.openListRecovery = const OpenListRecoveryConfig(),
-  }) : subtitleInjectionEnabled = subtitleEnabled ?? subtitleInjectionEnabled,
+  }) : configuredMountedProfileIds = mountedProfileIds,
+       subtitleInjectionEnabled = subtitleEnabled ?? subtitleInjectionEnabled,
        subtitleAutoSelectEnabled =
            (subtitleEnabled ?? subtitleInjectionEnabled) &&
            (subtitleEnabled ?? subtitleAutoSelectEnabled);
@@ -123,7 +125,17 @@ class StreamPathConfig {
   // ── 连接信息 ─────────────────────────────────────────────────
   final int schemaVersion;
   final List<ServerProfile> profiles;
-  final List<String> mountedProfileIds;
+
+  /// 管理列表保留停用档案及其原始顺序。
+  final List<String> configuredMountedProfileIds;
+  final List<String> disabledMountedProfileIds;
+
+  /// 仅包含可供浏览、搜索和自动任务使用的 WebDAV 挂载。
+  List<String> get mountedProfileIds => disabledMountedProfileIds.isEmpty
+      ? configuredMountedProfileIds
+      : configuredMountedProfileIds
+            .where((id) => !disabledMountedProfileIds.contains(id))
+            .toList(growable: false);
   final List<LocalRootConfig> localRoots;
   final String activeProfileId;
   final CredentialStorageMode credentialStorageMode;
@@ -274,6 +286,7 @@ class StreamPathConfig {
     MediaLibraryConfig mediaLibrary = const MediaLibraryConfig(),
     List<ServerProfile> profiles = const [],
     List<String> mountedProfileIds = const [],
+    List<String> disabledMountedProfileIds = const [],
     List<LocalRootConfig> localRoots = const [],
     String activeProfileId = '',
     CredentialStorageMode credentialStorageMode =
@@ -326,6 +339,7 @@ class StreamPathConfig {
       appearance: appearance,
       profiles: profiles,
       mountedProfileIds: mountedProfileIds,
+      disabledMountedProfileIds: disabledMountedProfileIds,
       localRoots: localRoots,
       activeProfileId: activeProfileId,
       credentialStorageMode: credentialStorageMode,
@@ -362,7 +376,8 @@ class StreamPathConfig {
       appearance: appearance,
       mediaLibrary: mediaLibrary,
       profiles: nextProfiles,
-      mountedProfileIds: mountedProfileIds,
+      mountedProfileIds: configuredMountedProfileIds,
+      disabledMountedProfileIds: disabledMountedProfileIds,
       localRoots: localRoots,
       activeProfileId: activeProfileId,
       credentialStorageMode: credentialStorageMode,
@@ -407,6 +422,7 @@ class StreamPathConfig {
         '',
         null,
         mountedProfileIds: const [],
+        disabledMountedProfileIds: const [],
       );
     }
     final active = next.firstWhere(
@@ -417,7 +433,12 @@ class StreamPathConfig {
       next,
       active.profileId,
       active,
-      mountedProfileIds: mountedProfileIds.where((item) => item != id).toList(),
+      mountedProfileIds: configuredMountedProfileIds
+          .where((item) => item != id)
+          .toList(),
+      disabledMountedProfileIds: disabledMountedProfileIds
+          .where((item) => item != id)
+          .toList(),
     );
   }
 
@@ -427,6 +448,21 @@ class StreamPathConfig {
         activeProfileId,
         activeProfile,
         mountedProfileIds: List.unmodifiable(ids),
+        disabledMountedProfileIds: disabledMountedProfileIds
+            .where(ids.contains)
+            .toList(growable: false),
+      );
+
+  StreamPathConfig withMountedProfileEnabled(String id, bool enabled) =>
+      _copyWithProfileState(
+        profiles,
+        activeProfileId,
+        activeProfile,
+        disabledMountedProfileIds: [
+          for (final disabled in disabledMountedProfileIds)
+            if (disabled != id) disabled,
+          if (!enabled) id,
+        ],
       );
 
   StreamPathConfig withCredentialStorageMode(CredentialStorageMode mode) =>
@@ -445,7 +481,8 @@ class StreamPathConfig {
   }) => StreamPathConfig(
     schemaVersion: currentSchemaVersion,
     profiles: profiles,
-    mountedProfileIds: mountedProfileIds,
+    mountedProfileIds: configuredMountedProfileIds,
+    disabledMountedProfileIds: disabledMountedProfileIds,
     localRoots: localRoots,
     activeProfileId: activeProfileId,
     credentialStorageMode: credentialStorageMode,
@@ -501,10 +538,13 @@ class StreamPathConfig {
     ServerProfile? nextActive, {
     CredentialStorageMode? credentialStorageMode,
     List<String>? mountedProfileIds,
+    List<String>? disabledMountedProfileIds,
   }) => StreamPathConfig(
     schemaVersion: currentSchemaVersion,
     profiles: List.unmodifiable(nextProfiles),
-    mountedProfileIds: mountedProfileIds ?? this.mountedProfileIds,
+    mountedProfileIds: mountedProfileIds ?? configuredMountedProfileIds,
+    disabledMountedProfileIds:
+        disabledMountedProfileIds ?? this.disabledMountedProfileIds,
     localRoots: localRoots,
     activeProfileId: nextActiveId,
     credentialStorageMode: credentialStorageMode ?? this.credentialStorageMode,
@@ -560,7 +600,9 @@ class StreamPathConfig {
   Map<String, dynamic> toJson() => <String, dynamic>{
     'schemaVersion': currentSchemaVersion,
     'profiles': profiles.map((profile) => profile.toJson()).toList(),
-    'mountedProfileIds': mountedProfileIds,
+    'mountedProfileIds': configuredMountedProfileIds,
+    if (disabledMountedProfileIds.isNotEmpty)
+      'disabledMountedProfileIds': disabledMountedProfileIds,
     'localRoots': localRoots.map((root) => root.toJson()).toList(),
     'activeProfileId': activeProfileId,
     'credentialStorageMode': credentialStorageMode.jsonValue,
@@ -646,13 +688,21 @@ class StreamPathConfig {
     final autoSelectEnabled =
         injectionEnabled &&
         ((json['subtitleAutoSelectEnabled'] as bool?) ?? legacyEnabled ?? true);
+    final mountedIds =
+        (json['mountedProfileIds'] as List?)
+            ?.whereType<String>()
+            .where((id) => profiles.any((profile) => profile.profileId == id))
+            .toSet()
+            .toList(growable: false) ??
+        const <String>[];
     return StreamPathConfig(
       schemaVersion: schemaVersion == 0 ? currentSchemaVersion : schemaVersion,
       profiles: profiles,
-      mountedProfileIds:
-          (json['mountedProfileIds'] as List?)
+      mountedProfileIds: mountedIds,
+      disabledMountedProfileIds:
+          (json['disabledMountedProfileIds'] as List?)
               ?.whereType<String>()
-              .where((id) => profiles.any((profile) => profile.profileId == id))
+              .where(mountedIds.contains)
               .toSet()
               .toList(growable: false) ??
           const [],
@@ -772,7 +822,8 @@ class StreamPathConfig {
       StreamPathConfig(
         schemaVersion: currentSchemaVersion,
         profiles: profiles,
-        mountedProfileIds: mountedProfileIds,
+        mountedProfileIds: configuredMountedProfileIds,
+        disabledMountedProfileIds: disabledMountedProfileIds,
         localRoots: List.unmodifiable(roots),
         activeProfileId: activeProfileId,
         credentialStorageMode: credentialStorageMode,

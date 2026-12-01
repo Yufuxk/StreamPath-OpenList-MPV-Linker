@@ -97,10 +97,10 @@ lib/
 
 `stream_path_config.json` 使用当前 `schemaVersion = 6`，保存服务器档案的非敏感字段、
 活动档案 ID、播放器、字幕、排序、隐藏扩展名开关与列表、媒体中心、界面外观和显示语言配置。
-同时保存 `mountedProfileIds` WebDAV 挂载 ID 列表和 `localRoots` 本地根目录列表；本地根使用稳定 `rootId`、显示名称、规范化绝对路径和启用状态，媒体中心以 `local:<rootId>` 隔离来源。
+同时保存 `mountedProfileIds` WebDAV 挂载 ID 列表、可选的 `disabledMountedProfileIds` 停用 ID 列表和 `localRoots` 本地根目录列表。停用 ID 属于已配置挂载，管理列表保留原顺序，可用来源过滤停用项。本地根使用稳定 `rootId`、显示名称、规范化绝对路径和启用状态，媒体中心以 `local:<rootId>` 隔离来源。
 每个 `ServerProfile` 包含稳定且唯一的 `profileId`、名称、WebDAV 地址、账号、默认目录和
 对应的 OpenList/AList 恢复配置。新档案使用随机 UUID；编辑地址或账号不得改变 ID。
-旧配置迁移时将原活动档案加入挂载列表；新增挂载只引用已保存的档案 ID，移除挂载保留档案、凭据与媒体记录。每个挂载保留独立的 `WebDAVService`，重启后进入网络存储时逐项验证；失败项留在列表中供重试。打开挂载时激活对应档案并复用浏览页，目录缓存和进度仍以 `profileId` 隔离。
+旧配置迁移时将原活动档案加入挂载列表；新增挂载只引用已保存的档案 ID，移除挂载保留档案、凭据与媒体记录。每个已启用挂载使用独立的 `WebDAVService`，重启后进入网络存储时逐项验证。手动刷新验证对应档案的根目录，失败项留在列表中供重试。打开挂载时激活对应档案并复用浏览页，目录缓存和进度仍以 `profileId` 隔离。
 旧单账号配置和旧双文件配置使用原有 `mediaSourceId` 算法生成“默认服务器”ID，使现有
 收藏、访问索引和播放进度仍能归入同一来源。
 

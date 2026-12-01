@@ -1188,8 +1188,8 @@ const Map<String, String> englishTranslations = <String, String>{
   "只在完整性检查通过后创建一致性备份并重建索引。":
       "Create a consistent backup and rebuild the index only after the integrity check passes.",
   "智能缓存优化": "Intelligent cache optimization",
-  "智能修正不会突破内存预算；样本不足时仍使用原策略。":
-      "Intelligent correction will not exceed the memory budget; the original strategy will still be used when there are insufficient samples.",
+  "在安全范围内调整缓存目标，遵守内存预算，样本不足时沿用原策略。":
+      "Adjusts cache targets within safety limits and the memory budget. Keeps the existing policy until enough samples are available.",
   "重试": "Try again",
   "重新检测": "Retest",
   "重置全部设置": "Reset all settings",
@@ -2271,8 +2271,8 @@ const Map<String, String> japaneseTranslations = <String, String>{
       "現在のソースからの既存のメディア センター履歴書アイテムのみが非表示になります。 SQLite、watch_later、正式または一時的な再開ポイントは削除されず、最近プレイしたものはクリアされません。対応するセッションは、再度再生すると再表示されます。",
   "只在完整性检查通过后创建一致性备份并重建索引。": "整合性のあるバックアップを作成し、整合性チェックに合格した後にのみインデックスを再構築します。",
   "智能缓存优化": "インテリジェントなキャッシュの最適化",
-  "智能修正不会突破内存预算；样本不足时仍使用原策略。":
-      "インテリジェントな修正はメモリ バジェットを超えることはありません。サンプルが不十分な場合でも、元の戦略が引き続き使用されます。",
+  "在安全范围内调整缓存目标，遵守内存预算，样本不足时沿用原策略。":
+      "安全な範囲でメモリ予算を守りながらキャッシュ目標を調整します。サンプルが不足している場合は元の方式を使います。",
   "重试": "もう一度試してください",
   "重新检测": "再テスト",
   "重置全部设置": "すべての設定をリセットする",
@@ -3291,7 +3291,7 @@ const Map<String, String> traditionalChineseTranslations = <String, String>{
       "只隱藏目前來源已有的媒體中心繼續播放項目；不會刪除 SQLite、watch_later、正式或臨時續播點，也不會清除最近播放。再次播放後對應會話可重新出現。",
   "只在完整性检查通过后创建一致性备份并重建索引。": "只在完整性檢查通過後建立一致性備份並重建索引。",
   "智能缓存优化": "智慧型快取優化",
-  "智能修正不会突破内存预算；样本不足时仍使用原策略。": "智慧修正不會突破記憶體預算；樣本不足時仍使用原策略。",
+  "在安全范围内调整缓存目标，遵守内存预算，样本不足时沿用原策略。": "在安全範圍內調整快取目標，遵守記憶體預算，樣本不足時沿用原策略。",
   "重试": "重試",
   "重新检测": "重新偵測",
   "重置全部设置": "重置全部設定",

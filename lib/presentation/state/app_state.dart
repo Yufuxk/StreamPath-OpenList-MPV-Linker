@@ -2681,6 +2681,9 @@ class AppState extends ChangeNotifier {
 
   Future<void> mountProfile(String profileId) async {
     final config = _configStore.current;
+    if (config.disabledMountedProfileIds.contains(profileId)) {
+      throw AppException.config(filmCatalogErrorText('sourceUnavailable'));
+    }
     final profile = config.profiles
         .where((item) => item.profileId == profileId)
         .firstOrNull;
@@ -2689,7 +2692,10 @@ class AppState extends ChangeNotifier {
     }
     if (!config.mountedProfileIds.contains(profileId)) {
       await _configStore.save(
-        config.withMountedProfileIds([...config.mountedProfileIds, profileId]),
+        config.withMountedProfileIds([
+          ...config.configuredMountedProfileIds,
+          profileId,
+        ]),
       );
       notifyListeners();
     }
@@ -2710,6 +2716,66 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       rethrow;
     }
+  }
+
+  WebDAVService? _configuredMountedService(ServerProfile profile) {
+    final service = _mountedServices[profile.profileId];
+    final credentials = service?.credentialSnapshot;
+    return credentials != null &&
+            credentials.baseUrl == profile.serverUrl &&
+            credentials.username == profile.username &&
+            credentials.password == profile.password
+        ? service
+        : null;
+  }
+
+  Future<void> refreshMountedProfile(String profileId) async {
+    final config = _configStore.current;
+    if (!config.mountedProfileIds.contains(profileId)) {
+      throw AppException.config(filmCatalogErrorText('sourceUnavailable'));
+    }
+    final profile = config.profiles.firstWhere(
+      (profile) => profile.profileId == profileId,
+    );
+    final service = _configuredMountedService(profile);
+    if (service == null) return mountProfile(profileId);
+    try {
+      await service.verifyConnection();
+      if (_mountErrors.remove(profileId) != null && !_disposed) {
+        notifyListeners();
+      }
+    } on AppException catch (error) {
+      if (_configStore.current.mountedProfileIds.contains(profileId)) {
+        _mountErrors[profileId] = error.message;
+        if (!_disposed) notifyListeners();
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> setMountedProfileEnabled(String profileId, bool enabled) async {
+    if (!enabled &&
+        _mountedServices.containsKey(profileId) &&
+        await anyPlaybackActive()) {
+      throw const FilmCatalogException('sourcePlaybackActive');
+    }
+    final config = _configStore.current;
+    if (!config.configuredMountedProfileIds.contains(profileId)) {
+      throw AppException.config(filmCatalogErrorText('sourceUnavailable'));
+    }
+    await _configStore.save(
+      config.withMountedProfileEnabled(profileId, enabled),
+    );
+    if (_disposed) return;
+    if (!enabled) {
+      _mountErrors.remove(profileId);
+      if (_webDavService?.sourceId == profileId) {
+        disconnect();
+        return;
+      }
+      _mountedServices.remove(profileId);
+    }
+    notifyListeners();
   }
 
   Future<void> restoreMountedProfiles() async {
@@ -2733,18 +2799,18 @@ class AppState extends ChangeNotifier {
         .where((item) => item.profileId == profileId)
         .firstOrNull;
     if (profile == null) throw AppException.config('服务器档案不存在');
-    var service = _mountedServices[profileId];
-    final credentials = service?.credentialSnapshot;
-    if (service == null ||
-        credentials!.baseUrl != profile.serverUrl ||
-        credentials.username != profile.username ||
-        credentials.password != profile.password) {
+    var service = _configuredMountedService(profile);
+    if (service == null || _mountErrors.containsKey(profileId)) {
       await mountProfile(profileId);
       service = _mountedServices[profileId];
       if (service == null) throw AppException.config('服务器挂载已移除');
     }
-    if (config.profileId != profileId) {
-      await _configStore.save(config.activateProfile(profileId));
+    final current = _configStore.current;
+    if (!current.mountedProfileIds.contains(profileId)) {
+      throw AppException.config(filmCatalogErrorText('sourceUnavailable'));
+    }
+    if (current.profileId != profileId) {
+      await _configStore.save(current.activateProfile(profileId));
     }
     _commitConnection(
       service: service,
@@ -2758,7 +2824,9 @@ class AppState extends ChangeNotifier {
     final config = _configStore.current;
     await _configStore.save(
       config.withMountedProfileIds(
-        config.mountedProfileIds.where((id) => id != profileId).toList(),
+        config.configuredMountedProfileIds
+            .where((id) => id != profileId)
+            .toList(),
       ),
     );
     _mountedServices.remove(profileId);
@@ -2774,11 +2842,31 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  Future<void> saveWebDavMountProfile(ServerProfile profile) async {
+    final config = _configStore.current;
+    if (config.disabledMountedProfileIds.contains(profile.profileId)) {
+      await _configStore.save(config.upsertProfile(profile, activate: false));
+      if (!_disposed) notifyListeners();
+      return;
+    }
+    await connectAndActivateProfile(
+      profile: profile,
+      config: config
+          .upsertProfile(profile)
+          .withMountedProfileIds(
+            {...config.configuredMountedProfileIds, profile.profileId}.toList(),
+          ),
+    );
+  }
+
   /// 验证候选档案后同时提交活动配置与内存连接。
   Future<StreamPathConfig> connectAndActivateProfile({
     required ServerProfile profile,
     required StreamPathConfig config,
   }) async {
+    if (config.disabledMountedProfileIds.contains(profile.profileId)) {
+      throw AppException.config(filmCatalogErrorText('sourceUnavailable'));
+    }
     if (!config.profiles.any(
       (candidate) => candidate.profileId == profile.profileId,
     )) {

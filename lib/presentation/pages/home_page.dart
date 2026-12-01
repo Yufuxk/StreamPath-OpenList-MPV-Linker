@@ -144,10 +144,11 @@ class _HomePageState extends State<HomePage> {
             .upsertProfile(profile)
             .withMountedProfileIds(
               {
-                ...appState.configStore.current.mountedProfileIds,
+                ...appState.configStore.current.configuredMountedProfileIds,
                 profileId,
               }.toList(),
-            ),
+            )
+            .withMountedProfileEnabled(profileId, true),
       );
       appState.refreshOpenListIndexSchedule();
       if (!mounted) return;

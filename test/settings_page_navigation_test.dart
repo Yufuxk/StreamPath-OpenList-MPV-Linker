@@ -589,6 +589,10 @@ void main() {
     );
     expect(cleanup.top, learning.top);
     expect(cleanup.top, greaterThan(retention.bottom));
+    final apply = find.byKey(const Key('cache-intelligence-apply-switch'));
+    final description = find.text('在安全范围内调整缓存目标，遵守内存预算，样本不足时沿用原策略。');
+    expect(find.descendant(of: apply, matching: description), findsOneWidget);
+    expect(find.text('智能修正不会突破内存预算；样本不足时仍使用原策略。'), findsNothing);
 
     tester.view.physicalSize = const Size(680, 760);
     await tester.pumpAndSettle();
@@ -605,6 +609,12 @@ void main() {
       expect(current.left, previous.left);
       expect(current.top, greaterThan(previous.bottom));
     }
+    expect(find.descendant(of: apply, matching: description), findsOneWidget);
+    await tester.ensureVisible(apply);
+    await tester.tap(find.descendant(of: apply, matching: find.byType(Switch)));
+    await tester.pumpAndSettle();
+    expect(find.text('影子模式：只学习和记录建议，不改变原策略'), findsOneWidget);
+    expect(description, findsNothing);
     expect(tester.takeException(), isNull);
   });
 

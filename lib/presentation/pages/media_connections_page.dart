@@ -118,7 +118,8 @@ class _MediaConnectionsPageState extends State<MediaConnectionsPage> {
         .toList();
     final config = app.configStore.current;
     final hasWebDav = config.profiles.any(
-      (profile) => config.mountedProfileIds.contains(profile.profileId),
+      (profile) =>
+          config.configuredMountedProfileIds.contains(profile.profileId),
     );
     final empty = rows.isEmpty && (widget.servers || !hasWebDav);
     final content = Column(
@@ -353,15 +354,7 @@ class _ConnectionEditorState extends State<_ConnectionEditor> {
             password: _password.text,
             defaultDirectory: _directory.text.trim(),
           );
-    final config = app.configStore.current;
-    await app.connectAndActivateProfile(
-      profile: profile,
-      config: config
-          .upsertProfile(profile)
-          .withMountedProfileIds(
-            {...config.mountedProfileIds, profile.profileId}.toList(),
-          ),
-    );
+    await app.saveWebDavMountProfile(profile);
     app.refreshOpenListIndexSchedule();
   }
 

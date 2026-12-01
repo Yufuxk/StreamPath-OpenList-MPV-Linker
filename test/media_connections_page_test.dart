@@ -13,6 +13,7 @@ import 'package:streampath/data/models/film_catalog_item.dart';
 import 'package:streampath/data/models/media_source.dart';
 import 'package:streampath/presentation/localization/app_localizations.dart';
 import 'package:streampath/presentation/pages/media_connections_page.dart';
+import 'package:streampath/presentation/pages/network_storage_page.dart';
 import 'package:streampath/presentation/state/app_state.dart';
 import 'helpers/shell_test_app_state.dart';
 import 'helpers/pump_until.dart';
@@ -303,7 +304,11 @@ void main() {
                   GlobalWidgetsLocalizations.delegate,
                   GlobalCupertinoLocalizations.delegate,
                 ],
-                home: const Scaffold(body: MediaConnectionsPage()),
+                home: const Scaffold(
+                  body: MediaConnectionsPage(
+                    beforeConnections: NetworkStoragePage(embedded: true),
+                  ),
+                ),
               ),
             ),
           );
@@ -349,6 +354,44 @@ void main() {
               fixture.app.isProfileConnected(config.profiles.single.profileId),
               isTrue,
             );
+            final first = config.profiles.single;
+            await tester.runAsync(
+              () => fixture.app.saveWebDavMountProfile(
+                first.copyWith(profileId: 'second-webdav', name: '另一个 WebDAV'),
+              ),
+            );
+            await tester.pumpAndSettle();
+            final webDav = find.byType(NetworkStoragePage);
+            expect(
+              find.descendant(of: webDav, matching: find.byType(Divider)),
+              findsNothing,
+            );
+            final row = find.byKey(
+              ValueKey('network-profile-${first.profileId}'),
+            );
+            final toggle = find.descendant(
+              of: row,
+              matching: find.byType(Switch),
+            );
+            final refresh = find.descendant(
+              of: row,
+              matching: find.byWidgetPredicate(
+                (widget) => widget is IconButton && widget.tooltip == '验证连接',
+              ),
+            );
+            expect(tester.widget<Switch>(toggle).value, isTrue);
+            expect(tester.widget<IconButton>(refresh).onPressed, isNotNull);
+            await tester.runAsync(() async {
+              await tester.tap(toggle);
+              await Future<void>.delayed(const Duration(milliseconds: 100));
+            });
+            await pumpUntil(
+              tester,
+              () => !tester.widget<Switch>(toggle).value,
+              reason: '停用后 WebDAV 仍留在原列表位置',
+            );
+            expect(tester.widget<ListTile>(row).onTap, isNull);
+            expect(tester.widget<IconButton>(refresh).onPressed, isNull);
           }
           expect(tester.takeException(), isNull);
         } finally {

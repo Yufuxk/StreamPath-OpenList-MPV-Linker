@@ -461,7 +461,9 @@ class SettingsPageState extends State<SettingsPage> {
           profile.serverUrl.trim().isNotEmpty &&
           profile.username.trim().isNotEmpty;
       final switchingProfile =
-          currentConfig.profileId != profileId && hasCompleteConnection;
+          currentConfig.profileId != profileId &&
+          hasCompleteConnection &&
+          !currentConfig.disabledMountedProfileIds.contains(profileId);
       var savedConfig = nextConfig;
       if (appearanceChanged && !await appearanceController.apply(appearance)) {
         throw AppException.config('无法启用所选窗口样式，已保留当前界面');
@@ -3385,19 +3387,19 @@ class SettingsPageState extends State<SettingsPage> {
           SPToggleTile(
             key: const Key('cache-intelligence-apply-switch'),
             title: const AppText('应用学习结果'),
-            subtitle: AppText(
-              _applyIntelligence ? '建议会在安全边界内修正缓存目标' : '影子模式：只学习和记录建议，不改变原策略',
-            ),
+            subtitle: AppText(switch ((
+              _intelligenceEnabled,
+              _applyIntelligence,
+            )) {
+              (true, true) => '在安全范围内调整缓存目标，遵守内存预算，样本不足时沿用原策略。',
+              (false, true) => '建议会在安全边界内修正缓存目标',
+              (_, false) => '影子模式：只学习和记录建议，不改变原策略',
+            }),
             value: _applyIntelligence,
             onChanged: !_intelligenceEnabled
                 ? null
                 : (value) => setState(() => _applyIntelligence = value),
           ),
-          if (_intelligenceEnabled && _applyIntelligence)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 8),
-              child: AppText('智能修正不会突破内存预算；样本不足时仍使用原策略。'),
-            ),
           SPToggleTile(
             title: const AppText('历史码率预测'),
             subtitle: const AppText('按历史实测码率修正缓存目标'),
