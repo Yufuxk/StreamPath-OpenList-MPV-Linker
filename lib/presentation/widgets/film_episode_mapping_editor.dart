@@ -593,23 +593,21 @@ class _EpisodeMappingEditorState extends State<_EpisodeMappingEditor> {
   Widget build(BuildContext context) {
     final resources = draft.resources;
     if (resources == null) {
+      if (!_loadFailed) return const SizedBox.shrink();
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (_loadFailed) ...[
-            Text(tr(filmCatalogErrorText('catalogStorageFailed'))),
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: TextButton(
-                onPressed: () {
-                  setState(() => _loadFailed = false);
-                  unawaited(_load());
-                },
-                child: Text(tr('重试')),
-              ),
+          Text(tr(filmCatalogErrorText('catalogStorageFailed'))),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              onPressed: () {
+                setState(() => _loadFailed = false);
+                unawaited(_load());
+              },
+              child: Text(tr('重试')),
             ),
-          ] else
-            const LinearProgressIndicator(),
+          ),
         ],
       );
     }

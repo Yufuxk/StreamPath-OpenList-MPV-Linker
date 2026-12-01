@@ -56,8 +56,13 @@ class SPButton extends StatelessWidget {
     this.minimumHeight = AppTheme.controlHeight,
     this.selected,
   }) : _dialogStyle = true,
-       padding = const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+       padding = _dialogPadding,
        borderRadius = AppTheme.controlRadius;
+
+  static const _dialogPadding = EdgeInsets.symmetric(
+    horizontal: 12,
+    vertical: 7,
+  );
 
   final Key? controlKey;
   final VoidCallback? onPressed;
@@ -70,16 +75,28 @@ class SPButton extends StatelessWidget {
   final bool? selected;
   final bool _dialogStyle;
 
-  @override
-  Widget build(BuildContext context) {
+  static ButtonStyle dialogActionStyle(
+    BuildContext context,
+    SPButtonKind kind,
+  ) => _buttonStyle(context, kind, dialog: true, padding: _dialogPadding);
+
+  static ButtonStyle _buttonStyle(
+    BuildContext context,
+    SPButtonKind kind, {
+    required bool dialog,
+    required EdgeInsetsGeometry padding,
+    double minimumHeight = AppTheme.controlHeight,
+    BorderRadius borderRadius = AppTheme.controlRadius,
+    bool selected = false,
+  }) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final background = switch (kind) {
       SPButtonKind.primary => scheme.primary,
-      SPButtonKind.secondary when selected == true => scheme.primary.withValues(
+      SPButtonKind.secondary when selected => scheme.primary.withValues(
         alpha: 0.18,
       ),
-      SPButtonKind.secondary when _dialogStyle => scheme.onSurface.withValues(
+      SPButtonKind.secondary when dialog => scheme.onSurface.withValues(
         alpha: 0.07,
       ),
       SPButtonKind.secondary => scheme.surfaceContainerHigh,
@@ -91,12 +108,12 @@ class SPButton extends StatelessWidget {
       SPButtonKind.tonal => scheme.onPrimaryContainer,
       _ => scheme.onSurface,
     };
-    final focusColor = _dialogStyle && kind == SPButtonKind.primary
+    final focusColor = dialog && kind == SPButtonKind.primary
         ? scheme.onPrimary
         : scheme.primary;
     Color stateBackground(Set<WidgetState> states) {
       if (states.contains(WidgetState.disabled)) {
-        if (_dialogStyle && kind == SPButtonKind.subtle) {
+        if (dialog && kind == SPButtonKind.subtle) {
           return Colors.transparent;
         }
         return scheme.onSurface.withValues(alpha: 0.06);
@@ -115,13 +132,13 @@ class SPButton extends StatelessWidget {
           ? scheme.onSurface.withValues(alpha: 0.38)
           : foreground,
     );
-    final style = ButtonStyle(
-      animationDuration: _dialogStyle && MediaQuery.disableAnimationsOf(context)
+    return ButtonStyle(
+      animationDuration: dialog && MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
           : AppTheme.hoverDuration,
       backgroundColor: WidgetStateProperty.resolveWith(stateBackground),
       foregroundColor: foregroundColor,
-      iconColor: _dialogStyle ? foregroundColor : null,
+      iconColor: dialog ? foregroundColor : null,
       overlayColor: const WidgetStatePropertyAll(Colors.transparent),
       splashFactory: NoSplash.splashFactory,
       elevation: const WidgetStatePropertyAll(0),
@@ -129,7 +146,7 @@ class SPButton extends StatelessWidget {
         (states) => BorderSide(
           color: states.contains(WidgetState.focused)
               ? focusColor
-              : selected == true && !states.contains(WidgetState.disabled)
+              : selected && !states.contains(WidgetState.disabled)
               ? scheme.primary.withValues(alpha: 0.72)
               : kind == SPButtonKind.secondary
               ? theme.glass.borderColor
@@ -143,6 +160,19 @@ class SPButton extends StatelessWidget {
       padding: WidgetStatePropertyAll(padding),
       minimumSize: WidgetStatePropertyAll(Size(0, minimumHeight)),
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final style = _buttonStyle(
+      context,
+      kind,
+      dialog: _dialogStyle,
+      padding: padding,
+      minimumHeight: minimumHeight,
+      borderRadius: borderRadius,
+      selected: selected == true,
     );
     final child = icon == null
         ? label
@@ -183,7 +213,9 @@ class SPButton extends StatelessWidget {
         ? DecoratedBox(
             decoration: BoxDecoration(
               borderRadius: borderRadius,
-              boxShadow: AppTheme.accentGlow(scheme.primary),
+              boxShadow: AppTheme.accentGlow(
+                Theme.of(context).colorScheme.primary,
+              ),
             ),
             child: button,
           )

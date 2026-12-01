@@ -1441,7 +1441,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
           onPressed: () => Navigator.of(dialogContext).pop(false),
           child: const AppText('取消'),
         ),
-        TextButton(
+        FilledButton(
           onPressed: () => Navigator.of(dialogContext).pop(true),
           child: const AppText('确定'),
         ),
@@ -1671,7 +1671,7 @@ class _ValueDialogState extends State<_ValueDialog> {
         onPressed: () => Navigator.of(context).pop(),
         child: const AppText('取消'),
       ),
-      TextButton(
+      FilledButton(
         onPressed: () => Navigator.of(context).pop(_controller.text),
         child: const AppText('确定'),
       ),
@@ -1773,7 +1773,7 @@ class _AddEntryDialogState extends State<_AddEntryDialog> {
           onPressed: () => Navigator.of(context).pop(),
           child: const AppText('取消'),
         ),
-        TextButton(
+        FilledButton(
           onPressed: () => Navigator.of(context).pop((_key.text, _value.text)),
           child: const AppText('确定'),
         ),
@@ -1868,7 +1868,7 @@ class _SourceDialogState extends State<_SourceDialog> {
               : () => setState(() => _preview = !_preview),
           child: AppText(_preview ? '继续编辑' : '查看差异'),
         ),
-        TextButton(
+        FilledButton(
           onPressed: _saving
               ? null
               : () async {

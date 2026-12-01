@@ -640,7 +640,6 @@ class _MetadataEditorState extends State<_MetadataEditor> {
             ),
           ],
         ),
-        if (_loadingImages) const LinearProgressIndicator(),
         if (_imageError != null)
           Text(
             tr(_imageError!),
@@ -961,6 +960,7 @@ class _MetadataEditorState extends State<_MetadataEditor> {
   @override
   Widget build(BuildContext context) {
     final snapshot = _snapshot;
+    final loadingTab = snapshot == null && (_tab == 2 || _tab == 3);
     final r = snapshot?.resource;
     final work = snapshot?.work;
     final tabLabels = [
@@ -1088,7 +1088,7 @@ class _MetadataEditorState extends State<_MetadataEditor> {
                   ),
                 ),
               ],
-              if (_busy) const LinearProgressIndicator(),
+              if (_busy && !loadingTab) const LinearProgressIndicator(),
               if (_error != null)
                 Text(
                   tr(_error!),

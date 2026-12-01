@@ -37,6 +37,18 @@ Future<void> settle(WidgetTester tester) async {
   }
 }
 
+class _DeferredImageCandidates extends TmdbMetadataService {
+  final result = Completer<Map<String, List<Map<String, dynamic>>>>();
+
+  @override
+  Future<Map<String, List<Map<String, dynamic>>>> imageCandidates(
+    FilmMediaType type,
+    int id, {
+    int? season,
+    int? episode,
+  }) => result.future;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
@@ -196,6 +208,8 @@ void main() {
       await tester.tap(find.text('Open'));
       await settle(tester);
       await tester.tap(find.byKey(const Key('edit-resource-episode-mapping')));
+      await tester.pump();
+      expect(find.byType(LinearProgressIndicator), findsNothing);
       await settle(tester);
       expect(
         find.text('已选 1 · 已修改 0'),
@@ -378,6 +392,9 @@ void main() {
   for (final language in AppLanguage.values) {
     for (final dark in [false, true]) {
       testWidgets('编辑弹窗 ${language.name} dark=$dark 保存取消及窄窗', (tester) async {
+        final delayedImages = language == AppLanguage.english && dark
+            ? _DeferredImageCandidates()
+            : null;
         await tester.binding.setSurfaceSize(const Size(900, 900));
         addTearDown(() => tester.binding.setSurfaceSize(null));
         final dir = await tester.runAsync(
@@ -391,7 +408,7 @@ void main() {
             FilmWork(
               type: FilmMediaType.movie,
               tmdbId: 77,
-              metadataOrigin: 'nfo',
+              metadataOrigin: delayedImages == null ? 'nfo' : 'network',
               title: 'Original title',
               originalTitle: 'Original',
               overview: 'Overview',
@@ -420,7 +437,7 @@ void main() {
         final work = (await tester.runAsync(
           () => store.cachedWork(FilmMediaType.movie, 77),
         ))!;
-        final tmdb = TmdbMetadataService();
+        final tmdb = delayedImages ?? TmdbMetadataService();
         final images = FilmCatalogImageCache(
           Directory(p.join(dir!.path, 'cache')),
           tmdb,
@@ -620,6 +637,20 @@ void main() {
         expect(find.text(l10n.text('本地图片')), findsNothing);
         await settle(tester);
         expect(find.text(l10n.text('本地图片')), findsOneWidget);
+        if (delayedImages != null) {
+          final refresh = find.widgetWithText(
+            OutlinedButton,
+            l10n.text('刷新图片候选'),
+          );
+          final languageFilter = find.byType(SPDropdownButtonFormField<String>);
+          final filterBounds = tester.getRect(languageFilter);
+          expect(tester.widget<OutlinedButton>(refresh).onPressed, isNull);
+          expect(find.byType(LinearProgressIndicator), findsNothing);
+          delayedImages.result.complete({});
+          await settle(tester);
+          expect(tester.widget<OutlinedButton>(refresh).onPressed, isNotNull);
+          expect(tester.getRect(languageFilter), filterBounds);
+        }
         expect(
           tester
               .widget<SPDropdownButtonFormField<String>>(
