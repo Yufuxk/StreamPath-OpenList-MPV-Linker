@@ -94,7 +94,8 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
       return;
     }
     _loading = true;
-    final ok = await widget.catalog.run(() async {
+    String? loadError;
+    await widget.catalog.run(() async {
       if (widget.playlistId == null) {
         _lists = await widget.catalog.store.playlists(
           sourceId: widget.catalog.sourceId,
@@ -104,13 +105,21 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
           widget.playlistId!,
         );
       }
-    });
+    }, onError: (code) => loadError = code);
     if (!mounted) return;
+    final shouldReport = loadError != null && loadError != _error;
     setState(() {
       _loading = false;
       _loaded = true;
-      _error = ok ? null : widget.catalog.error;
+      _error = loadError;
     });
+    if (shouldReport && ModalRoute.of(context)?.isCurrent != false) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SPNotice(content: AppText(filmCatalogErrorText(loadError!))),
+        );
+    }
     if (_pending) {
       _pending = false;
       _changed();
@@ -511,16 +520,6 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
                                   ? const SizedBox(height: 8)
                                   : _header(_snapshot!),
                             ),
-                          ),
-                        if (_error != null)
-                          Padding(
-                            padding: EdgeInsets.fromLTRB(
-                              16 + widget.sidebarInset,
-                              16,
-                              16,
-                              16,
-                            ),
-                            child: AppText(filmCatalogErrorText(_error!)),
                           ),
                         Expanded(
                           child: Padding(

@@ -76,13 +76,18 @@ class GlobalSearchIndex {
       limit: 1,
     );
     if (rows.isEmpty) return null;
-    return SearchIndexStatus(
-      entryCount: rows.first['entry_count'] as int,
-      builtAt: DateTime.fromMillisecondsSinceEpoch(
-        rows.first['built_at'] as int,
-      ),
-    );
+    return _readStatus(rows.single);
   }
+
+  Future<Map<String, SearchIndexStatus>> statuses() async => {
+    for (final row in await _db.query('sources'))
+      row['source_id'] as String: _readStatus(row),
+  };
+
+  SearchIndexStatus _readStatus(Map<String, Object?> row) => SearchIndexStatus(
+    entryCount: row['entry_count'] as int,
+    builtAt: DateTime.fromMillisecondsSinceEpoch(row['built_at'] as int),
+  );
 
   Future<void> removeSource(String sourceId) {
     _sourceGeneration[sourceId] = (_sourceGeneration[sourceId] ?? 0) + 1;

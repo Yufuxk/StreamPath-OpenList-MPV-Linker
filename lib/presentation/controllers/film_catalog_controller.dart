@@ -74,7 +74,13 @@ class FilmCatalogController extends ChangeNotifier {
       _taskOwner._normalActivities > 0 || _taskOwner._normalScrapers > 0;
   FilmFastTaskRunner? _fastRunner;
   Future<void>? _fastLifecycle;
+  Future<void>? _fastCancellation;
   bool _fastStopRequested = false;
+  bool _fastCancelling = false;
+  String? _fastTaskNotice;
+  String? get fastTaskNotice => _taskOwner._fastTaskNotice;
+  bool get fastTaskStopping => _taskOwner._fastStopRequested;
+  bool get fastTaskCancelling => _taskOwner._fastCancelling;
   bool _startingFast = false;
   int _normalActivities = 0;
   int _normalScrapers = 0;
@@ -90,20 +96,23 @@ class FilmCatalogController extends ChangeNotifier {
     }
     if (await store.fastTask() != null) return;
     _restoredNormalScraping = true;
+    final generation = _scrapeGeneration;
     for (final root in await store.roots()) {
       if (sourceId != null && root.sourceId != sourceId) continue;
       final entries = await store.pendingNormalScraping(root.id);
+      if (generation != _scrapeGeneration) return;
       if (entries.isEmpty || _closed) continue;
       _beginScrapeInput();
       try {
         scrapePaused = true;
         final session = await _scrapeSession(root);
+        if (generation != _scrapeGeneration) return;
         for (final retry in [false, true]) {
           final batch = [
             for (final (entry, isRetry) in entries)
               if (retry == isRetry) entry,
           ];
-          if (batch.isNotEmpty) {
+          if (generation == _scrapeGeneration && batch.isNotEmpty) {
             await _queueScraping(session, batch, persist: false, retry: retry);
           }
         }
@@ -137,7 +146,7 @@ class FilmCatalogController extends ChangeNotifier {
         scope: scope,
       );
     }
-    if (fullSpeedActive) {
+    if (fullSpeedActive || fastTaskCancelling) {
       return Future.error(const FilmCatalogException('scanBusy'));
     }
     final task = _startFastTask(
@@ -180,6 +189,7 @@ class FilmCatalogController extends ChangeNotifier {
     }
     _startingFast = true;
     _fastStopRequested = false;
+    _fastTaskNotice = null;
     try {
       Future<void> operation() async {
         await prepareFastSources?.call(selected);
@@ -221,7 +231,7 @@ class FilmCatalogController extends ChangeNotifier {
 
   Future<void> resumeFastTask() {
     if (taskOwner != null) return taskOwner!.resumeFastTask();
-    if (fullSpeedActive) {
+    if (fullSpeedActive || fastTaskCancelling) {
       return Future.error(const FilmCatalogException('scanBusy'));
     }
     final task = _resumeFastTask();
@@ -242,6 +252,7 @@ class FilmCatalogController extends ChangeNotifier {
     }
     _startingFast = true;
     _fastStopRequested = false;
+    _fastTaskNotice = null;
     try {
       Future<void> operation() async {
         final selected = <FilmCatalogRoot>[];
@@ -305,6 +316,7 @@ class FilmCatalogController extends ChangeNotifier {
     final owner = _taskOwner;
     owner._fastStopRequested = true;
     owner._fastRunner?.stop();
+    owner._notifyTaskProgress();
     // 退出等待准备、执行和解锁全部完成，错误仍交给原调用者。
     await owner._fastLifecycle;
   }
@@ -314,6 +326,32 @@ class FilmCatalogController extends ChangeNotifier {
     await store.discardFastTask();
     await reloadFastTask();
     await refresh();
+  }
+
+  void reportFastTaskNotice(String code) {
+    final owner = _taskOwner;
+    owner._fastTaskNotice = code;
+    owner._notifyTaskProgress();
+  }
+
+  Future<void> cancelFastTask() {
+    final owner = _taskOwner;
+    return owner._fastCancellation ??= owner._cancelFastTask();
+  }
+
+  Future<void> _cancelFastTask() async {
+    _fastCancelling = true;
+    try {
+      await pauseFastTask();
+      await discardFastTask();
+      reportFastTaskNotice('fastTaskCancelled');
+    } on DatabaseException {
+      reportFastTaskNotice('catalogStorageFailed');
+    } finally {
+      _fastCancelling = false;
+      _fastCancellation = null;
+      _notifyTaskProgress();
+    }
   }
 
   FilmCatalogController forSource(String id) =>
@@ -488,12 +526,15 @@ class FilmCatalogController extends ChangeNotifier {
   )?
   _loadedFilter;
   String? error;
+  String? scanError;
   FilmScanProgress? progress;
   int scrapedCount = 0;
   int scrapeTotal = 0;
   int scrapeProcessed = 0;
   int scrapeCompletion = 0;
   bool scrapePaused = false;
+  bool scrapeCancelling = false;
+  int _scrapeGeneration = 0;
   String? scrapeError;
   final _scrapeQueue = Queue<_FilmScrapeJob>();
   final _scrapeRetryQueue = Queue<_FilmScrapeJob>();
@@ -522,8 +563,11 @@ class FilmCatalogController extends ChangeNotifier {
 
   int _scrapeInputs = 0;
   Future<void>? _scrapeTask;
+  Future<void>? _scrapeCancellation;
   Completer<void>? _scrapeWake;
-  bool get scraping => _scrapeTask != null || _scrapeInputs > 0;
+  bool get scraping =>
+      _scrapeTask != null ||
+      (_scrapeInputs > 0 && scrapeError != 'scrapeCancelled');
   bool isScrapingRoot(int id) => scraping && _scrapeSessions.containsKey(id);
   Timer? _refreshTimer;
   bool _refreshPending = false;
@@ -535,6 +579,7 @@ class FilmCatalogController extends ChangeNotifier {
     cancel();
     try {
       await _scanTask;
+      await _scrapeCancellation;
       await _scrapeBarrier?.future;
       if (mediaProbe != null) {
         return await mediaProbe!.withPlaybackPriority(operation);
@@ -809,18 +854,20 @@ class FilmCatalogController extends ChangeNotifier {
       return startFastTask(roots, incremental: incremental, scope: scope);
     }
     if (fullSpeedActive || await _ownsFastRoots(roots)) {
-      error = 'fastTaskPending';
+      scanError = 'fastTaskPending';
       _notify();
       return;
     }
     if (busy || _writesSuspended) {
-      error = 'scanBusy';
+      scanError = 'scanBusy';
       _notify();
       return;
     }
     busy = true;
     cancelling = false;
-    error = null;
+    scanError = null;
+    final scrapeGeneration = _scrapeGeneration;
+    final queueMetadata = !scrapeCancelling;
     _notify();
     _beginScrapeInput();
     final task = () async {
@@ -838,7 +885,10 @@ class FilmCatalogController extends ChangeNotifier {
               return;
             }
             final source = sourceFor(root);
-            final metadata = await _scrapeSession(root);
+            final metadata =
+                queueMetadata && scrapeGeneration == _scrapeGeneration
+                ? await _scrapeSession(root)
+                : null;
             if (cancelling || _closed) return;
             await scanner.scan(
               root,
@@ -850,13 +900,18 @@ class FilmCatalogController extends ChangeNotifier {
                 _notifyTaskProgress();
               },
               onEntries: (entries) async {
-                await _queueScraping(metadata, entries);
+                if (metadata != null && scrapeGeneration == _scrapeGeneration) {
+                  await _queueScraping(metadata, entries);
+                }
               },
             );
             await store.reconcilePlaylists(sourceId: root.sourceId);
-          }, clearError: false);
+          }, onError: (code) => scanError = code);
         }
       } finally {
+        if (cancelling && scanError == null && !_closed) {
+          scanError = 'cancelled';
+        }
         _endScrapeInput();
         busy = false;
         progress = null;
@@ -907,8 +962,10 @@ class FilmCatalogController extends ChangeNotifier {
   Future<FilmScanMetadataSession> _scrapeSession(FilmCatalogRoot root) =>
       _scrapeSessions.putIfAbsent(
         root.id,
-        () =>
-            matcher.scanSession(root, cancelled: () => _closed || scrapePaused),
+        () => matcher.scanSession(
+          root,
+          cancelled: () => _closed || scrapePaused || scrapeCancelling,
+        ),
       );
 
   Future<void> _queueScraping(
@@ -917,7 +974,8 @@ class FilmCatalogController extends ChangeNotifier {
     bool persist = true,
     bool retry = false,
   }) async {
-    if (_closed) return;
+    if (_closed || scrapeCancelling) return;
+    final generation = _scrapeGeneration;
     if (persist) {
       await store.enqueueNormalScraping(
         session.root,
@@ -928,6 +986,7 @@ class FilmCatalogController extends ChangeNotifier {
             .toList(),
       );
     }
+    if (generation != _scrapeGeneration) return;
     if (!session.enabled) {
       scrapeError = session.error ?? 'noToken';
       _notify();
@@ -941,23 +1000,28 @@ class FilmCatalogController extends ChangeNotifier {
       }
     }
     if (_scrapeTask == null && !_scrapeQueuesEmpty) {
-      _taskOwner._normalScrapers++;
-      _scrapeTask = _scrape().whenComplete(() {
-        _taskOwner._normalScrapers--;
-        _scrapeTask = null;
-        if (!_closed &&
-            scrapeProcessed > 0 &&
-            _scrapeInputs == 0 &&
-            _scrapeQueuesEmpty) {
-          scrapeCompletion++;
-        }
-        _releaseFinishedScraping();
-        _notify();
-      });
-      unawaited(_scrapeTask!);
+      _startScraping();
     }
     _wakeScraping();
     _notify();
+  }
+
+  void _startScraping() {
+    _taskOwner._normalScrapers++;
+    _scrapeTask = _scrape().whenComplete(() {
+      _taskOwner._normalScrapers--;
+      _scrapeTask = null;
+      if (!_closed &&
+          !scrapeCancelling &&
+          scrapeProcessed > 0 &&
+          _scrapeInputs == 0 &&
+          _scrapeQueuesEmpty) {
+        scrapeCompletion++;
+      }
+      _releaseFinishedScraping();
+      _notify();
+    });
+    unawaited(_scrapeTask!);
   }
 
   void _wakeScraping() {
@@ -986,8 +1050,47 @@ class FilmCatalogController extends ChangeNotifier {
     _notify();
   }
 
+  Future<void> cancelScraping() async {
+    if (!scraping && !scrapeCancelling) return;
+    await (_scrapeCancellation ??= _cancelScraping());
+  }
+
+  Future<void> _cancelScraping() async {
+    scrapeCancelling = true;
+    _scrapeGeneration++;
+    final roots = _scrapeSessions.keys.toList();
+    _taskOwner._normalActivities++;
+    tmdb.pauseStandardRequests();
+    _wakeScraping();
+    _notify();
+    try {
+      await _scrapeTask;
+      await store.discardNormalScraping(roots);
+      _scrapeQueue.clear();
+      _scrapeRetryQueue.clear();
+      _scrapeEvidenceQueue.clear();
+      _scrapeFailed.clear();
+      _scrapeSessions.clear();
+      _scrapeSeen.clear();
+      _scrapeRetryError = null;
+      scrapePaused = false;
+      scrapeError = 'scrapeCancelled';
+    } on DatabaseException {
+      scrapeError = 'catalogStorageFailed';
+      scrapePaused = true;
+    } finally {
+      _taskOwner._normalActivities--;
+      scrapeCancelling = false;
+      _scrapeCancellation = null;
+      if (!_closed && !_scrapeQueuesEmpty && _scrapeTask == null) {
+        _startScraping();
+      }
+      _notify();
+    }
+  }
+
   Future<void> _scrape() async {
-    while (!_closed) {
+    while (!_closed && !scrapeCancelling) {
       if (_scrapeInputs == 0 && _scrapeEvidenceQueue.isNotEmpty) {
         _scrapeQueue.addAll(_scrapeEvidenceQueue);
         _scrapeEvidenceQueue.clear();
@@ -1056,7 +1159,12 @@ class FilmCatalogController extends ChangeNotifier {
               inputComplete: _scrapeInputs == 0,
             );
             final code = failures[key];
-            if (_closed || scrapePaused || code == 'cancelled') break;
+            if (_closed ||
+                scrapePaused ||
+                scrapeCancelling ||
+                code == 'cancelled') {
+              break;
+            }
             if (code != null) {
               failure = (key, code);
               break;
@@ -1155,38 +1263,41 @@ class FilmCatalogController extends ChangeNotifier {
       return startFastTask([root], scrapeOnly: true, incremental: incremental);
     }
     if (fullSpeedActive || await _ownsFastRoots([root])) {
-      error = 'fastTaskPending';
+      scrapeError = 'fastTaskPending';
       _notify();
       return;
     }
     if (_closed ||
+        scrapeCancelling ||
         isScrapingRoot(root.id) ||
         (incremental && root.type == FilmMediaType.movie)) {
       return;
     }
     _beginScrapeInput();
+    final generation = _scrapeGeneration;
     try {
       final exclusions = await store.directoryExclusions();
       await store.pruneExcludedDirectories(root, exclusions);
       final session = await _scrapeSession(root);
+      if (generation != _scrapeGeneration) return;
       await store.seedNormalScraping(root.id, incremental: incremental);
       var afterId = 0;
-      while (!_closed) {
+      while (!_closed && generation == _scrapeGeneration) {
         final batch = await store.scrapeEntries(
           root.id,
           afterId: afterId,
           incremental: incremental,
         );
-        if (batch.isEmpty) break;
+        if (batch.isEmpty || generation != _scrapeGeneration) break;
         afterId = batch.last.$1;
         await _queueScraping(session, [
           for (final row in batch) row.$2,
         ], persist: false);
       }
     } on FilmCatalogException catch (cause) {
-      scrapeError = cause.code;
+      if (generation == _scrapeGeneration) scrapeError = cause.code;
     } on DatabaseException {
-      scrapeError = 'catalogStorageFailed';
+      if (generation == _scrapeGeneration) scrapeError = 'catalogStorageFailed';
     } finally {
       _endScrapeInput();
     }
@@ -1195,7 +1306,7 @@ class FilmCatalogController extends ChangeNotifier {
   Future<void> waitForScraping() async => _scrapeTask;
 
   Future<void> close() async {
-    if (taskOwner == null) await pauseFastTask();
+    if (taskOwner == null) await (_fastCancellation ?? pauseFastTask());
     _closed = true;
     ++_queryGeneration;
     _refreshTimer?.cancel();
@@ -1212,6 +1323,7 @@ class FilmCatalogController extends ChangeNotifier {
     try {
       await scanner.shutdown();
       await _scanTask;
+      await _scrapeCancellation;
       await _scrapeTask;
     } finally {
       _scrapeQueue.clear();
@@ -1273,6 +1385,8 @@ String filmCatalogErrorText(String code) => switch (code) {
   'fullSpeedStartBlocked' => '请等待播放、播放准备及其他后台任务结束后再启动全速模式',
   'scanBusy' => '请等待当前影视目录扫描完成',
   'cancelled' => '扫描已取消，原清单保持不变',
+  'scrapeCancelled' => '刮削已取消',
+  'fastTaskCancelled' => '全速任务已取消',
   'staleScan' => '扫描已失效，未提交清单',
   'interrupted' => '上次扫描中断，原清单保持不变',
   'unsupportedDirectory' => '影视库暂不收录 DVD 结构',

@@ -17,7 +17,6 @@ import 'directory_scroll_view.dart';
 import 'film_directory_dialog.dart';
 import 'glass_dialog.dart';
 import 'sp_dialog.dart';
-import 'sp_notice.dart';
 
 const fastTaskWarning =
     '全速模式会提高并发请求和 CPU、内存、磁盘及带宽占用，可能影响系统响应。对于网盘等非您完全可控的服务器，可能触发限流、风控或账号访问限制。运行期间会锁定常规窗口操作。退出软件会保存进度并暂停任务，下次启动询问是否继续。请确认您有权访问所选来源并愿意承担这些风险。';
@@ -49,26 +48,14 @@ Future<void> runFilmFastTask(
     ),
   );
   if (confirmed != true || !context.mounted) return;
-  String message;
   try {
     await operation();
-    final task = catalog.fastTaskState.value;
-    message = task == null
-        ? '全速任务已完成'
-        : task.error == null
-        ? '全速任务已暂停'
-        : filmCatalogErrorText(task.error!);
   } on FilmCatalogException catch (error) {
-    message = filmCatalogErrorText(error.code);
+    if (error.code != 'cancelled') catalog.reportFastTaskNotice(error.code);
   } on DatabaseException {
-    message = filmCatalogErrorText('catalogStorageFailed');
+    catalog.reportFastTaskNotice('catalogStorageFailed');
   } on AppException {
-    message = filmCatalogErrorText('directoryReadFailed');
-  }
-  if (context.mounted) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SPNotice(content: AppText(message)));
+    catalog.reportFastTaskNotice('directoryReadFailed');
   }
 }
 
@@ -162,37 +149,6 @@ Future<void> showFilmFastTaskOptions(
   );
 }
 
-class FilmFastTaskActions extends StatelessWidget {
-  const FilmFastTaskActions({super.key, required this.catalog});
-  final FilmCatalogController catalog;
-  @override
-  Widget build(BuildContext context) => ValueListenableBuilder<FilmFastTask?>(
-    valueListenable: catalog.fastTaskState,
-    builder: (context, task, _) => task == null || task.active
-        ? const SizedBox.shrink()
-        : Wrap(
-            spacing: 12,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              const AppText('全速任务已暂停'),
-              TextButton(
-                onPressed: () => runFilmFastTask(
-                  context,
-                  catalog,
-                  catalog.resumeFastTask,
-                  recovery: true,
-                ),
-                child: const AppText('恢复'),
-              ),
-              TextButton(
-                onPressed: catalog.discardFastTask,
-                child: const AppText('放弃任务'),
-              ),
-            ],
-          ),
-  );
-}
-
 /// 挂在 Navigator 内，启动恢复提示可以复用现有弹窗路由。
 class FilmFastRecoveryHost extends StatefulWidget {
   const FilmFastRecoveryHost({
@@ -246,7 +202,7 @@ class _FilmFastRecoveryHostState extends State<FilmFastRecoveryHost> {
       ),
     );
     if (!mounted) return;
-    if (action == 'discard') await catalog.discardFastTask();
+    if (action == 'discard') await catalog.cancelFastTask();
     if (action == 'resume' && mounted) {
       await runFilmFastTask(
         context,
@@ -308,9 +264,14 @@ class _FilmFastTaskProgressState extends State<FilmFastTaskProgress> {
             if (!snapshot.hasData) {
               return const Center(child: CircularProgressIndicator());
             }
-            return ValueListenableBuilder<FilmFastTask?>(
-              valueListenable: snapshot.data!.fastTaskState,
-              builder: (context, task, _) {
+            final catalog = snapshot.data!;
+            return ListenableBuilder(
+              listenable: Listenable.merge([
+                catalog.fastTaskState,
+                catalog.taskChanges,
+              ]),
+              builder: (context, _) {
+                final task = catalog.fastTaskState.value;
                 if (!identical(_last, task)) {
                   _last = task;
                   _received = DateTime.now();
@@ -327,7 +288,8 @@ class _FilmFastTaskProgressState extends State<FilmFastTaskProgress> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const LinearProgressIndicator(),
-                        if (snapshot.data!.tmdb.retryUntil.value != null)
+                        if (catalog.tmdb.retryUntil.value != null &&
+                            !catalog.fastTaskStopping)
                           const AppText('等待重试'),
                         const SizedBox(height: 16),
                         Text(
@@ -366,6 +328,20 @@ class _FilmFastTaskProgressState extends State<FilmFastTaskProgress> {
                       ],
                     ),
                     actions: [
+                      TextButton(
+                        onPressed: catalog.fastTaskStopping
+                            ? null
+                            : catalog.pauseFastTask,
+                        child: const AppText('暂停任务'),
+                      ),
+                      TextButton(
+                        onPressed: catalog.fastTaskStopping
+                            ? null
+                            : catalog.cancelFastTask,
+                        child: AppText(
+                          catalog.fastTaskCancelling ? '正在取消…' : '取消任务',
+                        ),
+                      ),
                       TextButton(
                         onPressed: () => const MethodChannel(
                           'streampath/appearance',

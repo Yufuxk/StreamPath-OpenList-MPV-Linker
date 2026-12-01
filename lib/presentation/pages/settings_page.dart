@@ -26,6 +26,7 @@ import 'package:provider/provider.dart';
 import '../../core/errors/app_exception.dart';
 import '../../core/utils/extension_filter.dart';
 import '../../core/utils/file_sort.dart';
+import '../../data/local/global_search_index.dart';
 import '../../data/local/film_catalog_store.dart' show FilmCatalogPhase5;
 import '../../data/models/appearance_config.dart';
 import '../../data/models/accent_color_preset.dart';
@@ -1930,6 +1931,7 @@ class SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: 12),
                 ],
                 _buildOpenListIndexProgressPanel(),
+                const _SearchSourceStatusSection(),
               ],
             ),
           ),
@@ -4509,6 +4511,98 @@ class _SettingsNavigationButtonState extends State<_SettingsNavigationButton> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _SearchSourceStatusSection extends StatelessWidget {
+  const _SearchSourceStatusSection();
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.watch<AppState>();
+    final config = app.configStore.current;
+    final names = {
+      for (final root in config.localRoots)
+        if (root.enabled) root.sourceId: root.displayName,
+      for (final profile in config.profiles)
+        if (config.mountedProfileIds.contains(profile.profileId))
+          profile.profileId: profile.name,
+    };
+    if (names.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: ExpansionTile(
+        tilePadding: EdgeInsets.zero,
+        title: const AppText('各来源索引状态'),
+        children: [_SearchSourceStatusList(names: names)],
+      ),
+    );
+  }
+}
+
+class _SearchSourceStatusList extends StatefulWidget {
+  const _SearchSourceStatusList({required this.names});
+
+  final Map<String, String> names;
+
+  @override
+  State<_SearchSourceStatusList> createState() =>
+      _SearchSourceStatusListState();
+}
+
+class _SearchSourceStatusListState extends State<_SearchSourceStatusList> {
+  late final _app = context.read<AppState>();
+  late final _saved = _app.getGlobalSearchIndex().then(
+    (index) => index.statuses(),
+  );
+
+  @override
+  Widget build(BuildContext context) =>
+      FutureBuilder<Map<String, SearchIndexStatus>>(
+        future: _saved,
+        builder: (context, state) => ValueListenableBuilder(
+          valueListenable: _app.searchSourceStatuses,
+          builder: (context, live, _) => Column(
+            children: [
+              for (final entry in widget.names.entries)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(entry.value),
+                  subtitle: Text(
+                    _statusText(
+                      context,
+                      live[entry.key],
+                      state.data?[entry.key],
+                      state,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+
+  String _statusText(
+    BuildContext context,
+    ({String message, Map<String, Object?> arguments})? live,
+    SearchIndexStatus? saved,
+    AsyncSnapshot<Map<String, SearchIndexStatus>> snapshot,
+  ) {
+    final l10n = context.l10n;
+    if (live != null) return l10n.format(live.message, live.arguments);
+    if (saved != null) {
+      return l10n.format('已索引 {count} 项 · {time}', {
+        'count': saved.entryCount,
+        'time': saved.builtAt.toLocal(),
+      });
+    }
+    if (snapshot.hasError) return l10n.text('无法读取来源索引状态');
+    return l10n.text(
+      snapshot.connectionState == ConnectionState.waiting
+          ? '正在读取索引状态…'
+          : '等待建立索引',
     );
   }
 }

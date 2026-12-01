@@ -51,7 +51,7 @@ void main() {
       );
       try {
         await c.scan(fixture.root);
-        expect(c.error, 'invalidImage');
+        expect(c.scanError, 'invalidImage');
         expect(c.busy, isFalse);
         await c.waitForScraping();
         await c
@@ -99,7 +99,7 @@ void main() {
         release.complete();
         await preparing.timeout(const Duration(seconds: 2));
         await scanning;
-        expect(c.error, 'invalidImage');
+        expect(c.scanError, 'invalidImage');
         expect(ready, isTrue);
         expect((await c.store.resources()).single.availability, 'present');
       } finally {
@@ -694,6 +694,63 @@ void main() {
     expect(c.retainedScrapeEntryCount, 0);
   });
 
+  for (final paused in [false, true]) {
+    test('取消刮削保留已提交匹配并允许扫描独立完成 paused=$paused', () async {
+      final directoryEntered = Completer<void>();
+      final releaseDirectory = Completer<void>();
+      final secondMatch = Completer<void>();
+      final releaseMatch = Completer<void>();
+      final fixture = await _Fixture.create(
+        (path) async {
+          if (path == 'Movies') {
+            return [
+              _file('Movies/A.2020.mkv'),
+              _file('Movies/B.2020.mkv'),
+              _file('Movies/Child', directory: true),
+            ];
+          }
+          directoryEntered.complete();
+          await releaseDirectory.future;
+          return [_file('$path/C.2020.mkv')];
+        },
+        api: (options) async {
+          if (options.queryParameters['query'] == 'B' &&
+              !secondMatch.isCompleted) {
+            secondMatch.complete();
+            await releaseMatch.future;
+          }
+          return _response(options);
+        },
+      );
+      addTearDown(fixture.close);
+      addTearDown(() {
+        if (!releaseDirectory.isCompleted) releaseDirectory.complete();
+        if (!releaseMatch.isCompleted) releaseMatch.complete();
+      });
+      final c = fixture.controller;
+      final scan = c.scan(fixture.root);
+      await Future.wait([directoryEntered.future, secondMatch.future]);
+      expect(c.scrapeProcessed, 1);
+      if (paused) c.toggleScraping();
+      final cancellation = c.cancelScraping();
+      releaseMatch.complete();
+      await cancellation;
+      expect(c.scrapeError, 'scrapeCancelled');
+      expect(c.scraping, isFalse);
+      expect(c.busy, isTrue);
+      releaseDirectory.complete();
+      await scan;
+      expect((await c.store.root(fixture.root.id))!.status, 'completed');
+      expect(await c.store.pendingNormalScraping(fixture.root.id), isEmpty);
+      final resources = await c.store.resources();
+      expect(resources, hasLength(3));
+      expect(resources.where((r) => r.workId != null).map((r) => r.name), [
+        'A.2020.mkv',
+      ]);
+      expect(c.scrapeCompletion, 0);
+    });
+  }
+
   for (final cancel in [true, false]) {
     test('扫描取消或失败保留已发现资源与旧记录，刮削继续 cancel=$cancel', () async {
       final nextDirectory = Completer<void>();
@@ -729,7 +786,7 @@ void main() {
       if (cancel) c.cancel();
       directoryRelease.complete();
       await scan;
-      expect(c.error, cancel ? 'cancelled' : 'directoryReadFailed');
+      expect(c.scanError, cancel ? 'cancelled' : 'directoryReadFailed');
       expect(c.scraping, isTrue);
       expect(await c.store.resources(), hasLength(2));
       expect((await c.store.resource(old.id))!.availability, 'present');
@@ -954,7 +1011,7 @@ void main() {
       if (cancel) c.cancel();
       releaseDirectory.complete();
       await scan;
-      expect(c.error, cancel ? 'cancelled' : 'directoryReadFailed');
+      expect(c.scanError, cancel ? 'cancelled' : 'directoryReadFailed');
       expect(await c.store.resources(), hasLength(2));
       expect((await c.store.resource(original.id))!.availability, 'present');
       expect(c.scraping, isTrue);
@@ -1085,7 +1142,7 @@ void main() {
   });
 
   for (final language in AppLanguage.values) {
-    testWidgets('页头文本保留刮削控制，四语言与大字号 $language', (tester) async {
+    testWidgets('进度框保留刮削控制，四语言与大字号 $language', (tester) async {
       tester.view.physicalSize = const Size(640, 720);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -1129,50 +1186,16 @@ void main() {
             ).copyWith(textScaler: TextScaler.linear(2)),
             child: child!,
           ),
-          home: Scaffold(
-            appBar: AppBar(
-              toolbarHeight: 48,
-              title: Row(
-                children: [
-                  const Text('Library'),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: SizedBox(
-                      height: 44,
-                      child: FilmCatalogTasks(catalog: c, compact: true),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
+          home: Scaffold(body: FilmCatalogTasks(catalog: c)),
         ),
       );
       await tester.pump();
-      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
       expect(find.text(l10n.text('取消扫描')), findsNothing);
-      expect(
-        find.text(
-          l10n.format('刮削：{processed}/{total} · 匹配 {matched}', {
-            'processed': c.scrapeProcessed,
-            'total': c.scrapeTotal,
-            'matched': c.scrapedCount,
-          }),
-        ),
-        findsOneWidget,
-      );
+      expect(find.text(l10n.text('取消刮削')), findsOneWidget);
       await tester.tap(find.text(l10n.text('暂停刮削')));
       await tester.pump();
-      expect(
-        find.text(
-          l10n.format('已暂停：{processed}/{total} · 匹配 {matched}', {
-            'processed': c.scrapeProcessed,
-            'total': c.scrapeTotal,
-            'matched': c.scrapedCount,
-          }),
-        ),
-        findsOneWidget,
-      );
+      expect(find.text(l10n.text('刮削已暂停')), findsOneWidget);
       await tester.tap(find.text(l10n.text('继续刮削')));
       await tester.pump();
       await tester.runAsync(() async {
@@ -1187,7 +1210,7 @@ void main() {
     });
   }
 
-  testWidgets('任务区域不保留刮削错误文字', (tester) async {
+  testWidgets('影视库任务错误留在进度框内', (tester) async {
     final fixture = (await tester.runAsync(
       () => _Fixture.create((_) async => []),
     ))!;
@@ -1195,27 +1218,30 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.runAsync(fixture.close);
     });
-    fixture.controller.scrapeError = 'invalidToken';
-    for (final compact in [false, true]) {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: SizedBox(
-              width: 700,
-              height: 300,
-              child: FilmCatalogTasks(
-                catalog: fixture.controller,
-                compact: compact,
-                panel: !compact,
-              ),
-            ),
-          ),
+    final c = fixture.controller;
+    c.scrapeError = 'invalidToken';
+    c.scanError = 'cancelled';
+    c.reportFastTaskNotice('metadataConnectionFailed');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: FilmCatalogTasks(catalog: c)),
+      ),
+    );
+    for (final code in [
+      'invalidToken',
+      'cancelled',
+      'metadataConnectionFailed',
+    ]) {
+      expect(
+        find.descendant(
+          of: find.byType(FilmCatalogTasks),
+          matching: find.text(filmCatalogErrorText(code)),
         ),
+        findsOneWidget,
       );
-      await tester.pump();
-      expect(find.text(filmCatalogErrorText('invalidToken')), findsNothing);
-      expect(tester.takeException(), isNull);
     }
+    expect(find.text('空闲'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('任务卡片只显示扫描和刮削自己的两条进度', (tester) async {
@@ -1260,7 +1286,7 @@ void main() {
         home: Scaffold(
           body: AnimatedBuilder(
             animation: c,
-            builder: (_, _) => FilmCatalogTasks(catalog: c, panel: true),
+            builder: (_, _) => FilmCatalogTasks(catalog: c),
           ),
         ),
       ),

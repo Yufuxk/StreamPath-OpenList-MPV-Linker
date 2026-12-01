@@ -545,6 +545,23 @@ class AppState extends ChangeNotifier {
   final DirectoryCache _directoryCache;
   final NavigationLocationStore navigationLocations;
   Future<GlobalSearchIndex>? _globalSearchIndex;
+  final searchSourceStatuses =
+      ValueNotifier<
+        Map<String, ({String message, Map<String, Object?> arguments})>
+      >(const {});
+
+  void reportSearchSourceStatus(
+    String sourceId,
+    String message, [
+    Map<String, Object?> arguments = const {},
+  ]) {
+    if (_disposed) return;
+    searchSourceStatuses.value = {
+      ...searchSourceStatuses.value,
+      sourceId: (message: message, arguments: arguments),
+    };
+  }
+
   Future<FilmCatalogStore>? _filmCatalogStore;
   Future<FilmCatalogStore> getFilmCatalogStore() =>
       _filmCatalogStore ??= () async {
@@ -1534,7 +1551,7 @@ class AppState extends ChangeNotifier {
         outcome = FilmScanRequestResult.unavailable;
       } else {
         await catalog.scanRoots(available);
-        outcome = switch (catalog.error) {
+        outcome = switch (catalog.scanError) {
           null => FilmScanRequestResult.ran,
           'scanBusy' || 'fastTaskPending' => FilmScanRequestResult.busy,
           _ => FilmScanRequestResult.unavailable,
@@ -2249,6 +2266,7 @@ class AppState extends ChangeNotifier {
     if (_filmCatalog == null && _filmCatalogStore != null) {
       unawaited(_filmCatalogStore!.then((s) => s.close()));
     }
+    searchSourceStatuses.dispose();
     filmDetailChrome.dispose();
     filmLibraryActive.dispose();
     unawaited(() async {

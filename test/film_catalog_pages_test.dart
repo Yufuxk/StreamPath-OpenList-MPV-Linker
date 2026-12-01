@@ -294,19 +294,20 @@ void main() {
         await tester.pump();
         expect(find.byType(SnackBar), findsNothing);
       }
+      c.scanError = 'directoryReadFailed';
       c.scrapeError = 'invalidToken';
-      await tester.runAsync(() => c.run(() async {}));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      expectNotice('invalidToken');
-      expect(find.byType(FilmCatalogTasks), findsNothing);
-      await expire();
       c.busy = true;
       await tester.runAsync(() => c.run(() async {}));
       await tester.pump();
-      expect(find.text(l10n.text('取消扫描')), findsOneWidget);
+      expect(find.byType(FilmCatalogTasks), findsNothing);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(find.text(l10n.text('取消扫描')), findsNothing);
       expect(
         find.text(l10n.text(filmCatalogErrorText('invalidToken'))),
+        findsNothing,
+      );
+      expect(
+        find.text(l10n.text(filmCatalogErrorText('directoryReadFailed'))),
         findsNothing,
       );
       c.busy = false;
@@ -411,7 +412,7 @@ void main() {
     expect(find.byType(SettingsGroupCard), findsWidgets);
     expect(find.byType(SettingsProgressPanel), findsOneWidget);
     await tester.scrollUntilVisible(
-      find.text('探测模式'),
+      find.text('探测方式'),
       300,
       scrollable: find.byType(Scrollable).first,
     );
@@ -476,9 +477,15 @@ void main() {
     );
     expect(find.text('已保存 TMDB 凭据'), findsOneWidget);
     final contentCount = find.byKey(const Key('film-poster-content-count'));
-    await tester.ensureVisible(contentCount);
+    await Scrollable.ensureVisible(
+      tester.element(contentCount),
+      alignment: .45,
+    );
+    await tester.pumpAndSettle();
     expect(tester.widget<SwitchListTile>(contentCount).value, isFalse);
-    await tester.tap(contentCount);
+    await tester.tap(
+      find.descendant(of: contentCount, matching: find.byType(Switch)),
+    );
     await settle();
     expect(c.store.showPosterContentCount, isTrue);
     expect(tester.widget<SwitchListTile>(contentCount).value, isTrue);

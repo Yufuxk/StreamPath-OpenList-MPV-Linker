@@ -1041,7 +1041,6 @@ class _FilmEpisodeDialogState extends State<_FilmEpisodeDialog> {
                         style: theme.textTheme.bodySmall,
                       ),
                       const SizedBox(height: 8),
-                      if (_loading) const LinearProgressIndicator(minHeight: 2),
                       if (_error != null)
                         AppText(
                           filmCatalogErrorText(_error!),
@@ -1174,7 +1173,6 @@ class _FilmVersionDialogState extends State<_FilmVersionDialog> {
           ),
           const SizedBox(height: 12),
           const AppText('勾选属于同一套版本的文件；不同季使用相同版本名称'),
-          if (_saving) const LinearProgressIndicator(),
           if (widget.catalog.error != null)
             AppText(filmCatalogErrorText(widget.catalog.error!)),
           Expanded(

@@ -11,6 +11,7 @@ import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:streampath/data/local/film_catalog_store.dart';
+import 'package:streampath/data/local/tmdb_credential_store.dart';
 import 'package:streampath/data/models/app_language.dart';
 import 'package:streampath/data/models/film_catalog_item.dart';
 import 'package:streampath/data/models/film_metadata_edit.dart';
@@ -22,8 +23,10 @@ import 'package:streampath/presentation/controllers/film_catalog_controller.dart
 import 'package:streampath/presentation/localization/app_localizations.dart';
 import 'package:streampath/presentation/localization/metadata_editor_translations.dart';
 import 'package:streampath/presentation/theme/app_theme.dart';
+import 'package:streampath/presentation/widgets/film_artwork.dart';
 import 'package:streampath/presentation/widgets/film_metadata_editor.dart';
 import 'package:streampath/presentation/widgets/film_segmented_control.dart';
+import 'package:streampath/presentation/widgets/sp_icons.dart';
 import 'package:streampath/presentation/widgets/sp_menu.dart';
 
 import 'helpers/pump_until.dart';
@@ -38,6 +41,7 @@ Future<void> settle(WidgetTester tester) async {
 }
 
 class _DeferredImageCandidates extends TmdbMetadataService {
+  _DeferredImageCandidates() : super(credentials: const _NoCredentials());
   final result = Completer<Map<String, List<Map<String, dynamic>>>>();
 
   @override
@@ -47,6 +51,13 @@ class _DeferredImageCandidates extends TmdbMetadataService {
     int? season,
     int? episode,
   }) => result.future;
+}
+
+class _NoCredentials extends TmdbCredentialStore {
+  const _NoCredentials();
+
+  @override
+  Future<String?> read() async => null;
 }
 
 void main() {
@@ -414,6 +425,7 @@ void main() {
               overview: 'Overview',
               language: 'zh-CN',
               year: 2020,
+              posterPath: '/fixture-poster.png',
               metadata: {
                 if (language == AppLanguage.simplifiedChinese && dark)
                   'credits': {
@@ -437,22 +449,30 @@ void main() {
         final work = (await tester.runAsync(
           () => store.cachedWork(FilmMediaType.movie, 77),
         ))!;
-        final tmdb = delayedImages ?? TmdbMetadataService();
+        final tmdb =
+            delayedImages ??
+            TmdbMetadataService(credentials: const _NoCredentials());
         final images = FilmCatalogImageCache(
           Directory(p.join(dir!.path, 'cache')),
           tmdb,
         );
-        await tester.runAsync(() async {
-          await images.directory.create(recursive: true);
-          await File(
-            p.join(
-              images.directory.path,
-              '${FilmCatalogImageCache.cacheKey('/fixture-poster.png', 'w300')}.img',
-            ),
-          ).writeAsBytes(
-            img.encodePng(img.Image(width: 32, height: 32, numChannels: 4)),
-          );
-        });
+        if (delayedImages == null) {
+          await tester.runAsync(() async {
+            await images.directory.create(recursive: true);
+            final poster = img.Image(width: 32, height: 32);
+            img.fill(poster, color: img.ColorRgb8(75, 88, 106));
+            final bytes = img.encodePng(poster);
+            for (final size in ['w300', 'w342']) {
+              final key = FilmCatalogImageCache.cacheKey(
+                '/fixture-poster.png',
+                size,
+              );
+              await File(
+                p.join(images.directory.path, '$key.img'),
+              ).writeAsBytes(bytes);
+            }
+          });
+        }
         final catalog = FilmCatalogController(
           store: store,
           tmdb: tmdb,
@@ -647,7 +667,11 @@ void main() {
           expect(tester.widget<OutlinedButton>(refresh).onPressed, isNull);
           expect(find.byType(LinearProgressIndicator), findsNothing);
           delayedImages.result.complete({});
-          await settle(tester);
+          await pumpUntil(
+            tester,
+            () => tester.widget<OutlinedButton>(refresh).onPressed != null,
+            reason: '图片候选写入完成后允许手动刷新',
+          );
           expect(tester.widget<OutlinedButton>(refresh).onPressed, isNotNull);
           expect(tester.getRect(languageFilter), filterBounds);
         }
@@ -663,6 +687,45 @@ void main() {
         expect(tester.takeException(), isNull);
         await tester.binding.setSurfaceSize(const Size(620, 820));
         await tester.pumpAndSettle();
+        final candidate = find.text('ja · 32×32');
+        await tester.scrollUntilVisible(
+          candidate,
+          180,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(l10n.text('已选中')), findsNothing);
+        final selected = find.ancestor(
+          of: candidate,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Semantics && widget.properties.selected == true,
+          ),
+        );
+        expect(selected, findsOneWidget);
+        final frame = find.descendant(
+          of: selected,
+          matching: find.byType(AnimatedContainer),
+        );
+        final shell = tester.widget<AnimatedContainer>(frame);
+        final decoration = shell.decoration! as BoxDecoration;
+        final scheme = Theme.of(tester.element(frame)).colorScheme;
+        expect(shell.duration, const Duration(milliseconds: 120));
+        expect(decoration.color, scheme.primary.withValues(alpha: .05));
+        expect(decoration.border, Border.all(color: scheme.primary));
+        expect(decoration.borderRadius, BorderRadius.circular(8));
+        expect(tester.getRect(frame), tester.getRect(selected));
+        final marker = find.descendant(
+          of: selected,
+          matching: find.byIcon(SPIcons.checkmark),
+        );
+        final fade = find
+            .ancestor(of: marker, matching: find.byType(AnimatedOpacity))
+            .first;
+        expect(tester.getSize(fade), const Size.square(20));
+        expect(tester.widget<AnimatedOpacity>(fade).opacity, 1);
+        expect(tester.getRect(fade).right, tester.getRect(frame).right - 8);
+        expect(tester.getRect(fade).top, tester.getRect(frame).top + 8);
         expect(tester.takeException(), isNull);
         final restore = find.widgetWithText(OutlinedButton, l10n.text('恢复全部'));
         final cancel = find.widgetWithText(OutlinedButton, l10n.text('取消'));
@@ -693,6 +756,8 @@ void main() {
         }
         await waitForClose();
         await tester.pumpWidget(const SizedBox.shrink());
+        PaintingBinding.instance.imageCache.clear();
+        PaintingBinding.instance.imageCache.clearLiveImages();
         await tester.runAsync(catalog.close);
         images.close();
         tmdb.close();
@@ -702,6 +767,179 @@ void main() {
         });
       });
     }
+  }
+
+  for (final imageKey in ['poster_path', 'backdrop_path', 'logo_path']) {
+    testWidgets('$imageKey 保存退场每帧保留新图片及选中高亮', (tester) async {
+      tester.view.physicalSize = const Size(1440, 1100);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      const first = '/first.png';
+      const second = '/second.png';
+      final dir = Directory.systemTemp.createTempSync('metadata-artwork-exit-');
+      final tmdb = TmdbMetadataService(credentials: const _NoCredentials());
+      final images = FilmCatalogImageCache(
+        Directory(p.join(dir.path, 'cache')),
+        tmdb,
+      );
+      final store = (await tester.runAsync(() async {
+        await images.directory.create();
+        for (final path in [first, second]) {
+          final artwork = img.Image(width: 32, height: 32, numChannels: 4);
+          img.fill(
+            artwork,
+            color: path == first
+                ? img.ColorRgba8(92, 135, 188, 255)
+                : img.ColorRgba8(192, 156, 104, 255),
+          );
+          final bytes = img.encodePng(artwork);
+          for (final size in ['w300', 'w342', 'original']) {
+            final key = FilmCatalogImageCache.cacheKey(path, size);
+            await File(
+              p.join(images.directory.path, '$key.img'),
+            ).writeAsBytes(bytes);
+          }
+        }
+        return FilmCatalogStore.open(p.join(dir.path, 'catalog.db'));
+      }))!;
+      final catalog = FilmCatalogController(
+        store: store,
+        tmdb: tmdb,
+        images: images,
+        sourceFor: (_) => throw UnimplementedError(),
+        ownsResources: false,
+      );
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() async {
+          await catalog.close();
+          images.close();
+          tmdb.close();
+          await store.close();
+          await dir.delete(recursive: true);
+        });
+      });
+      final work = (await tester.runAsync(() async {
+        await store.refreshWork(
+          FilmWork(
+            type: FilmMediaType.movie,
+            tmdbId: 174,
+            metadataOrigin: 'nfo',
+            title: 'Sample film',
+            originalTitle: 'Sample film',
+            overview: '',
+            language: 'zh-CN',
+            posterPath: imageKey == 'poster_path' ? first : null,
+            backdropPath: imageKey == 'backdrop_path' ? first : null,
+            metadata: {
+              if (imageKey == 'logo_path') imageKey: first,
+              imageKey.replaceFirst('_path', '_candidates'): [
+                for (final path in [first, second])
+                  {'file_path': path, 'width': 32, 'height': 32},
+              ],
+            },
+          ),
+        );
+        return store.cachedWork(FilmMediaType.movie, 174);
+      }))!;
+      final target = FilmMetadataTarget.work(work.id);
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: AppLanguage.simplifiedChinese.locale,
+          supportedLocales: [AppLanguage.simplifiedChinese.locale],
+          localizationsDelegates: const [
+            AppLocalizations.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          theme: AppTheme.dark(glass: true),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showFilmMetadataEditor(
+                  context,
+                  catalog,
+                  target,
+                  image: imageKey,
+                ),
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      Finder candidate(String path) => find.byKey(
+        ValueKey(('metadata-artwork-candidate', path)),
+        skipOffstage: false,
+      );
+      bool selected(String path) =>
+          tester.widget<Semantics>(candidate(path)).properties.selected!;
+      String? preview() => tester
+          .widget<FilmArtwork>(
+            find.byWidgetPredicate(
+              (w) => w is FilmArtwork && w.target == 'w342',
+              skipOffstage: false,
+            ),
+          )
+          .path;
+
+      for (final (previous, next, confirmClose) in [
+        (first, second, false),
+        (second, first, true),
+      ]) {
+        await tester.tap(find.text('Open'));
+        await pumpUntil(
+          tester,
+          () => candidate(previous).evaluate().isNotEmpty,
+          reason: '图片候选已加载',
+        );
+        await tester.pumpAndSettle();
+        expect(selected(previous), isTrue);
+        final route = ModalRoute.of(tester.element(candidate(next)))!;
+        await tester.ensureVisible(candidate(next));
+        await tester.pumpAndSettle();
+        await tester.tap(candidate(next));
+        await pumpUntil(tester, () => selected(next), reason: '新图片进入草稿');
+        await tester.pumpAndSettle();
+        final committedPreview = preview();
+        expect(committedPreview, startsWith('sp-image:'));
+
+        if (confirmClose) {
+          await tester.tap(find.text('取消'));
+          await tester.pumpAndSettle();
+          expect(find.text('保存修改？'), findsOneWidget);
+        }
+        await tester.tap(find.widgetWithText(FilledButton, '保存').last);
+        void expectCommittedArtwork() {
+          expect(selected(previous), isFalse, reason: '旧候选不得在保存退场时重新高亮');
+          expect(selected(next), isTrue);
+          expect(preview(), committedPreview);
+        }
+
+        await pumpUntil(
+          tester,
+          () {
+            expectCommittedArtwork();
+            return route.animation!.status == AnimationStatus.reverse;
+          },
+          frameDuration: const Duration(milliseconds: 16),
+          reason: '编辑器开始退场',
+        );
+        while (candidate(next).evaluate().isNotEmpty) {
+          expectCommittedArtwork();
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        final saved = (await tester.runAsync(
+          () => store.metadataSnapshot(target),
+        ))!;
+        expect(saved.values[imageKey], committedPreview);
+        expect(saved.values['image_sources'][imageKey], next);
+      }
+      expect(tester.takeException(), isNull);
+    });
   }
 
   test('人工图片复制去重、取消草稿及清缓存后仍可读取', () async {

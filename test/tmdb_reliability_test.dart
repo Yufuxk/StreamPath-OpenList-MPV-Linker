@@ -10,6 +10,72 @@ import 'package:streampath/domain/services/tmdb_metadata_service.dart';
 
 void main() {
   for (final fast in [false, true]) {
+    test(
+      'connection failure and proxy block recover on the same request ($fast)',
+      () async {
+        final adapter = _Adapter((i, options) {
+          if (i == 1 || i == 3 || i == 4) {
+            throw DioException(
+              requestOptions: options,
+              type: DioExceptionType.connectionError,
+            );
+          }
+          return i == 2 ? 403 : 200;
+        })..proxyBlock = true;
+        final service = TmdbMetadataService(
+          credentials: _Token(),
+          dio: Dio()..httpClientAdapter = adapter,
+          retryDelay: (_) async {},
+        );
+        addTearDown(service.close);
+        if (fast) service.beginFullSpeed();
+        expect(
+          await service.search(FilmMediaType.movie, 'same item', 'en-US'),
+          isEmpty,
+        );
+        expect(adapter.calls, 5);
+        expect(adapter.hosts, [
+          'api.themoviedb.org',
+          'api.tmdb.org',
+          'api.themoviedb.org',
+          'api.tmdb.org',
+          'api.themoviedb.org',
+        ]);
+      },
+    );
+
+    test('persistent connection error waits out its budget ($fast)', () async {
+      const budget = Duration(milliseconds: 900);
+      var offline = true;
+      final adapter = _Adapter((_, options) {
+        if (!offline) return 200;
+        throw DioException(
+          requestOptions: options,
+          type: DioExceptionType.connectionError,
+        );
+      });
+      final service = TmdbMetadataService(
+        credentials: _Token(),
+        dio: Dio()..httpClientAdapter = adapter,
+        retryBudget: budget,
+      );
+      addTearDown(service.close);
+      if (fast) service.beginFullSpeed();
+      final watch = Stopwatch()..start();
+      await expectLater(
+        service.search(FilmMediaType.movie, 'same item', 'en-US'),
+        throwsA(_code('metadataConnectionFailed')),
+      );
+      expect(watch.elapsed, greaterThanOrEqualTo(budget));
+      expect(adapter.calls, greaterThanOrEqualTo(2));
+      expect(service.retryUntil.value, isNull);
+      offline = false;
+      expect(
+        await service.search(FilmMediaType.movie, 'same item', 'en-US'),
+        isEmpty,
+      );
+    });
+
     for (final status in [429, 500, 502, 503, 504]) {
       test('temporary HTTP $status recovers ($fast)', () async {
         final adapter = _Adapter((i, _) => i == 1 ? status : 200);
@@ -163,7 +229,9 @@ class _Adapter implements HttpClientAdapter {
   final int Function(int, RequestOptions) status;
   int calls = 0;
   final starts = <DateTime>[];
+  final hosts = <String>[];
   String retryAfter = '0';
+  bool proxyBlock = false;
   @override
   Future<ResponseBody> fetch(
     RequestOptions options,
@@ -171,9 +239,23 @@ class _Adapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     starts.add(DateTime.now());
+    hosts.add(options.uri.host);
     final code = status(++calls, options);
+    if (proxyBlock && code == 403) {
+      return ResponseBody.fromString(
+        '<h1>Access denied</h1>',
+        code,
+        headers: {
+          Headers.contentTypeHeader: ['text/html'],
+        },
+      );
+    }
     return ResponseBody.fromString(
-      jsonEncode({'results': []}),
+      jsonEncode(switch (code) {
+        401 => {'status_code': 7},
+        403 => {'status_code': 45},
+        _ => {'results': []},
+      }),
       code,
       headers: {
         Headers.contentTypeHeader: ['application/json'],

@@ -1261,6 +1261,19 @@ class FilmCatalogStore extends ChangeNotifier {
       ),
   ];
 
+  Future<void> discardNormalScraping(List<int> rootIds) async {
+    await _db.transaction((txn) async {
+      for (final rootId in rootIds) {
+        await txn.delete(
+          'normal_scrape_jobs',
+          where:
+              "root_id=? AND state IN ('pending','waiting_evidence','retry_pending','retry_failed')",
+          whereArgs: [rootId],
+        );
+      }
+    });
+  }
+
   Future<void> waitForNormalScrapeEvidence(int rootId, String key) async {
     await _db.update(
       'normal_scrape_jobs',

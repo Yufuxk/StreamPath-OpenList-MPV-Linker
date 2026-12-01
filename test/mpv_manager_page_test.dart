@@ -501,7 +501,12 @@ void main() {
               p.join(temp.path, 'mpv.conf'),
             ).readAsStringSync().contains('volume = 36') &&
             find.widgetWithText(TextField, 'seek 2').evaluate().isNotEmpty &&
-            find.byType(LinearProgressIndicator).evaluate().isEmpty,
+            tester
+                    .widget<TextButton>(
+                      find.widgetWithText(TextButton, 'Reload'),
+                    )
+                    .onPressed !=
+                null,
         reason:
             'Blur saving and the incoming file should finish independently.',
       );
@@ -620,7 +625,13 @@ void main() {
         );
         await pumpUntil(
           tester,
-          () => find.byType(LinearProgressIndicator).evaluate().isEmpty,
+          () =>
+              tester
+                  .widget<TextButton>(
+                    find.widgetWithText(TextButton, l10n.text('重新加载')),
+                  )
+                  .onPressed !=
+              null,
           reason: 'Menu save should finish before filtering.',
         );
         await tester.tap(find.text(l10n.text('全部命令')));

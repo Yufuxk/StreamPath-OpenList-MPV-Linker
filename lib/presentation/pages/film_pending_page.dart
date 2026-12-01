@@ -17,7 +17,6 @@ import '../theme/app_theme.dart';
 import '../theme/glass_tokens.dart';
 import '../widgets/cinematic_states.dart';
 import '../widgets/directory_scroll_view.dart';
-import '../widgets/film_catalog_tasks.dart';
 import '../widgets/film_library_background.dart';
 import '../widgets/film_library_layout.dart';
 import '../widgets/film_match_dialog.dart';
@@ -175,13 +174,16 @@ class _PendingWorkbenchState extends State<_PendingWorkbench>
       _changingFilter = true;
     });
     if (debounce) {
-      _searchTimer = Timer(const Duration(milliseconds: 180), _load);
+      _searchTimer = Timer(
+        const Duration(milliseconds: 180),
+        () => _load(reportAgain: true),
+      );
     } else {
-      unawaited(_load());
+      unawaited(_load(reportAgain: true));
     }
   }
 
-  Future<void> _load({bool more = false}) async {
+  Future<void> _load({bool more = false, bool reportAgain = false}) async {
     _reloadTimer?.cancel();
     final generation = ++_generation;
     final resetScroll = _changingFilter;
@@ -192,10 +194,7 @@ class _PendingWorkbenchState extends State<_PendingWorkbench>
     final reason = _reason;
     final sort = _sort;
     final selectedIds = _selected.keys.toSet();
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    setState(() => _loading = true);
     String? loadError;
     final ok = await _catalog.run(() async {
       final roots = await _catalog.store.roots();
@@ -256,6 +255,7 @@ class _PendingWorkbenchState extends State<_PendingWorkbench>
         );
         _changingFilter = false;
         _loading = false;
+        _error = null;
       });
       if (restoreAfterLayout) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -277,10 +277,20 @@ class _PendingWorkbenchState extends State<_PendingWorkbench>
       }
     }, onError: (code) => loadError = code);
     if (!mounted || generation != _generation || ok) return;
+    final shouldReport = reportAgain || loadError != _error;
     setState(() {
       _loading = false;
       _error = loadError;
     });
+    if (shouldReport &&
+        loadError != null &&
+        ModalRoute.of(context)?.isCurrent != false) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SPNotice(content: AppText(filmCatalogErrorText(loadError!))),
+        );
+    }
   }
 
   void _notice(Widget content) {
@@ -391,13 +401,6 @@ class _PendingWorkbenchState extends State<_PendingWorkbench>
     appBar: FilmSubpageAppBar(
       sidebarInset: widget.sidebarInset,
       title: const AppText('待整理'),
-      actions: [
-        SizedBox(
-          width: math.min(440, MediaQuery.sizeOf(context).width * .5),
-          height: 44,
-          child: FilmCatalogTasks(catalog: _catalog, compact: true),
-        ),
-      ],
     ),
     body: _body(),
     bottomNavigationBar: _selected.isEmpty
@@ -433,7 +436,6 @@ class _PendingWorkbenchState extends State<_PendingWorkbench>
             const SizedBox(height: 8),
             _filters(),
             const SizedBox(height: 12),
-            if (_error != null && _rows.isNotEmpty) _loadError(),
             Expanded(child: _list(wide, labels, scale)),
           ],
         );
@@ -614,7 +616,9 @@ class _PendingWorkbenchState extends State<_PendingWorkbench>
                   child: SPButton(
                     minimumHeight: height,
                     padding: EdgeInsets.zero,
-                    onPressed: _loading || _acting ? null : _load,
+                    onPressed: _loading || _acting
+                        ? null
+                        : () => _load(reportAgain: true),
                     label: _loading
                         ? const SizedBox.square(
                             dimension: 17,
@@ -744,8 +748,7 @@ class _PendingWorkbenchState extends State<_PendingWorkbench>
 
   Widget _list(bool wide, bool labels, double scale) {
     if (_rows.isEmpty) {
-      if (_error != null) return Center(child: _loadError());
-      if (_total == null) return const SizedBox.shrink();
+      if (_error != null || _total == null) return const SizedBox.shrink();
       final filtered = _reason != null || _search.text.trim().isNotEmpty;
       return DirectoryScrollView(
         builder: (controller) => ListView(
@@ -871,20 +874,6 @@ class _PendingWorkbenchState extends State<_PendingWorkbench>
       ),
     );
   }
-
-  Widget _loadError() => Wrap(
-    crossAxisAlignment: WrapCrossAlignment.center,
-    children: [
-      AppText(
-        filmCatalogErrorText(_error!),
-        style: TextStyle(color: Theme.of(context).colorScheme.error),
-      ),
-      TextButton(
-        onPressed: _loading ? null : _load,
-        child: const AppText('重试'),
-      ),
-    ],
-  );
 }
 
 bool _sameDirectory(FilmResource a, FilmResource b) =>

@@ -201,7 +201,6 @@ class _PlaylistDialogState extends State<_PlaylistDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (_busy) const LinearProgressIndicator(),
               if (_error != null) AppText(filmCatalogErrorText(_error!)),
               Text(_sourceName, maxLines: 1, overflow: TextOverflow.ellipsis),
               Text(context.l10n.format('成员数量：{count}', {'count': _count})),

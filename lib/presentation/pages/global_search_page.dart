@@ -13,14 +13,16 @@ import '../controllers/smooth_wheel_scroll_controller.dart';
 import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
 import '../state/app_state.dart';
+import '../widgets/cinematic_states.dart';
 import '../widgets/clipboard_history_menu.dart';
 import '../widgets/directory_scroll_view.dart';
 import '../widgets/sp_icons.dart';
+import '../widgets/sp_notice.dart';
 
 typedef OpenGlobalSearchResult =
     Future<void> Function(GlobalSearchResult result);
 
-/// 跨挂载搜索；每个来源的索引状态独立展示。
+/// 跨已挂载来源搜索文件和文件夹。
 class GlobalSearchPage extends StatefulWidget {
   const GlobalSearchPage({super.key, required this.onOpenResult});
   final OpenGlobalSearchResult onOpenResult;
@@ -32,17 +34,13 @@ class GlobalSearchPage extends StatefulWidget {
 class _GlobalSearchPageState extends State<GlobalSearchPage> {
   final _controller = TextEditingController();
   final _resultScroll = SmoothWheelScrollController();
-  final Map<String, String> _states = {};
   final Map<String, ServerProfile> _serverProfiles = {};
   GlobalSearchIndex? _index;
   List<GlobalSearchResult> _results = const [];
   Timer? _debounce;
   int _searchGeneration = 0;
-  bool _loading = true;
   bool _indexing = false;
-  bool _truncated = false;
   String? _sourceSignature;
-  String? _error;
 
   @override
   void initState() {
@@ -65,39 +63,27 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
         return;
       }
       _index = index;
-      setState(() => _loading = false);
       await _prepareSources(force: false);
     } catch (error) {
       if (mounted) {
-        setState(() {
-          _loading = false;
-          _error = context.l10n.format('无法打开搜索索引：{error}', {'error': error});
-        });
+        _notice('无法打开搜索索引：{error}', error);
       }
     }
   }
 
-  void _status(
-    String id,
-    String message, [
-    Map<String, Object?> arguments = const {},
-  ]) {
-    if (mounted) {
-      setState(
-        () => _states[id] = AppLocalizations.of(
-          context,
-        ).format(message, arguments),
+  void _notice(String message, Object error) {
+    if (ModalRoute.of(context)?.isCurrent == false) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SPNotice(content: Text(context.l10n.format(message, {'error': error}))),
       );
-    }
   }
 
   Future<void> _prepareSources({required bool force}) async {
     final index = _index;
     if (index == null || _indexing) return;
-    setState(() {
-      _indexing = true;
-      _error = null;
-    });
+    setState(() => _indexing = true);
     try {
       final app = context.read<AppState>();
       final config = app.configStore.current;
@@ -110,7 +96,6 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
       _sourceSignature = (sourceIds.toList()..sort()).join('|');
       _serverProfiles.removeWhere((id, _) => !sourceIds.contains(id));
       setState(() {
-        _states.removeWhere((id, _) => !sourceIds.contains(id));
         _results = _results
             .where((result) => sourceIds.contains(result.sourceId))
             .toList();
@@ -119,7 +104,9 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
         ...roots.map((root) => root.sourceId),
         ...profiles.map((profile) => profile.profileId),
       ]) {
-        _status(id, '等待建立索引');
+        if (!app.searchSourceStatuses.value.containsKey(id)) {
+          app.reportSearchSourceStatus(id, '等待建立索引');
+        }
       }
       await index.retainSources(sourceIds);
       for (final root in roots) {
@@ -131,11 +118,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
       _scheduleSearch(_controller.text);
     } catch (error) {
       if (mounted) {
-        setState(
-          () => _error = context.l10n.format('无法打开搜索索引：{error}', {
-            'error': error,
-          }),
-        );
+        _notice('无法打开搜索索引：{error}', error);
       }
     } finally {
       if (mounted) setState(() => _indexing = false);
@@ -150,7 +133,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
     final index = _index!;
     final previous = await index.status(root.sourceId);
     if (!force && previous != null) {
-      _status(root.sourceId, '已索引 {count} 项 · {time}', {
+      app.reportSearchSourceStatus(root.sourceId, '已索引 {count} 项 · {time}', {
         'count': previous.entryCount,
         'time': previous.builtAt.toLocal(),
       });
@@ -158,7 +141,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
     }
     final source = app.localMediaSource(root);
     try {
-      _status(root.sourceId, '正在建立索引…');
+      app.reportSearchSourceStatus(root.sourceId, '正在建立索引…');
       await index.indexSource(
         sourceId: root.sourceId,
         list: (path) => source.fetchDirectory(path, forceRefresh: true),
@@ -169,16 +152,18 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
                   followLinks: false,
                 ) !=
                 FileSystemEntityType.link,
-        onProgress: (dirs, entries) => _status(
+        onProgress: (dirs, entries) => app.reportSearchSourceStatus(
           root.sourceId,
           '已读取 {dirs} 个目录 · {entries} 项',
           {'dirs': dirs, 'entries': entries},
         ),
       );
       final status = await index.status(root.sourceId);
-      _status(root.sourceId, '已索引 {count} 项', {'count': status!.entryCount});
+      app.reportSearchSourceStatus(root.sourceId, '已索引 {count} 项', {
+        'count': status!.entryCount,
+      });
     } catch (error) {
-      _status(
+      app.reportSearchSourceStatus(
         root.sourceId,
         previous == null ? '索引失败：{error} · 尚无完整结果' : '索引失败：{error} · 保留旧索引',
         {'error': error},
@@ -199,7 +184,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
           : await app.getOpenListCapabilities(profile: profile);
       if (capabilities?.indexSearch == OpenListCapabilitySupport.supported) {
         _serverProfiles[id] = profile;
-        _status(id, '使用 OpenList/AList 服务端索引');
+        app.reportSearchSourceStatus(id, '使用 OpenList/AList 服务端索引');
         return;
       }
     } catch (_) {
@@ -209,7 +194,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
     final index = _index!;
     final previous = await index.status(id);
     if (!force && previous != null) {
-      _status(id, '已索引 {count} 项 · {time}', {
+      app.reportSearchSourceStatus(id, '已索引 {count} 项 · {time}', {
         'count': previous.entryCount,
         'time': previous.builtAt.toLocal(),
       });
@@ -222,20 +207,22 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
         service = app.mountedService(id);
       }
       if (service == null) throw StateError('网络来源未连接');
-      _status(id, '正在建立索引…');
+      app.reportSearchSourceStatus(id, '正在建立索引…');
       await index.indexSource(
         sourceId: id,
         list: (path) => service!.refreshDirectory(path),
-        onProgress: (dirs, entries) => _status(
+        onProgress: (dirs, entries) => app.reportSearchSourceStatus(
           id,
           '已读取 {dirs} 个目录 · {entries} 项',
           {'dirs': dirs, 'entries': entries},
         ),
       );
       final status = await index.status(id);
-      _status(id, '已索引 {count} 项', {'count': status!.entryCount});
+      app.reportSearchSourceStatus(id, '已索引 {count} 项', {
+        'count': status!.entryCount,
+      });
     } catch (error) {
-      _status(
+      app.reportSearchSourceStatus(
         id,
         previous == null ? '索引失败：{error} · 尚无完整结果' : '索引失败：{error} · 保留旧索引',
         {'error': error},
@@ -249,7 +236,6 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
     if (query.trim().isEmpty) {
       setState(() {
         _results = const [];
-        _truncated = false;
       });
       return;
     }
@@ -284,7 +270,9 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
               ),
             );
           } catch (error) {
-            _status(entry.key, '服务端索引搜索失败：{error}', {'error': error});
+            app.reportSearchSourceStatus(entry.key, '服务端索引搜索失败：{error}', {
+              'error': error,
+            });
             await _prepareNetwork(
               app,
               entry.value,
@@ -302,16 +290,12 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
           (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
         );
         setState(() {
-          _truncated = results.length > 200;
           _results = results.take(200).toList();
         });
       }
     } catch (error) {
       if (mounted && generation == _searchGeneration) {
-        setState(
-          () =>
-              _error = context.l10n.format('搜索索引失败：{error}', {'error': error}),
-        );
+        _notice('搜索索引失败：{error}', error);
       }
     }
   }
@@ -336,6 +320,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
         if (mounted) unawaited(_prepareSources(force: false));
       });
     }
+    final showEmptyState = _results.isEmpty && _controller.text.trim().isEmpty;
     return Scaffold(
       appBar: AppBar(toolbarHeight: 48, title: const AppText('搜索文件和文件夹')),
       body: Stack(
@@ -343,7 +328,12 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
           Column(
             children: [
               Padding(
-                padding: const EdgeInsets.all(16),
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  16,
+                  16,
+                  showEmptyState ? 12 : 16,
+                ),
                 child: Row(
                   children: [
                     Expanded(
@@ -369,23 +359,10 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
                   ],
                 ),
               ),
-              if (_loading) const LinearProgressIndicator(),
-              if (_error != null) AppText(_error!),
-              if (_truncated) const AppText('仅显示前 200 条，请缩小搜索范围'),
-              if (_states.isNotEmpty)
-                ExpansionTile(
-                  title: const AppText('各来源索引状态'),
-                  children: [
-                    for (final entry in _states.entries)
-                      ListTile(
-                        dense: true,
-                        title: AppText(names[entry.key] ?? entry.key),
-                        subtitle: AppText(entry.value),
-                      ),
-                  ],
-                ),
               Expanded(
-                child: _results.isEmpty
+                child: showEmptyState
+                    ? const _SearchEmptyState()
+                    : _results.isEmpty
                     ? const SizedBox.expand()
                     : DirectoryScrollView(
                         controller: _resultScroll,
@@ -417,7 +394,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
               ),
             ],
           ),
-          if (_results.isEmpty)
+          if (_results.isEmpty && !showEmptyState)
             Positioned.fill(
               child: IgnorePointer(
                 child: Center(
@@ -431,7 +408,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
                       ),
                       const SizedBox(height: 12),
                       AppText(
-                        _controller.text.trim().isEmpty ? '暂未搜索内容' : '未找到匹配项',
+                        '未找到匹配项',
                         textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                           color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -446,4 +423,23 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
       ),
     );
   }
+}
+
+class _SearchEmptyState extends StatelessWidget {
+  const _SearchEmptyState();
+
+  @override
+  Widget build(BuildContext context) => DirectoryScrollView(
+    builder: (controller) => ListView(
+      controller: controller,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      children: const [
+        ImmersiveEmptyState(
+          icon: SPIcons.search,
+          title: '暂未搜索内容',
+          description: '输入文件或文件夹名称开始搜索。',
+        ),
+      ],
+    ),
+  );
 }

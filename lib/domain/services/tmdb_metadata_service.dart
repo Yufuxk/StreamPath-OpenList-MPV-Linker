@@ -20,12 +20,15 @@ class TmdbMetadataService {
     TmdbCredentialStore? credentials,
     Dio? dio,
     this.retryDelay,
+    this.retryBudget = const Duration(seconds: 60),
   }) : credentials = credentials ?? const TmdbCredentialStore(),
        _dio = dio ?? createTmdbDio();
   final TmdbCredentialStore credentials;
   final Dio _dio;
   final Future<void> Function(Duration)? retryDelay;
+  final Duration retryBudget;
   final retryUntil = ValueNotifier<DateTime?>(null);
+  final _retryWaits = <Object, DateTime>{};
   final _random = Random();
   String _apiHost = 'api.themoviedb.org';
   String? _token;
@@ -41,6 +44,25 @@ class TmdbMetadataService {
   void pauseStandardRequests() {
     _normalCancel.cancel();
     _normalCancel = CancelToken();
+  }
+
+  Future<void> _waitForRetry(Duration delay, CancelToken token) async {
+    final key = Object();
+    final until = DateTime.now().add(delay);
+    _retryWaits[key] = until;
+    if (retryUntil.value == null || until.isBefore(retryUntil.value!)) {
+      retryUntil.value = until;
+    }
+    try {
+      await _wait(delay, cancellationToken: token);
+    } finally {
+      _retryWaits.remove(key);
+      if (!_cancel.isCancelled) {
+        retryUntil.value = _retryWaits.isEmpty
+            ? null
+            : _retryWaits.values.reduce((a, b) => a.isBefore(b) ? a : b);
+      }
+    }
   }
 
   bool _fullSpeed = false;
@@ -86,7 +108,7 @@ class TmdbMetadataService {
     if (_fastStopping) throw const FilmCatalogException('cancelled');
     _fastActive++;
     try {
-      return await _get(endpoint, query);
+      return await _get(endpoint, query, _fastCancel!);
     } finally {
       _fastActive--;
       if (_fastWaiters.isNotEmpty) _fastWaiters.removeAt(0).complete();
@@ -157,9 +179,10 @@ class TmdbMetadataService {
   ) {
     final key = '$endpoint:${jsonEncode(query)}';
     return _requests.putIfAbsent(key, () {
+      final token = _normalCancel;
       final task = _fullSpeed
           ? _fastRequest(endpoint, query)
-          : _tail.then((_) => _get(endpoint, query));
+          : _tail.then((_) => _get(endpoint, query, token));
       if (!_fullSpeed) {
         _tail = task.then<void>((_) {}, onError: (Object _, StackTrace _) {});
       }
@@ -208,11 +231,14 @@ class TmdbMetadataService {
   Future<Map<String, dynamic>> _get(
     String endpoint,
     Map<String, dynamic> query,
+    CancelToken token,
   ) async {
     final budget = Stopwatch()..start();
-    final token = _fastCancel ?? _normalCancel;
     var host = _apiHost;
-    for (var attempt = 0; ; attempt++) {
+    var temporaryFailures = 0;
+    var connectionFailures = 0;
+    FilmCatalogException? lastConnectionError;
+    while (true) {
       _checkCancelled(token);
       if (!await hasToken()) throw const FilmCatalogException('noToken');
       if (_authenticationFailed) {
@@ -221,59 +247,59 @@ class TmdbMetadataService {
       if (_retryAt != null) {
         final wait = _retryAt!.difference(DateTime.now());
         if (wait > Duration.zero) {
-          if (wait + budget.elapsed > const Duration(seconds: 60)) {
+          if (wait + budget.elapsed > retryBudget) {
             throw const FilmCatalogException('rateLimited');
           }
-          retryUntil.value = _retryAt;
-          try {
-            await _wait(wait, cancellationToken: token);
-          } finally {
-            if (!_cancel.isCancelled) retryUntil.value = null;
-          }
+          await _waitForRetry(wait, token);
         }
       }
       if (_fullSpeed) await _awaitFastStart();
       _checkCancelled(token);
       // 排队期间其他请求可能刚刚收到限流响应。
       if (_retryAt != null && DateTime.now().isBefore(_retryAt!)) continue;
+      final remaining = retryBudget - budget.elapsed;
+      if (remaining <= Duration.zero) {
+        throw lastConnectionError ??
+            const FilmCatalogException('metadataTimeout');
+      }
       try {
-        return await _getOnce(
-          endpoint,
-          query,
-          host,
-          token,
-          const Duration(seconds: 60) - budget.elapsed,
-        );
+        return await _getOnce(endpoint, query, host, token, remaining);
       } on FilmCatalogException catch (error) {
-        if (!const {
-              'metadataTimeout',
-              'metadataConnectionFailed',
-              'metadataTemporarilyUnavailable',
-              'rateLimited',
-            }.contains(error.code) ||
-            attempt >= 2 ||
-            budget.elapsed >= const Duration(seconds: 60)) {
+        _checkCancelled(token);
+        final connection =
+            error.code == 'metadataConnectionFailed' ||
+            error.code == 'metadataTimeout';
+        if (!connection &&
+            error.code != 'metadataTemporarilyUnavailable' &&
+            error.code != 'rateLimited') {
+          rethrow;
+        }
+        if (budget.elapsed >= retryBudget ||
+            (!connection && ++temporaryFailures >= 3)) {
           if (error.code == 'metadataTemporarilyUnavailable') {
             throw const FilmCatalogException('metadataRequestFailed');
+          }
+          if (connection && lastConnectionError != null) {
+            throw lastConnectionError;
           }
           rethrow;
         }
         if (error.code != 'rateLimited') {
-          if (error.code == 'metadataConnectionFailed' ||
-              error.code == 'metadataTimeout') {
+          if (connection) {
+            lastConnectionError = error;
             host = host == 'api.themoviedb.org'
                 ? 'api.tmdb.org'
                 : 'api.themoviedb.org';
           }
-          final delay = Duration(
-            milliseconds: 250 * (1 << attempt) + _random.nextInt(125),
+          final exponent = connection
+              ? min(connectionFailures++, 4)
+              : temporaryFailures - 1;
+          final backoff = Duration(
+            milliseconds: 250 * (1 << exponent) + _random.nextInt(125),
           );
-          retryUntil.value = DateTime.now().add(delay);
-          try {
-            await _wait(delay, cancellationToken: token);
-          } finally {
-            if (!_cancel.isCancelled) retryUntil.value = null;
-          }
+          final left = retryBudget - budget.elapsed;
+          final delay = backoff < left ? backoff : left;
+          await _waitForRetry(delay, token);
         }
       }
     }
@@ -317,6 +343,33 @@ class TmdbMetadataService {
         case 200:
           break;
         case 401 || 403:
+          final data = response.data;
+          final status = response.statusCode!;
+          if (data is! Map<String, dynamic> || data['status_code'] is! int) {
+            throw const FilmCatalogException('metadataConnectionFailed');
+          }
+          final code = data['status_code'];
+          final authentication = status == 401
+              ? const {
+                  3,
+                  7,
+                  10,
+                  14,
+                  16,
+                  17,
+                  30,
+                  31,
+                  32,
+                  33,
+                  35,
+                  36,
+                  38,
+                  39,
+                }.contains(code)
+              : code == 45;
+          if (!authentication) {
+            throw const FilmCatalogException('metadataRequestFailed');
+          }
           _authenticationFailed = true;
           throw const FilmCatalogException('invalidToken');
         case 404:
@@ -358,6 +411,9 @@ class TmdbMetadataService {
       if (error.error case final FilmCatalogException cause) throw cause;
       if (error.error is HandshakeException) {
         throw const FilmCatalogException('metadataTlsFailed');
+      }
+      if (error.error is SocketException || error.error is HttpException) {
+        throw const FilmCatalogException('metadataConnectionFailed');
       }
       throw FilmCatalogException(switch (error.type) {
         DioExceptionType.connectionTimeout ||

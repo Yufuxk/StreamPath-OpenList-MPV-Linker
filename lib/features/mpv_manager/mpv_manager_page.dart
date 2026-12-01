@@ -437,7 +437,6 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
               ),
             ),
           ),
-          if (_busy) const LinearProgressIndicator(),
           Expanded(
             child: StreamPathSectionSwitcher<_Tab>(
               selected: _tab,

@@ -354,6 +354,11 @@ abstract final class SPIcons {
     fontFamily: _font,
     fontFamilyFallback: _fallback,
   );
+  static const checkmark = IconData(
+    0xE73E,
+    fontFamily: _font,
+    fontFamilyFallback: _fallback,
+  );
   static const completed = IconData(
     0xF13E,
     fontFamily: _font,

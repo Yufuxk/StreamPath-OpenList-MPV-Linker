@@ -23,7 +23,6 @@ import '../../data/models/film_home_section.dart';
 import '../../data/models/media_source.dart';
 import '../../data/models/media_library_item.dart';
 import '../controllers/film_catalog_controller.dart';
-import '../widgets/film_catalog_tasks.dart';
 import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
 import '../state/app_state.dart';
@@ -88,7 +87,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
   bool _continueReady = true;
   bool _backgroundReady = true;
   bool _refreshingPlayback = false;
-  String? _lastCatalogError, _lastScrapeError, _lastSyncError;
+  String? _lastCatalogError, _lastSyncError;
   Object? _lastLoadError;
   @override
   void initState() {
@@ -107,7 +106,6 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
       _baseCatalog = base;
       final c = source == null ? base : base.forSource(source);
       final initialError = c.error;
-      final initialScrapeError = c.scrapeError;
       await c.refresh();
       if (!mounted || generation != _catalogGeneration) {
         if (source != null) await c.close();
@@ -122,7 +120,6 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
       previous?.taskChanges.removeListener(_catalogTasksChanged);
       _controller = c;
       _lastCatalogError = initialError;
-      _lastScrapeError = initialScrapeError;
       c.taskChanges.addListener(_catalogTasksChanged);
       _catalogTasksChanged();
       if (AppBackgroundScope.maybeOf(context) == null) {
@@ -168,16 +165,10 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
 
   void _catalogTasksChanged() {
     final c = _controller!;
-    final errors = <String>{
-      if (c.error != null && c.error != _lastCatalogError) c.error!,
-      if (c.scrapeError != null && c.scrapeError != _lastScrapeError)
-        c.scrapeError!,
-    };
+    final error = c.error;
+    final changed = error != _lastCatalogError;
     _lastCatalogError = c.error;
-    _lastScrapeError = c.scrapeError;
-    for (final error in errors) {
-      _showErrorNotice(c, error);
-    }
+    if (changed && error != null) _showErrorNotice(c, error);
   }
 
   void _showErrorNotice(FilmCatalogController catalog, String error) {
@@ -807,23 +798,6 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              StreamPathTransitionBuilder(
-                                listenable: c.taskChanges,
-                                builder: (context) => c.busy || c.scraping
-                                    ? Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: AppTheme.pageInset,
-                                        ),
-                                        child: SizedBox(
-                                          height: 44,
-                                          child: FilmCatalogTasks(
-                                            catalog: c,
-                                            compact: true,
-                                          ),
-                                        ),
-                                      )
-                                    : const SizedBox.shrink(),
-                              ),
                               Expanded(
                                 child: IndexedStack(
                                   index: _browse ? 1 : 0,

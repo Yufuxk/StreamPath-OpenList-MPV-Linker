@@ -825,12 +825,8 @@ class FilmScanMetadataSession {
     networkEnabled = files?.localMode != true;
   }
 
-  static bool canRetryAtQueueEnd(String code) => switch (code) {
-    'metadataConnectionFailed' ||
-    'metadataTimeout' ||
-    'metadataRequestFailed' => true,
-    _ => false,
-  };
+  static bool canRetryAtQueueEnd(String code) =>
+      code == 'metadataRequestFailed';
 
   static String _nameKey(String name) => name
       .toLowerCase()

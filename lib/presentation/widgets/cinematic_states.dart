@@ -152,11 +152,12 @@ class ImmersiveEmptyState extends StatelessWidget {
     super.key,
     required this.icon,
     required this.title,
-    required this.description,
+    this.description,
     this.padding = AppTheme.pagePadding,
   });
   final IconData icon;
-  final String title, description;
+  final String title;
+  final String? description;
   final EdgeInsetsGeometry padding;
 
   @override
@@ -192,15 +193,17 @@ class ImmersiveEmptyState extends StatelessWidget {
                 textAlign: TextAlign.center,
                 style: theme.textTheme.titleMedium,
               ),
-              const SizedBox(height: 6),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 360),
-                child: AppText(
-                  description,
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodySmall,
+              if (description case final text?) ...[
+                const SizedBox(height: 6),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 360),
+                  child: AppText(
+                    text,
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodySmall,
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
         ),

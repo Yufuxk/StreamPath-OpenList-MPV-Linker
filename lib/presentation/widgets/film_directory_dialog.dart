@@ -115,29 +115,30 @@ class FilmDirectoryDialogState extends State<FilmDirectoryDialog> {
             ),
           if (_unsupported) const AppText('影视库暂不收录 DVD 结构'),
           if (_error != null) AppText(filmCatalogErrorText(_error!)),
-          if (_loading) const LinearProgressIndicator(),
           Expanded(
-            child: DirectoryScrollView(
-              builder: (scrollController) => ListView.builder(
-                controller: scrollController,
-                itemCount: _directories.length,
-                itemBuilder: (context, i) => ListTile(
-                  leading: const Icon(SPIcons.folder),
-                  title: Text(_directories[i].name),
-                  onTap: _loading
-                      ? null
-                      : () {
-                          final path =
-                              SpecialVideoPlaylistCollector.directChildPath(
-                                widget.source,
-                                _path,
-                                _directories[i],
-                              );
-                          if (path != null) _load(path);
-                        },
-                ),
-              ),
-            ),
+            child: _loading && _directories.isEmpty
+                ? const Center(child: CircularProgressIndicator())
+                : DirectoryScrollView(
+                    builder: (scrollController) => ListView.builder(
+                      controller: scrollController,
+                      itemCount: _directories.length,
+                      itemBuilder: (context, i) => ListTile(
+                        leading: const Icon(SPIcons.folder),
+                        title: Text(_directories[i].name),
+                        onTap: _loading
+                            ? null
+                            : () {
+                                final path =
+                                    SpecialVideoPlaylistCollector.directChildPath(
+                                      widget.source,
+                                      _path,
+                                      _directories[i],
+                                    );
+                                if (path != null) _load(path);
+                              },
+                      ),
+                    ),
+                  ),
           ),
         ],
       ),

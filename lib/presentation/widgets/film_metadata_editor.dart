@@ -368,6 +368,7 @@ class _MetadataEditorState extends State<_MetadataEditor> {
         episodeMappings: _episodeDraft.mappings,
       );
       saved = true;
+      _snapshot = await widget.catalog.store.metadataSnapshot(_target);
       _changes.clear();
       _restore.clear();
       _episodeDraft.edits.clear();
@@ -716,62 +717,107 @@ class _MetadataEditorState extends State<_MetadataEditor> {
         : 2 / 3;
   }
 
-  Widget _imageRow(List<Map<String, dynamic>> visible, int start) {
-    final color = Theme.of(context).colorScheme.primary;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _imageRow(List<Map<String, dynamic>> visible, int start) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final row in visible.skip(start).take(3))
+          Expanded(child: _imageCandidate(row)),
+      ],
+    ),
+  );
+
+  Widget _imageCandidate(Map<String, dynamic> row) {
+    const radius = BorderRadius.all(Radius.circular(8));
+    const transition = Duration(milliseconds: 120);
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final path = row['path'] as String;
+    final selected = _picked(row);
+    return Semantics(
+      key: ValueKey(('metadata-artwork-candidate', path)),
+      selected: selected,
+      child: Stack(
         children: [
-          for (final row in visible.skip(start).take(3))
-            Expanded(
-              child: SPTile(
-                onTap: () => _import(
-                  () => _artwork.fromReference(row['path'] as String),
-                  source: row['path'] as String,
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(6),
-                  child: Column(
-                    children: [
-                      Visibility(
-                        visible: _picked(row),
-                        maintainSize: true,
-                        maintainAnimation: true,
-                        maintainState: true,
-                        child: Padding(
-                          padding: const EdgeInsets.only(bottom: 4),
-                          child: Text(
-                            tr('已选中'),
-                            style: TextStyle(color: color),
-                          ),
-                        ),
-                      ),
-                      SizedBox(
-                        height: 120,
-                        child: Center(
-                          child: FilmArtwork(
-                            cache: widget.catalog.images,
-                            path: row['path'] as String,
-                            target: 'w300',
-                            aspectRatio: _candidateAspect(row),
-                            transparent: true,
-                            borderRadius: 8,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        '${row['language'] ?? tr('无语言')} · ${row['width'] ?? '?'}×${row['height'] ?? '?'}',
-                        style: Theme.of(context).textTheme.bodySmall,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
+          Positioned.fill(
+            child: IgnorePointer(
+              child: AnimatedContainer(
+                duration: transition,
+                decoration: BoxDecoration(
+                  color: scheme.primary.withValues(alpha: selected ? .05 : 0),
+                  borderRadius: radius,
+                  border: Border.all(
+                    color: scheme.primary.withValues(alpha: selected ? 1 : 0),
+                    width: 1,
                   ),
                 ),
               ),
             ),
+          ),
+          SPTile(
+            borderRadius: radius,
+            onTap: _busy
+                ? null
+                : () =>
+                      _import(() => _artwork.fromReference(path), source: path),
+            child: Padding(
+              padding: const EdgeInsets.all(6),
+              child: Column(
+                children: [
+                  SizedBox(
+                    height: 120,
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: FilmArtwork(
+                          cache: widget.catalog.images,
+                          path: path,
+                          target: 'w300',
+                          aspectRatio: _candidateAspect(row),
+                          transparent: true,
+                          borderRadius: 8,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    '${row['language'] ?? tr('无语言')} · ${row['width'] ?? '?'}×${row['height'] ?? '?'}',
+                    style: theme.textTheme.bodySmall,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          PositionedDirectional(
+            top: 8,
+            end: 8,
+            child: IgnorePointer(
+              child: ExcludeSemantics(
+                child: AnimatedOpacity(
+                  opacity: selected ? 1 : 0,
+                  duration: transition,
+                  child: Container(
+                    width: 20,
+                    height: 20,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: scheme.primary,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      SPIcons.checkmark,
+                      size: 12,
+                      color: scheme.onPrimary,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -960,7 +1006,6 @@ class _MetadataEditorState extends State<_MetadataEditor> {
   @override
   Widget build(BuildContext context) {
     final snapshot = _snapshot;
-    final loadingTab = snapshot == null && (_tab == 2 || _tab == 3);
     final r = snapshot?.resource;
     final work = snapshot?.work;
     final tabLabels = [
@@ -1088,7 +1133,6 @@ class _MetadataEditorState extends State<_MetadataEditor> {
                   ),
                 ),
               ],
-              if (_busy && !loadingTab) const LinearProgressIndicator(),
               if (_error != null)
                 Text(
                   tr(_error!),
@@ -1097,7 +1141,9 @@ class _MetadataEditorState extends State<_MetadataEditor> {
               const SizedBox(height: 12),
               Expanded(
                 child: snapshot == null
-                    ? const SizedBox.shrink()
+                    ? _busy
+                          ? const Center(child: CircularProgressIndicator())
+                          : const SizedBox.shrink()
                     : IgnorePointer(
                         ignoring: _busy,
                         child: StreamPathSectionSwitcher<int>(

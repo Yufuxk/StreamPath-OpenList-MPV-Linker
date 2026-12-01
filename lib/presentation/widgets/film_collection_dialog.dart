@@ -81,20 +81,21 @@ class _CollectionDialogState extends State<_CollectionDialog> {
       height: 360,
       child: Column(
         children: [
-          if (_busy) const LinearProgressIndicator(),
           if (_error != null) AppText(filmCatalogErrorText(_error!)),
           Expanded(
-            child: DirectoryScrollView(
-              builder: (controller) => ListView.builder(
-                controller: controller,
-                itemCount: _collections.length,
-                itemBuilder: (_, i) => ListTile(
-                  leading: const Icon(SPIcons.library),
-                  title: Text(_collections[i].name),
-                  onTap: _busy ? null : () => _add(_collections[i].id),
-                ),
-              ),
-            ),
+            child: _busy && _collections.isEmpty
+                ? const Center(child: CircularProgressIndicator())
+                : DirectoryScrollView(
+                    builder: (controller) => ListView.builder(
+                      controller: controller,
+                      itemCount: _collections.length,
+                      itemBuilder: (_, i) => ListTile(
+                        leading: const Icon(SPIcons.library),
+                        title: Text(_collections[i].name),
+                        onTap: _busy ? null : () => _add(_collections[i].id),
+                      ),
+                    ),
+                  ),
           ),
           TextField(
             controller: _name,

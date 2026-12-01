@@ -387,8 +387,6 @@ class _FilmLibraryManagePageState extends State<FilmLibraryManagePage>
                   ).toLocal(),
                 }),
               ),
-            if (root.lastError != null)
-              AppText(filmCatalogErrorText(root.lastError!)),
             Wrap(
               spacing: 4,
               runSpacing: 4,
@@ -485,7 +483,6 @@ class _FilmLibraryManagePageState extends State<FilmLibraryManagePage>
       listenable: c,
       builder: (context) {
         final children = <Widget>[
-          FilmFastTaskActions(catalog: c),
           if (widget.directories) ...[
             _statisticsCards(context),
             const SizedBox(height: 16),
@@ -547,13 +544,13 @@ class _FilmLibraryManagePageState extends State<FilmLibraryManagePage>
                     },
                   ),
                   const SizedBox(height: 12),
-                  FilmCatalogTasks(catalog: c, panel: true),
+                  FilmCatalogTasks(catalog: c),
                 ],
               ),
             ),
           ],
           if (!widget.directories) ...[
-            FilmCatalogTasks(catalog: c, panel: true),
+            FilmCatalogTasks(catalog: c),
             const SizedBox(height: 16),
             SettingsGroupCard(
               icon: SPIcons.settings,

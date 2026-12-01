@@ -55,8 +55,8 @@ class MediaConnectionsPage extends StatefulWidget {
 }
 
 class _MediaConnectionsPageState extends State<MediaConnectionsPage> {
-  String? _error;
-  final _busy = <String>{};
+  final _failedConnections = <String>{};
+  final _busy = <String, bool>{};
   @override
   void initState() {
     super.initState();
@@ -67,28 +67,63 @@ class _MediaConnectionsPageState extends State<MediaConnectionsPage> {
     try {
       await context.read<AppState>().getMediaConnections();
     } on FileSystemException {
-      if (mounted) setState(() => _error = 'connectionConfigFailed');
+      _notice('connectionConfigFailed');
     } on FormatException {
-      if (mounted) setState(() => _error = 'connectionConfigFailed');
+      _notice('connectionConfigFailed');
     } on FilmCatalogException catch (error) {
-      if (mounted) setState(() => _error = error.code);
+      _notice(error.code);
     }
   }
 
-  Future<void> _run(String id, Future<void> Function() action) async {
-    if (!_busy.add(id)) return;
-    setState(() => _error = null);
+  void _notice(String code) {
+    if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SPNotice(content: AppText(filmCatalogErrorText(code))));
+  }
+
+  Future<void> _run(
+    String id,
+    Future<void> Function() action, {
+    bool connection = false,
+  }) async {
+    if (_busy.containsKey(id)) return;
+    setState(() => _busy[id] = connection);
+    void report(String code) {
+      if (connection) {
+        _failedConnections.add(id);
+      } else {
+        _notice(code);
+      }
+    }
+
     try {
       await action();
+      _failedConnections.remove(id);
     } on FilmCatalogException catch (error) {
-      _error = error.code;
+      report(error.code);
     } on FileSystemException {
-      _error = 'connectionConfigFailed';
+      report('connectionConfigFailed');
     } finally {
       _busy.remove(id);
       if (mounted) setState(() {});
     }
   }
+
+  Future<void> _verify(MediaConnection row) => _run(row.id, () async {
+    final app = context.read<AppState>();
+    await app.mountMediaConnection(row.id);
+    if (row.kind.isMediaServer) {
+      await app.serverApi(row.id)!.verify();
+    } else {
+      await app.nativeSource(row.id)!.fetchDirectory('', forceRefresh: true);
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SPNotice(content: AppText('连接成功')));
+    }
+  }, connection: true);
 
   Future<void> _edit([MediaConnection? config]) async {
     await showSourceEditor(context, servers: widget.servers, config: config);
@@ -109,7 +144,7 @@ class _MediaConnectionsPageState extends State<MediaConnectionsPage> {
         ),
       );
     }
-  });
+  }, connection: true);
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppState>();
@@ -149,14 +184,22 @@ class _MediaConnectionsPageState extends State<MediaConnectionsPage> {
           ListTile(
             leading: Icon(widget.servers ? SPIcons.video : SPIcons.cloud),
             title: Text('${row.name} · ${row.kind.name.toUpperCase()}'),
-            subtitle: Text(row.url),
-            onTap: widget.servers || !row.enabled || _busy.contains(row.id)
+            subtitle: _busy[row.id] == true
+                ? const AppText('正在连接…')
+                : row.enabled && _failedConnections.contains(row.id)
+                ? const AppText('连接失败，点击重试')
+                : Text(row.url),
+            onTap: !row.enabled || _busy.containsKey(row.id)
+                ? null
+                : _failedConnections.contains(row.id)
+                ? () => _verify(row)
+                : widget.servers
                 ? null
                 : () => _open(row),
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (_busy.contains(row.id))
+                if (_busy.containsKey(row.id))
                   const SizedBox(
                     width: 20,
                     height: 20,
@@ -165,7 +208,7 @@ class _MediaConnectionsPageState extends State<MediaConnectionsPage> {
                 if (widget.management)
                   Switch(
                     value: row.enabled,
-                    onChanged: _busy.contains(row.id)
+                    onChanged: _busy.containsKey(row.id)
                         ? null
                         : (value) => _run(
                             row.id,
@@ -180,23 +223,9 @@ class _MediaConnectionsPageState extends State<MediaConnectionsPage> {
                 IconButton(
                   tooltip: context.l10n.text('验证连接'),
                   icon: const Icon(SPIcons.refresh),
-                  onPressed: _busy.contains(row.id)
+                  onPressed: _busy.containsKey(row.id) || !row.enabled
                       ? null
-                      : () => _run(row.id, () async {
-                          await app.mountMediaConnection(row.id);
-                          if (row.kind.isMediaServer) {
-                            await app.serverApi(row.id)!.verify();
-                          } else {
-                            await app
-                                .nativeSource(row.id)!
-                                .fetchDirectory('', forceRefresh: true);
-                          }
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SPNotice(content: AppText('连接成功')),
-                            );
-                          }
-                        }),
+                      : () => _verify(row),
                 ),
                 IconButton(
                   tooltip: context.l10n.text('编辑'),
@@ -212,11 +241,6 @@ class _MediaConnectionsPageState extends State<MediaConnectionsPage> {
                   ),
               ],
             ),
-          ),
-        if (_error != null)
-          AppText(
-            filmCatalogErrorText(_error!),
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
           ),
       ],
     );

@@ -41,6 +41,39 @@ void main() {
   });
   for (final fast in [false, true]) {
     test(
+      'exhausted connection retries pause the current item until manually resumed ($fast)',
+      () async {
+        final f = await _Fixture.create();
+        addTearDown(f.close);
+        f.metadata.reliability = true;
+        f.metadata.failure = 'metadataConnectionFailed';
+        f.tree['Movies'] = ['Bench0.2020.mkv'];
+
+        await f.c.scan(f.root, executionMode: _mode(fast));
+        if (fast) {
+          expect(
+            (await f.c.store.fastTask())!.error,
+            'metadataConnectionFailed',
+          );
+        } else {
+          await _until(() => f.c.scrapePaused);
+          expect(f.c.scrapeError, 'metadataConnectionFailed');
+        }
+        expect(f.metadata.calls, ['Bench0']);
+
+        f.metadata.failure = null;
+        if (fast) {
+          await f.c.resumeFastTask();
+        } else {
+          f.c.toggleScraping();
+          await f.c.waitForScraping();
+        }
+        expect(f.metadata.calls, ['Bench0', 'Bench0']);
+        expect((await f.c.store.resources()).single.workId, isNotNull);
+      },
+    );
+
+    test(
       'independent scrape drains both retries before pausing with no NFO ($fast)',
       () async {
         final f = await _Fixture.create();
@@ -115,7 +148,7 @@ void main() {
         final f = await _Fixture.create();
         addTearDown(f.close);
         f.metadata.reliability = true;
-        f.metadata.failure = 'metadataTimeout';
+        f.metadata.failure = 'metadataRequestFailed';
         f.metadata.failureQuery = 'Bench0';
         f.metadata.holdAfter = 2;
         f.metadata.hold = Completer<void>();
@@ -133,12 +166,12 @@ void main() {
         if (fast) {
           expect((await f.c.store.fastTask())!.processed, 1);
           await f.c.resumeFastTask();
-          expect((await f.c.store.fastTask())!.error, 'metadataTimeout');
+          expect((await f.c.store.fastTask())!.error, 'metadataRequestFailed');
         } else {
           expect(f.c.scrapePaused, isTrue);
           f.c.toggleScraping();
           await _until(() => f.c.scrapePaused);
-          expect(f.c.scrapeError, 'metadataTimeout');
+          expect(f.c.scrapeError, 'metadataRequestFailed');
         }
         expect(f.metadata.calls.take(2), unorderedEquals(['Bench0', 'Bench1']));
         expect(f.metadata.calls.skip(2), ['Bench0', 'Bench0']);
@@ -686,9 +719,9 @@ void main() {
         'present',
       );
       await f.c.scan(f.root);
-      expect(f.c.error, 'fastTaskPending');
+      expect(f.c.scanError, 'fastTaskPending');
       await f.c.scrape(f.root);
-      expect(f.c.error, 'fastTaskPending');
+      expect(f.c.scrapeError, 'fastTaskPending');
       f.holdChildren!.complete();
       f.holdChildren = null;
       f.metadata.failure = null;
@@ -761,6 +794,40 @@ void main() {
       );
       expect(await f.c.store.fastTask(), isNull);
       f.holdChildren!.complete();
+    },
+  );
+
+  test(
+    'active full-speed cancellation retains committed work without restart recovery',
+    () async {
+      final f = await _Fixture.create();
+      addTearDown(f.close);
+      f.metadata.reliability = true;
+      f.tree['Movies'] = List.generate(16, (i) => 'Bench$i.2020.mkv');
+      f.metadata.holdAfter = 8;
+      f.metadata.hold = Completer<void>();
+      final run = f.c.scan(
+        f.root,
+        executionMode: FilmTaskExecutionMode.fullSpeed,
+      );
+      await _until(() => f.metadata.calls.length > 8);
+      final cancelling = f.c.cancelFastTask();
+      f.metadata.hold!.complete();
+      await cancelling;
+      await run;
+      expect(f.c.fastTaskNotice, 'fastTaskCancelled');
+      expect(f.c.scrapeCompletion, 0);
+      expect(await f.c.store.fastTask(), isNull);
+      expect(
+        (await f.c.store.resources()).where((r) => r.workId != null),
+        hasLength(8),
+      );
+      await f.reopen();
+      expect(f.c.fastTaskState.value, isNull);
+      expect(
+        (await f.c.store.resources()).where((r) => r.workId != null),
+        hasLength(8),
+      );
     },
   );
 

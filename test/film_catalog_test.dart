@@ -93,6 +93,7 @@ void main() {
       final credentials = _MemoryToken();
       final tmdb = TmdbMetadataService(
         credentials: credentials,
+        retryBudget: const Duration(milliseconds: 150),
         dio: Dio()
           ..httpClientAdapter = _ApiAdapter((options) async {
             throw DioException(requestOptions: options, type: type);
@@ -144,7 +145,7 @@ void main() {
     });
   }
 
-  test('TMDB 连接故障共用三次预算，取消与 TLS 错误不切换', () async {
+  test('TMDB 连接故障按时间重试，取消与 TLS 错误不切换', () async {
     for (final (type, code, count) in [
       (DioExceptionType.connectionError, 'metadataConnectionFailed', 3),
       (DioExceptionType.receiveTimeout, 'metadataTimeout', 3),
@@ -157,10 +158,16 @@ void main() {
       final tmdb = TmdbMetadataService(
         credentials: _MemoryToken(),
         dio: Dio()..httpClientAdapter = adapter,
+        retryBudget: const Duration(milliseconds: 120),
+        retryDelay: (_) =>
+            Future<void>.delayed(const Duration(milliseconds: 50)),
       );
       try {
         await expectLater(tmdb.verify(), throwsA(_code(code)));
-        expect(adapter.requests.length, count);
+        expect(
+          adapter.requests.length,
+          count == 3 ? greaterThanOrEqualTo(2) : count,
+        );
       } finally {
         tmdb.close();
       }
@@ -627,7 +634,7 @@ void main() {
       ),
     );
     await controller.scan((await lifetimeStore.root(id))!);
-    expect(controller.error, 'directoryReadFailed');
+    expect(controller.scanError, 'directoryReadFailed');
     await controller.close();
     final reopened = await FilmCatalogStore.open(
       p.join(temp.path, 'lifetime.db'),
@@ -1028,7 +1035,14 @@ void main() {
 
   for (final status in [302, 401, 403, 404, 429, 500]) {
     test('TMDB $status 不泄露令牌且遵守重试分类', () async {
-      final adapter = _ApiAdapter((_) async => {}, status: status);
+      final adapter = _ApiAdapter(
+        (_) async => switch (status) {
+          401 => {'status_code': 7},
+          403 => {'status_code': 45},
+          _ => {},
+        },
+        status: status,
+      );
       final tmdb = TmdbMetadataService(
         credentials: _MemoryToken(),
         dio: Dio()..httpClientAdapter = adapter,
@@ -1487,6 +1501,7 @@ void main() {
     await store.refreshWork(work);
     final tmdb = TmdbMetadataService(
       credentials: _MemoryToken(),
+      retryBudget: const Duration(milliseconds: 150),
       dio: Dio()
         ..httpClientAdapter = _ApiAdapter(
           (options) async => throw DioException(
@@ -2808,7 +2823,7 @@ void main() {
 
   test('刮削认证失败不阻止递归清单提交，并上报各条目错误', () async {
     final root = await addRoot();
-    final adapter = _ApiAdapter((_) async => {}, status: 401);
+    final adapter = _ApiAdapter((_) async => {'status_code': 7}, status: 401);
     final tmdb = TmdbMetadataService(
       credentials: _MemoryToken(),
       dio: Dio()..httpClientAdapter = adapter,
