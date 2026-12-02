@@ -1,6 +1,6 @@
 <h1 align="center">StreamPath</h1>
 
-<p align="center"><a href="README.md">简体中文</a> · English</p>
+<p align="center"><a href="README.md"><kbd>简体中文</kbd></a> · <strong>English</strong></p>
 
 <p align="center">Browse network storage, local media, and media servers on Windows, with playback powered by MPV.</p>
 <p align="center">Windows 10/11 x64 · WebDAV / SMB / FTP / NFS · Jellyfin / Emby · Media Library</p>
@@ -35,12 +35,16 @@
 
 Right-click a title, season, or resource cover and select **Edit Metadata...** to edit text, choose scraped images, or import local images or image URLs. Customizations are saved locally and automatically protected from being overwritten. Individual fields can be restored to their source values. By default, editing a resource affects only the current version.
 
+For TV series, **Episode mapping** shows each file's current and target season and episode numbers. Edit a row directly, or filter the files, Shift-select a range or select all results, and use **Batch numbering** to set the target season and starting episode. Open the metadata editor from an episode to locate its file in the list. Review your changes, then click **Save** at the bottom to apply them together.
+
 The interface supports Simplified Chinese, Traditional Chinese, Japanese, and English. OpenList/AList can be accessed through WebDAV. Features such as search and recovery depend on server capabilities.
+
+Enable **Tray mode** under **Settings → General → Window behavior**. After saving, the close button in the title bar or taskbar preview hides the window in the Windows system tray while scheduled library scans continue. Double-click the tray icon to restore the window. The right-click menu offers standard scanning, full-speed scanning, settings, and exit. A standard scan runs in the background. A full-speed scan opens the main window for confirmation. The tray menu's settings command is disabled while a library task is running.
 
 ## Quick Start
 
 1. Download the Windows x64 installer (`.setup.exe`) from the project's [Releases](../../releases) page and follow the setup wizard. Alternatively, extract the portable package (`.portable.zip`) and run `streampath.exe`.
-2. Go to **Settings → Playback** and select your player executable. MPV is recommended.
+2. Open **Settings → Playback settings → Player** and select your player executable. MPV is recommended.
 3. Add a media source:
    - **WebDAV:** Click Add under **Folders → Network Storage**, select WebDAV as the source type, and enter a name, server address, and account credentials. You can optionally specify a default directory. Leave the password blank if the server allows it.
    - **Local Folders:** Add a directory under **Folders → Local Folders**.
@@ -50,9 +54,13 @@ The interface supports Simplified Chinese, Traditional Chinese, Japanese, and En
 
 Supported media formats depend on the configured player. When playing STRM files hosted on OpenList, enabling **Enable Signing** in the corresponding storage settings is recommended.
 
-Under **Settings → Playback → External Player**, enter one launch argument per line. The `{url}`, `{subfile}`, and `{start}` placeholders are supported. By default, arguments are injected for every playback session. Disable **Inject All** to inject arguments selectively for anime, movies, or TV series—for example, enabling Anime4K upscaling only for anime. Classification is based on media library metadata; playback without metadata receives no category-specific arguments. For syntax, examples, and troubleshooting, see [Category-Based Injection of External Player Launch Arguments](docs/外部播放器启动参数分类注入.md).
+Under **Settings → Playback settings → Player launch arguments**, enter one launch argument per line. The `{url}`, `{subfile}`, and `{start}` placeholders are supported. By default, arguments are injected for every playback session. Disable **Always inject** to apply arguments by category, such as enabling Anime4K upscaling for anime only. Selective injection uses library metadata to identify anime, movies, and TV series. Playback without metadata receives no category-specific arguments. For syntax, examples, and troubleshooting, see [Category-Based Injection of External Player Launch Arguments](docs/外部播放器启动参数分类注入.md).
 
-On the same settings page, click **Manage Saved MPV Configuration** to edit local options, profiles, keyboard shortcuts, plugin configuration, and source files, as well as to enable or disable scripts and reorder shader references. Each completed change is saved automatically without altering unrelated original content. **Change History** provides diffs and restoration options. Changes take effect the next time MPV starts.
+**Embedded video playback** is available under **Settings → Playback settings → Player** and is off by default. Enable it and save to play compatible MPV video in the StreamPath playback page using your existing MPV configuration and plugins. Incompatible players, audio, and disc menus use a separate window. You can move playback into a separate window, and closing StreamPath normally lets the player keep running.
+
+During embedded playback, press `Ctrl+Alt+M` to open the window menu. Use the mouse or the Up and Down arrows with Enter, and press Esc to close it. The menu offers fullscreen, maximize and restore, minimize, move to a separate window, and end playback. Compatible uosc installations provide the menu style. StreamPath uses its built-in menu when uosc is unavailable. In windowed mode, right-click the top edge to open the Windows system menu. If the shortcut is already in use, StreamPath keeps the existing binding and shows a notice. Under **Settings → Playback settings → Embedded player menu shortcuts**, you can change the keys for opening, moving up or down, confirming, and closing. Saved shortcuts apply to new playback sessions. Custom navigation keys use the built-in menu.
+
+Under **Settings → Playback settings → Player**, click **Manage MPV settings** to edit local options, profiles, keyboard shortcuts, plugin configuration, and source files, as well as to enable or disable scripts and reorder shader references. Each edit applies to the selected item and saves automatically. **Changes** shows diffs and lets you restore earlier values. Changes take effect the next time MPV starts.
 
 ## Installation & Software Updates
 
@@ -64,31 +72,32 @@ Updates preserve the current copy's data. Installed and portable versions use se
 
 ## Getting Started with the Media Library
 
-1. Add media sources first. **Main Media Library** aggregates enabled directories. You can also select Jellyfin or Emby from the dropdown at the top.
-2. Open **Folders → Media Library** and add directories containing movies or TV series.
-   Use **Edit Media Directory** to change the name, source, type, and scanning settings. Local and WebDAV directories also support metadata reading, write-back, and read-only settings.
-3. Click **Manual Scan** to populate the library, then browse your titles.
+1. Add media sources first. **Main library** aggregates enabled directories. You can also select Jellyfin or Emby from the dropdown at the top.
+2. Open **Folders → Film library** and add a movie, TV, or mixed directory. Choose **Mixed** if the directory contains both movies and TV series.
+
+   Use **Edit film folder** to change an existing directory to **Mixed** in place and retain its cataloged titles, episode mappings, and playback history. Local and WebDAV directories also support metadata reading, write-back, and read-only settings.
+3. Click **Scan manually**, then browse your titles once the scan finishes. If there is no exact match and a reliable approximate match exists, StreamPath adds the title to the library and shows the current match under **Needs attention**. Choose **Confirm match** or **Correct work match** to review it.
 4. To retrieve TMDB metadata, save and verify a **Read Access Token** in the media library settings. You can still scan and play content without a token.
 
-The top of **Folders → Media Library** shows catalog statistics for enabled directories: **TV Episodes** counts individual episode entries; **TV Series** counts distinct series; **Movies** includes regular movies, ISO, and BDMV; and **Other** counts unrecognized entries. Multiple versions of the same movie or episode are counted separately, whereas a series is counted only once. Disabled directories and missing resources are excluded. Statistics update automatically after scans or changes to directory enablement.
+The top of **Folders → Film library** shows catalog statistics for enabled directories. **TV Episodes** counts individual episode entries. **TV Series** counts distinct series. **Movies** includes regular movies, ISO, and BDMV. **Other** counts unrecognized entries. The totals count each version of a movie or episode separately and each TV series once. Disabled directories and missing resources are excluded. Statistics update automatically after scans or changes to directory enablement.
 
 The media library poster wall can be sorted by title, date added, year, or TMDB rating. Use the control next to the sort field to switch between ascending and descending order. Titles without a year or rating are placed last when sorting by those fields.
 
 The media library identifies content from filenames and directory structures. It does not read media file contents or probe technical details such as duration and tracks. Including season and episode numbers in filenames improves classification accuracy.
 
-**Special Episodes** for TV series and **Bonus Videos** for movies support category badges and filters. Under **Settings → Media Library → Special Features Category Management**, you can edit category names and recognition aliases or add custom categories. Use **Change Special Feature Type** in a resource's right-click menu to correct its category manually, or select **Auto Detect** to restore automatic classification. SCAN/CD-type directories are excluded from video resource classification.
+**Special Episodes** for TV series and **Bonus Videos** for movies support category badges and filters. Open **Extra category** under **Settings → Film library → Scanning & recognition** to edit category names and aliases or add custom categories. Use **Change Special Feature Type** in a resource's right-click menu to correct its category manually, or select **Auto Detect** to restore automatic classification. SCAN/CD-type directories are excluded from video resource classification.
 
 For category descriptions, instructions, and naming examples, see the [Special Features Classification Guide](docs/特典分类系统使用指南.md).
 
-Under **Settings → Media Library → Media Library Preferences**, enter comma-separated names in **Excluded Folder Names** and save. Fuzzy mode matches keywords, while exact mode matches full folder names; both are case-sensitive. Matching folders and their subfolders are skipped during scanning and removed from the catalog on subsequent scans or metadata scraping. Clear the names and scan again to restore them.
+Under **Settings → Film library → Scanning & recognition**, enter comma-separated names in **Excluded folder names** and save. Fuzzy mode matches keywords and exact mode matches full folder names. Both are case-sensitive. StreamPath skips matching folders and their subfolders and removes them from the catalog on the next scan or scrape. Clear the names and scan again to restore them.
 
 The toggle on each directory card enables or disables that media library. When disabled, its associated titles, collections, and source entries are hidden and excluded from playback, episode transitions, and scheduled scanning. Personal records are preserved and restored when the directory is re-enabled. Automatic scans run once per day by default, with a minimum interval of six hours, and only while the application is idle. You can also scan a specified subdirectory.
 
-**Full-Speed Scan/Scrape** on a directory card supports full scans, incremental scans, scans of selected directories, and standalone metadata scraping. **Scan Multiple Sources** also offers a full-speed mode. This works with local, WebDAV, SMB, FTP, and NFS sources. Before each run, you must acknowledge potential cloud-storage account restrictions and resource-usage risks. It cannot start while playback or another scan/scrape task is active. While it is running, only the option to close the application remains available. Closing the application saves progress; on the next launch, you can resume, defer, or discard the task, or resume a paused task from the media library management page. Jellyfin/Emby continue to use server synchronization.
+**Full-speed scan/scrape** on a directory card supports full scans, incremental scans, scans of selected directories, and standalone metadata scraping. **Scan multiple sources** also offers a full-speed mode. This works with local, WebDAV, SMB, FTP, and NFS sources. Before each run, acknowledge the risk of cloud storage restrictions and high resource usage. Full-speed mode is available when playback and other scan or scrape tasks are idle. You can pause or cancel from the full-speed window, or close StreamPath to save progress. To resume or discard a paused task, open **Film library task progress** under **Folders → Film library**. The same panel lets you cancel standard scanning and scraping independently and keeps results already added to the library. Jellyfin and Emby use server synchronization.
 
 **Local Metadata Mode** prioritizes existing NFO files and posters and suspends automatic online matching. Network mode falls back to local metadata if online information is unavailable. Write-back is disabled by default and can be enabled in source settings. Read-only sources and media servers do not write files back; FTP/FTPS does not support write-back. Existing files are preserved.
 
-Right-click a title to add it to a collection or create a new one. The management page lets you edit collection names, covers, and members; deleting a collection does not delete its media. TMDB movie franchises appear when at least two titles in the franchise are in the library. Jellyfin/Emby collections are refreshed with their servers. Daily picks and collections can be opened in the **Movie Showcase** to play titles or view their details; use the upper-left back button to return. The showcase uses title artwork as its background, and cast and crew portraits open their works in the current library. **Daily Picks** displays up to ten titles per day in a fixed order for that day. Transparent logos in the showcase can automatically resize to fit their content. Enable this under **Settings → Media Library → Media Library Preferences**; it is disabled by default. Logos remain automatically centered when the setting is disabled.
+Right-click a title to add it to a collection or create a new one. Use the management page to edit a collection's name, cover, and members. Deleting a collection removes its grouping while preserving the media. TMDB movie franchises appear when at least two titles in the franchise are in the library. Jellyfin and Emby collections refresh with their servers. Open daily picks or collections in the **Movie Showcase** to play titles or view their details. Use the upper-left back button to return. The showcase uses title artwork as its background. Cast and crew portraits open their works in the current library. **Daily Picks** displays up to ten titles in a fixed order for that day. **Adaptive logo scaling** under **Settings → Film library → Display preferences** lets transparent logos resize to fit their content. By default, logos are centered at their standard size.
 
 Right-click a title, season, or resource cover to create a playlist or add it to an existing one. For titles available from multiple sources, select a source first. Each playlist is tied to one source but can contain both movies and TV episodes. Title- and season-based playlists automatically append new episodes, and members can be reordered or removed manually.
 
@@ -100,7 +109,7 @@ Custom playlists require MPV and support videos in the library, STRM files, and 
 
 Right-click a title, season, resource, playlist, or Continue Watching cover and select **Cache Video...**. Confirm the version, associated files, total size, and destination directory before downloading. Playback prioritizes local files when a complete cache is available. Caching an ISO downloads the entire disc image; caching a BDMV downloads the entire disc directory. Sources must supply file size and version information sufficient for safe resumable downloads. If storage space is insufficient, the entire batch will not start.
 
-The default directory is `stream_path_data/video_cache/`. Change it under **Settings → Cache → Offline Video Cache**, or choose a temporary destination in the confirmation dialog. The circular download button expands to show progress, speed, and pause/resume controls. Downloads pause automatically during online playback, and closing the application preserves resumable progress. Downloads can be deleted from the management screen in Settings. Standard cache cleanup and library exports preserve downloaded video files. See the [Offline Video Cache Guide](docs/视频离线缓存.md).
+The default directory is `stream_path_data/video_cache/`. Change it under **Settings → Cache & storage → Offline videos**, or choose a destination for the current download in the confirmation dialog. The circular download button expands to show progress, speed, and pause and resume controls. Downloads pause automatically during online playback, and closing StreamPath preserves resumable progress. You can delete downloads from the management screen in Settings. Standard cache cleanup and library exports preserve downloaded video files.
 
 The details page offers **Start Playback** or **Resume Playback**; TV series start at S01E01 by default. The Continue Watching and Recently Played menus let you refresh status or mark items as watched. Right-click an empty area of the media library and select **Refresh Playback Status** to refresh playback sessions together. Resume playback advances automatically when a next episode exists. Duration is taken from probe results when available, otherwise from official metadata.
 
@@ -108,19 +117,21 @@ On a TV series details page, use the selector beside the play button to choose a
 
 After switching versions, click Play again to apply the change. Resume playback uses progress saved for that specific version. With automatic season transitions enabled, if the next season needs another source, MPV exits first. The main application then prompts **Continue Playback** or **Play Later**, and restarts the player only if you choose to continue.
 
-Blu-ray ISO/BDMV and DVD ISO support external `.ass`, `.ssa`, and `.srt` subtitles. First enable **Automatically Inject Matching External Subtitles, Fonts, and LRC** under **Settings → Playback → Playback Behavior**. Then open **Disc External Subtitles** from Folders or the playback bottom bar, or **Blu-ray External Subtitles / DVD External Subtitles** from the title window. For each title, choose **Auto Suggest**, **Do Not Use External Subtitles**, or a specific file. See [External Subtitle Naming and Usage for ISO and BDMV](docs/ISO与BDMV外挂字幕命名与使用.md) for naming conventions, directory locations, and matching rules.
+StreamPath can load external audio tracks automatically for regular video files on local storage, WebDAV, SMB, FTP, and NFS. Place a track such as `Movie.Mandarin.flac` in the same folder as `Movie.mkv`, then select it from MPV's audio track menu after playback starts. **Auto-load external audio** is enabled by default under **Settings → Playback settings → External media files**.
 
-Under **Settings → Playback → Playback Behavior**, enable **Insert Specials by Decimal Episode Number** (disabled by default) to place specials such as Episode 11.5 between the corresponding regular episodes in implicit playlists, based on decimal episode numbers in the specials' metadata titles. If season assignment is unclear or the episode number falls outside the season's range, air-date ordering is preserved. Save the setting and start playback again to apply it; custom playlists keep their existing order.
+Blu-ray ISO/BDMV and DVD ISO support external `.ass`, `.ssa`, and `.srt` subtitles. First enable **Automatically load external subtitles, fonts and LRC** under **Settings → Playback settings → External media files**. Then open **Disc external subtitles** from Folders or the playback bar, or **Blu-ray external subtitles / DVD external subtitles** from the title selection window. For each title, choose **Auto Suggest**, **Do Not Use External Subtitles**, or a specific file. See [External Subtitle Naming and Usage for ISO and BDMV](docs/ISO与BDMV外挂字幕命名与使用.md) for naming conventions, directory locations, and matching rules.
+
+Under **Settings → Playback settings → Playlists**, enable **Insert specials by decimal episode number** (off by default) to place specials such as Episode 11.5 between the corresponding regular episodes in implicit playlists. StreamPath uses the decimal episode number in the special's metadata title. If the season is unclear or the episode number falls outside the season's range, the list uses air-date order. Save and start playback again to apply the setting. Custom playlists follow their saved order.
 
 **Implicit Playlist Episode Limit**, in the same settings category, defaults to 2 (the current episode and the next). Set it from 2 to 10 to control how many episodes are loaded into MPV at once. Higher values reduce delays between episodes but prefetch more episodes and consume additional network and cache resources. Changes apply to newly started or newly taken-over sessions after saving. Traditional full playlists are unaffected.
 
 **Spoiler Protection** can be enabled in media library settings. Covers and descriptions of unwatched titles are masked; **Reveal Spoilers** temporarily removes the mask. Marking a title as unwatched restores it.
 
-Under **Settings → Media Library → Media Library Preferences**, enable **Show Season / Movie Counts** to display a second line under each title's cover, such as `2023 · 2 Seasons` or `2023 · 2 Items`. Movie resources include regular video files, STRM, ISO, and BDMV. The option is disabled by default, showing only the year.
+Under **Settings → Film library → Display preferences**, enable **Show season and video counts** to add counts to the second line on title covers, such as `2023 · 2 Seasons` or `2023 · 2 Items`. Movie resources include regular video files, STRM, ISO, and BDMV. The default setting shows only the year.
 
 Import or export ZIP backups in the media library settings. Backup files are saved in the `stream_path_data/` root directory. During import, select categories and source mappings. Conflicts preserve local data, and repeated imports do not create duplicates. Backups exclude passwords, active players, temporary playback URLs, and custom playlists. Watched status cannot be imported during playback.
 
-Under **Settings → Interface → Interface Style**, choose and save an accent color: blue, cyan, green, lime, yellow, orange, pink, magenta, purple, or white. Blue is the default. White appears white in dark mode and uses a distinguishable neutral color in light mode.
+Under **Settings → Appearance → Font & accent color**, choose and save an accent color. The options are blue, cyan, green, lime, yellow, orange, pink, magenta, purple, and white, with blue as the default. White appears white in dark mode and uses a distinguishable neutral color in light mode.
 
 ## Compatibility & Data Storage
 
