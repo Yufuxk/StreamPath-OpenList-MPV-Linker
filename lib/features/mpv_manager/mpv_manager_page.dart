@@ -374,9 +374,17 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
         ),
         title: const AppText('MPV 本地管理器'),
         actions: [
-          TextButton(
-            onPressed: _loading || _busy || _tab != _contentTab ? null : _scan,
-            child: const AppText('重新扫描'),
+          Padding(
+            padding: const EdgeInsetsDirectional.only(end: AppTheme.controlGap),
+            child: Center(
+              child: SPButton(
+                onPressed: _loading || _busy || _tab != _contentTab
+                    ? null
+                    : _scan,
+                icon: const Icon(SPIcons.refresh, size: 16),
+                label: const AppText('重新扫描'),
+              ),
+            ),
           ),
         ],
       ),
@@ -567,9 +575,10 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                 subtitle: Text(
                   '${file.origin}\n${file.exists ? file.path : context.l10n.format('{path}（尚不存在）', {'path': file.path})}',
                 ),
-                trailing: TextButton(
+                trailing: SPButton(
                   onPressed: () => _source(file.path, file.kind),
-                  child: const AppText('源码'),
+                  icon: const Icon(SPIcons.document, size: 16),
+                  label: const AppText('源码'),
                 ),
               ),
             for (final diagnostic in installation.diagnostics)
@@ -711,28 +720,30 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                TextButton(
+                SPButton(
                   onPressed: () => _source(doc.path, doc.kind),
-                  child: const AppText('源码'),
+                  icon: const Icon(SPIcons.document, size: 16),
+                  label: const AppText('源码'),
                 ),
-                TextButton(
+                SPButton(
                   onPressed: _busy
                       ? null
                       : () => _perform(
                           () => _open(MpvManagedFile(doc.path, doc.kind, '')),
                         ),
-                  child: const AppText('重新加载'),
+                  icon: const Icon(SPIcons.refresh, size: 16),
+                  label: const AppText('重新加载'),
                 ),
-                TextButton(
+                SPButton(
                   onPressed: _busy || _external || doc.text == null
                       ? null
                       : _add,
-                  child: const AppText('新增项目'),
+                  label: const AppText('新增项目'),
                 ),
                 if (doc.kind == MpvDocumentKind.options)
-                  TextButton(
+                  SPButton(
                     onPressed: _busy || _external ? null : _addProfile,
-                    child: const AppText('新增 profile'),
+                    label: const AppText('新增 profile'),
                   ),
               ],
             ),
@@ -837,7 +848,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
             for (final option in schema.options.values.where(
               (option) => !doc.entries.any((line) => line.key == option.name),
             ))
-              TextButton(
+              SPButton(
                 onPressed: _busy || _external
                     ? null
                     : () => _perform(
@@ -846,7 +857,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                           doc.addEntry(option.name, '${option.defaultValue}'),
                         ),
                       ),
-                child: Text(
+                label: Text(
                   context.l10n.format('添加 {name}', {'name': option.name}),
                 ),
               ),
@@ -881,15 +892,15 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       spacing: 8,
       runSpacing: 4,
       children: [
-        TextButton(
+        SPButton(
           onPressed: disabled || line.menuOnly
               ? null
               : () => _changeKey(doc, line),
-          child: AppText(doc.kind == MpvDocumentKind.input ? '修改按键' : '修改名称'),
+          label: AppText(doc.kind == MpvDocumentKind.input ? '修改按键' : '修改名称'),
         ),
-        TextButton(
+        SPButton(
           onPressed: disabled ? null : () => _delete(doc, line),
-          child: const AppText('删除'),
+          label: const AppText('删除'),
         ),
       ],
     );
@@ -1145,12 +1156,13 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
         ),
         actions: [
           if (script.source != null)
-            TextButton(
+            SPButton(
               onPressed: () => _source(script.source!, MpvDocumentKind.source),
-              child: const AppText('源码'),
+              icon: const Icon(SPIcons.document, size: 16),
+              label: const AppText('源码'),
             ),
           if (script.configPath != null)
-            TextButton(
+            SPButton(
               onPressed: () async {
                 _select(_Tab.scripts);
                 await _perform(
@@ -1163,11 +1175,11 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                   ),
                 );
               },
-              child: const AppText('配置'),
+              label: const AppText('配置'),
             ),
-          TextButton(
+          SPButton(
             onPressed: () => _associate(script),
-            child: const AppText('关联配置'),
+            label: const AppText('关联配置'),
           ),
         ],
       ),
@@ -1284,11 +1296,12 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
           title: p.basename(shader),
           path: shader,
           actions: [
-            TextButton(
+            SPButton(
               onPressed: () => _source(shader, MpvDocumentKind.source),
-              child: const AppText('源码'),
+              icon: const Icon(SPIcons.document, size: 16),
+              label: const AppText('源码'),
             ),
-            TextButton(
+            SPButton(
               onPressed: doc == null || _busy || _external
                   ? null
                   : () => _perform(
@@ -1297,7 +1310,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                         doc.addEntry('glsl-shader', shader, block: _block),
                       ),
                     ),
-              child: const AppText('加入当前作用域'),
+              label: const AppText('加入当前作用域'),
             ),
           ],
         ),
@@ -1333,7 +1346,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
           enabled: !_busy && !_external,
         ),
         title: Text(paths[index]),
-        trailing: TextButton(
+        trailing: SPButton(
           onPressed: _busy || _external
               ? null
               : () {
@@ -1350,7 +1363,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                     ),
                   );
                 },
-          child: const AppText('移除引用'),
+          label: const AppText('移除引用'),
         ),
       ),
     );
@@ -1364,11 +1377,11 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
         title: p.basename(entry.path),
         path: '${entry.time.toLocal()}\n${entry.path}',
         actions: [
-          TextButton(
+          SPButton(
             onPressed: () => _showDiff(entry),
-            child: const AppText('查看差异'),
+            label: const AppText('查看差异'),
           ),
-          TextButton(
+          SPButton(
             onPressed: _busy
                 ? null
                 : () async {
@@ -1378,7 +1391,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                       await _scan();
                     });
                   },
-            child: const AppText('恢复'),
+            label: const AppText('恢复'),
           ),
         ],
       ),
@@ -1656,9 +1669,9 @@ class _ValueDialogState extends State<_ValueDialog> {
             ),
             if (widget.recordKey) ...[
               const SizedBox(height: 12),
-              TextButton(
+              SPButton(
                 onPressed: () => setState(() => _recording = !_recording),
-                child: AppText(_recording ? '请按下快捷键…' : '录入快捷键'),
+                label: AppText(_recording ? '请按下快捷键…' : '录入快捷键'),
               ),
             ],
           ],

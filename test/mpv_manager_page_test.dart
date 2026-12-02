@@ -232,6 +232,21 @@ void main() {
               reason: 'Editor should finish reading its file.',
             );
             await tester.pumpAndSettle();
+            final expectedActions = switch (label) {
+              '概览' => ['浏览其他配置目录', '源码'],
+              'MPV 参数' => ['源码', '重新加载', '新增项目', '新增 profile'],
+              '快捷键' => ['源码', '重新加载', '新增项目'],
+              '本地插件' => ['源码', '配置', '关联配置'],
+              '着色器' => ['源码', '重新加载'],
+              _ => <String>[],
+            };
+            for (final action in ['重新扫描', ...expectedActions]) {
+              expect(
+                find.widgetWithText(OutlinedButton, l10n.text(action)),
+                findsWidgets,
+                reason: '$label ${language.name}: $action',
+              );
+            }
             final navigation = find.byWidgetPredicate(
               (widget) => widget is FilmSegmentedControl,
             );
@@ -327,6 +342,22 @@ void main() {
             if (label == '着色器') {
               expect(find.text(l10n.text('参数分类')), findsNothing);
               expect(find.text(l10n.text('搜索参数、按键或命令')), findsNothing);
+              final addShader = find.widgetWithText(
+                OutlinedButton,
+                l10n.text('加入当前作用域'),
+              );
+              await tester.scrollUntilVisible(
+                addShader,
+                160,
+                scrollable: find
+                    .byWidgetPredicate(
+                      (widget) =>
+                          widget is Scrollable &&
+                          widget.axisDirection == AxisDirection.down,
+                    )
+                    .first,
+              );
+              expect(addShader, findsOneWidget);
             }
             expect(
               tester.takeException(),
@@ -390,6 +421,14 @@ void main() {
             )
             .first,
       );
+      expect(
+        find.widgetWithText(OutlinedButton, l10n.text('修改名称')),
+        findsWidgets,
+      );
+      expect(
+        find.widgetWithText(OutlinedButton, l10n.text('删除')),
+        findsWidgets,
+      );
       await click('修改名称');
       for (final field in tester.widgetList<InputDecorator>(
         find.byType(InputDecorator),
@@ -408,6 +447,12 @@ void main() {
       expect(tester.takeException(), isNull);
       await click('取消');
       await click('更改记录');
+      for (final action in ['查看差异', '恢复']) {
+        expect(
+          find.widgetWithText(OutlinedButton, l10n.text(action)),
+          findsOneWidget,
+        );
+      }
       await click('查看差异');
       expect(tester.takeException(), isNull);
       await click('关闭');
@@ -502,8 +547,8 @@ void main() {
             ).readAsStringSync().contains('volume = 36') &&
             find.widgetWithText(TextField, 'seek 2').evaluate().isNotEmpty &&
             tester
-                    .widget<TextButton>(
-                      find.widgetWithText(TextButton, 'Reload'),
+                    .widget<OutlinedButton>(
+                      find.widgetWithText(OutlinedButton, 'Reload'),
                     )
                     .onPressed !=
                 null,
@@ -627,8 +672,8 @@ void main() {
           tester,
           () =>
               tester
-                  .widget<TextButton>(
-                    find.widgetWithText(TextButton, l10n.text('重新加载')),
+                  .widget<OutlinedButton>(
+                    find.widgetWithText(OutlinedButton, l10n.text('重新加载')),
                   )
                   .onPressed !=
               null,
