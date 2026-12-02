@@ -2227,17 +2227,21 @@ class FilmCatalogStore extends ChangeNotifier {
     orderBy: 'title',
   )).map(FilmWork.fromRow).toList();
 
-  Future<Map<String, String>> playbackTitles(
+  Future<Map<String, FilmPlaybackSummary>> playbackSummaries(
     List<MediaLibraryRecord> records,
   ) async {
-    final titles = <String, String>{};
+    final summaries = <String, FilmPlaybackSummary>{};
     for (var start = 0; start < records.length; start += 200) {
       final batch = records.sublist(
         start,
         (start + 200).clamp(0, records.length),
       );
       final rows = await _db.rawQuery(
-        "SELECT c.source_id, r.path_key, CASE WHEN w.media_type='movie' AND r.extra_status='extra' THEN r.name ELSE w.title END AS title FROM resources r JOIN catalog_roots c ON c.id = r.root_id JOIN works w ON w.id = r.work_id WHERE ${List.filled(batch.length, '(c.source_id = ? AND r.path_key = ?)').join(' OR ')}",
+        '''SELECT c.source_id, r.path_key, r.season_number IS NOT NULL AS has_episode,
+        CASE WHEN w.media_type='movie' AND r.extra_status='extra' THEN r.name ELSE w.title END AS title
+        FROM resources r JOIN catalog_roots c ON c.id = r.root_id
+        LEFT JOIN works w ON w.id = r.work_id
+        WHERE ${List.filled(batch.length, '(c.source_id = ? AND r.path_key = ?)').join(' OR ')}''',
         [
           for (final record in batch) ...[
             record.item.sourceId,
@@ -2250,15 +2254,22 @@ class FilmCatalogStore extends ChangeNotifier {
       );
       final byPath = {
         for (final row in rows)
-          '${row['source_id']}\u0000${row['path_key']}': row['title'] as String,
+          (row['source_id'] as String, row['path_key'] as String): row,
       };
       for (final record in batch) {
-        titles[record.recordKey] =
-            byPath['${record.item.sourceId}\u0000${filmPathKey(record.item.discRootPath ?? record.item.targetPath, record.item.sourceKind)}'] ??
-            record.item.name;
+        final item = record.item;
+        final row =
+            byPath[(
+              item.sourceId,
+              filmPathKey(item.targetPath, item.sourceKind),
+            )];
+        summaries[item.stableKey] = (
+          title: row?['title'] as String?,
+          hasEpisode: row?['has_episode'] == 1,
+        );
       }
     }
-    return titles;
+    return summaries;
   }
 
   Future<FilmResource?> resourceAt(String sourceId, String path) async {

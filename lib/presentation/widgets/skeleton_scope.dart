@@ -22,13 +22,22 @@ class SkeletonScope extends StatefulWidget {
   final Duration minimumDuration, revealDuration;
   final Widget child;
 
+  static bool isShowingOf(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<_SkeletonVisibility>()
+          ?.showing ??
+      false;
+
   @override
   State<SkeletonScope> createState() => _SkeletonScopeState();
 }
 
 class _SkeletonScopeState extends State<SkeletonScope>
     with SingleTickerProviderStateMixin {
-  late final _reveal = AnimationController(vsync: this);
+  late final _reveal = AnimationController(vsync: this)
+    ..addStatusListener((status) {
+      if (status == AnimationStatus.completed) setState(() {});
+    });
   late final _controller = _SkeletonController(
     _reveal,
     _scheduleCheck,
@@ -79,7 +88,13 @@ class _SkeletonScopeState extends State<SkeletonScope>
   @override
   Widget build(BuildContext context) {
     _scheduleCheck();
-    return _SkeletonData(controller: _controller, child: widget.child);
+    return _SkeletonData(
+      controller: _controller,
+      child: _SkeletonVisibility(
+        showing: !_reveal.isCompleted,
+        child: widget.child,
+      ),
+    );
   }
 }
 
@@ -111,6 +126,14 @@ class _SkeletonData extends InheritedWidget {
   @override
   bool updateShouldNotify(_SkeletonData oldWidget) =>
       oldWidget.controller != controller;
+}
+
+class _SkeletonVisibility extends InheritedWidget {
+  const _SkeletonVisibility({required this.showing, required super.child});
+  final bool showing;
+  @override
+  bool updateShouldNotify(_SkeletonVisibility oldWidget) =>
+      oldWidget.showing != showing;
 }
 
 /// 异步组件报告首帧、缺图或失败已就绪；仅影响最近的骨架页面。

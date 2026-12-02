@@ -29,6 +29,7 @@ import 'package:streampath/presentation/localization/app_localizations.dart';
 import 'package:streampath/presentation/pages/film_library_manage_page.dart';
 import 'package:streampath/presentation/pages/film_library_page.dart';
 import 'package:streampath/presentation/pages/folders_page.dart';
+import 'package:streampath/presentation/pages/local_browser_page.dart';
 import 'package:streampath/presentation/pages/media_library_page.dart';
 import 'package:streampath/presentation/widgets/film_continue_card.dart';
 import 'package:streampath/presentation/widgets/directory_scroll_view.dart';
@@ -924,6 +925,95 @@ void main() {
     expect(find.text('尚未添加本地文件夹'), findsOneWidget);
     expect(find.byType(ImmersiveEmptyState), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('外围相邻来源统一使用细线，打开本地目录后不画细线', (tester) async {
+    final (app, _) = await _fixture(tester);
+    final local = app.localRoots.single;
+    await tester.runAsync(() async {
+      for (final name in ['First directory', 'Second directory']) {
+        await Directory('${local.path}/$name').create();
+      }
+      var config = app.configStore.current.withLocalRoots([
+        local,
+        LocalRootConfig(
+          rootId: 'second',
+          displayName: 'Second local',
+          path: '${local.path}/Second directory',
+          enabled: false,
+        ),
+      ]);
+      const profiles = [
+        ServerProfile(profileId: 'dav-a', name: 'WebDAV A'),
+        ServerProfile(profileId: 'dav-b', name: 'WebDAV B'),
+      ];
+      for (final profile in profiles) {
+        config = config.upsertProfile(profile);
+      }
+      config = config.withMountedProfileIds([
+        for (final profile in profiles) profile.profileId,
+      ]);
+      for (final profile in profiles) {
+        config = config.withMountedProfileEnabled(profile.profileId, false);
+      }
+      await app.configStore.save(config);
+      for (final (kind, name, url) in [
+        (MediaSourceKind.smb, 'Native A', 'smb://example.invalid/share'),
+        (MediaSourceKind.ftp, 'Native B', 'ftp://example.invalid/share'),
+        (MediaSourceKind.jellyfin, 'Server A', 'http://example.invalid/a'),
+        (MediaSourceKind.emby, 'Server B', 'http://example.invalid/b'),
+      ]) {
+        await app.saveMediaConnection(
+          MediaConnection(id: kind.name, kind: kind, name: name, url: url),
+        );
+      }
+    });
+    await tester.pumpWidget(
+      _frame(app, FoldersPage(onOpenResult: (_) async {})),
+    );
+    await _settle(tester);
+
+    void expectDividers(List<String> titles) {
+      final rows = [
+        for (final title in titles)
+          tester.getRect(find.widgetWithText(ListTile, title)),
+      ]..sort((a, b) => a.top.compareTo(b.top));
+      final dividers = find.byType(Divider);
+      expect(dividers, findsNWidgets(rows.length - 1));
+      final lines = tester.getRect(dividers.first);
+      expect(lines.height, 1);
+      expect(lines.left, rows.first.left);
+      expect(lines.right, rows.first.right);
+      for (var i = 0; i < rows.length - 1; i++) {
+        final separator = tester.getRect(dividers.at(i));
+        expect(separator.top, rows[i].bottom);
+        expect(separator.bottom, rows[i + 1].top);
+      }
+    }
+
+    expectDividers([
+      'WebDAV A',
+      'WebDAV B',
+      'Native A · SMB',
+      'Native B · FTP',
+    ]);
+    await tester.tap(find.byKey(const Key('folders-server-tab')));
+    await tester.pumpAndSettle();
+    expectDividers(['Server A · JELLYFIN', 'Server B · EMBY']);
+    await tester.tap(find.byKey(const Key('folders-local-tab')));
+    await tester.pumpAndSettle();
+    expectDividers(['Fixture', 'Second local']);
+    await tester.tap(find.byKey(const ValueKey('local-root-fixture')));
+    await pumpUntil(
+      tester,
+      () => find.text('First directory').evaluate().isNotEmpty,
+      reason: '目录内容应加载完成后再检查分隔线',
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(LocalBrowserPage), findsOneWidget);
+    expect(find.text('First directory'), findsOneWidget);
+    expect(find.text('Second directory'), findsOneWidget);
+    expect(find.byType(Divider), findsNothing);
   });
 
   testWidgets(

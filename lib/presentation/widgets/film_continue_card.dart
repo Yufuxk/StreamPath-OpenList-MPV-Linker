@@ -27,6 +27,7 @@ class FilmContinueCard extends StatefulWidget {
     this.onMenu,
     this.reorderHandle,
     this.poster = false,
+    this.posterHasEpisode,
     this.listTile = false,
   });
   final FilmCatalogController catalog;
@@ -36,6 +37,7 @@ class FilmContinueCard extends StatefulWidget {
   final ValueChanged<Offset>? onMenu;
   final Widget? reorderHandle;
   final bool poster;
+  final bool? posterHasEpisode;
   final bool listTile;
   @override
   State<FilmContinueCard> createState() => _FilmContinueCardState();
@@ -43,6 +45,8 @@ class FilmContinueCard extends StatefulWidget {
 
 class _FilmContinueCardState extends State<FilmContinueCard> {
   late Future<Map<String, dynamic>> _metadata;
+  late final _initialEpisodeRow = widget.posterHasEpisode;
+  late final _initialProgressRow = widget.positionMs != null;
   @override
   void initState() {
     super.initState();
@@ -121,7 +125,7 @@ class _FilmContinueCardState extends State<FilmContinueCard> {
   @override
   Widget build(BuildContext context) => FutureBuilder<Map<String, dynamic>>(
     future: _metadata,
-    builder: (_, snapshot) {
+    builder: (context, snapshot) {
       final data = snapshot.data ?? {'title': widget.record.item.name};
       final artwork = FilmWatchOverlay(
         hoverSurface: !widget.listTile,
@@ -225,8 +229,22 @@ class _FilmContinueCardState extends State<FilmContinueCard> {
           ],
         ),
       );
-      Widget label(Widget child) =>
-          widget.poster ? FilmPosterLabel(child: child) : child;
+      final initialEpisodeRow = _initialEpisodeRow;
+      final keepInitialRows =
+          initialEpisodeRow != null &&
+          (initialEpisodeRow != (episode != null) ||
+              _initialProgressRow != (played != null)) &&
+          ((!snapshot.hasData &&
+                  snapshot.connectionState != ConnectionState.done) ||
+              SkeletonScope.isShowingOf(context));
+      final showEpisode = keepInitialRows ? initialEpisodeRow : episode != null;
+      final showPlayed = keepInitialRows ? _initialProgressRow : played != null;
+      Widget label(Widget child, double width) => widget.poster
+          ? FilmPosterLabel(
+              placeholderWidthFactor: initialEpisodeRow == null ? null : width,
+              child: child,
+            )
+          : child;
 
       return SkeletonLoadBoundary(
         ready: snapshot.connectionState == ConnectionState.done,
@@ -258,7 +276,9 @@ class _FilmContinueCardState extends State<FilmContinueCard> {
                     Padding(
                       padding: const EdgeInsets.all(10),
                       child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                        crossAxisAlignment: initialEpisodeRow == null
+                            ? CrossAxisAlignment.start
+                            : CrossAxisAlignment.stretch,
                         children: [
                           label(
                             Text(
@@ -267,24 +287,27 @@ class _FilmContinueCardState extends State<FilmContinueCard> {
                               overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.titleSmall,
                             ),
+                            .78,
                           ),
-                          if (episode != null)
+                          if (showEpisode)
                             label(
                               Text(
-                                episode,
+                                episode ?? '\u00a0',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: Theme.of(context).textTheme.bodySmall,
                               ),
+                              .58,
                             ),
-                          if (played != null)
+                          if (showPlayed)
                             label(
                               Text(
-                                played,
+                                played ?? '\u00a0',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: Theme.of(context).textTheme.bodySmall,
                               ),
+                              .48,
                             ),
                         ],
                       ),

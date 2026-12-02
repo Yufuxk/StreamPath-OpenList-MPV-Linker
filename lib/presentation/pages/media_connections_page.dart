@@ -46,10 +46,10 @@ class MediaConnectionsPage extends StatefulWidget {
     this.servers = false,
     this.embedded = false,
     this.management = false,
-    this.beforeConnections,
+    this.networkContentBuilder,
   });
   final bool servers, embedded, management;
-  final Widget? beforeConnections;
+  final Widget Function(List<Widget> connections)? networkContentBuilder;
   @override
   State<MediaConnectionsPage> createState() => _MediaConnectionsPageState();
 }
@@ -157,6 +157,72 @@ class _MediaConnectionsPageState extends State<MediaConnectionsPage> {
           config.configuredMountedProfileIds.contains(profile.profileId),
     );
     final empty = rows.isEmpty && (widget.servers || !hasWebDav);
+    final connections = <Widget>[
+      for (final (index, row) in rows.indexed) ...[
+        if (widget.management && index > 0) const Divider(height: 1),
+        ListTile(
+          leading: Icon(widget.servers ? SPIcons.video : SPIcons.cloud),
+          title: Text('${row.name} · ${row.kind.name.toUpperCase()}'),
+          subtitle: _busy[row.id] == true
+              ? const AppText('正在连接…')
+              : row.enabled && _failedConnections.contains(row.id)
+              ? const AppText('连接失败，点击重试')
+              : Text(row.url),
+          onTap: !row.enabled || _busy.containsKey(row.id)
+              ? null
+              : _failedConnections.contains(row.id)
+              ? () => _verify(row)
+              : widget.servers
+              ? null
+              : () => _open(row),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_busy.containsKey(row.id))
+                const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              if (widget.management)
+                Switch(
+                  value: row.enabled,
+                  onChanged: _busy.containsKey(row.id)
+                      ? null
+                      : (value) => _run(
+                          row.id,
+                          () => app.saveMediaConnection(
+                            MediaConnection.fromJson({
+                              ...row.toJson(),
+                              'enabled': value,
+                            }),
+                          ),
+                        ),
+                ),
+              IconButton(
+                tooltip: context.l10n.text('验证连接'),
+                icon: const Icon(SPIcons.refresh),
+                onPressed: _busy.containsKey(row.id) || !row.enabled
+                    ? null
+                    : () => _verify(row),
+              ),
+              IconButton(
+                tooltip: context.l10n.text('编辑'),
+                icon: const Icon(SPIcons.edit),
+                onPressed: () => _edit(row),
+              ),
+              if (widget.management)
+                IconButton(
+                  tooltip: context.l10n.text('移除'),
+                  icon: const Icon(SPIcons.delete),
+                  onPressed: () =>
+                      _run(row.id, () => app.removeMediaConnection(row.id)),
+                ),
+            ],
+          ),
+        ),
+      ],
+    ];
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -169,8 +235,6 @@ class _MediaConnectionsPageState extends State<MediaConnectionsPage> {
           ),
         ),
         const SizedBox(height: 12),
-        if (widget.beforeConnections != null && !empty)
-          widget.beforeConnections!,
         if (empty)
           ImmersiveEmptyState(
             icon: widget.servers ? SPIcons.video : SPIcons.cloud,
@@ -179,69 +243,11 @@ class _MediaConnectionsPageState extends State<MediaConnectionsPage> {
                 ? '添加 Jellyfin 或 Emby 服务器后即可浏览媒体库。'
                 : '添加 WebDAV、SMB、FTP 或 NFS 来源后即可在这里浏览。',
             padding: EdgeInsets.zero,
-          ),
-        for (final row in rows)
-          ListTile(
-            leading: Icon(widget.servers ? SPIcons.video : SPIcons.cloud),
-            title: Text('${row.name} · ${row.kind.name.toUpperCase()}'),
-            subtitle: _busy[row.id] == true
-                ? const AppText('正在连接…')
-                : row.enabled && _failedConnections.contains(row.id)
-                ? const AppText('连接失败，点击重试')
-                : Text(row.url),
-            onTap: !row.enabled || _busy.containsKey(row.id)
-                ? null
-                : _failedConnections.contains(row.id)
-                ? () => _verify(row)
-                : widget.servers
-                ? null
-                : () => _open(row),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_busy.containsKey(row.id))
-                  const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                if (widget.management)
-                  Switch(
-                    value: row.enabled,
-                    onChanged: _busy.containsKey(row.id)
-                        ? null
-                        : (value) => _run(
-                            row.id,
-                            () => app.saveMediaConnection(
-                              MediaConnection.fromJson({
-                                ...row.toJson(),
-                                'enabled': value,
-                              }),
-                            ),
-                          ),
-                  ),
-                IconButton(
-                  tooltip: context.l10n.text('验证连接'),
-                  icon: const Icon(SPIcons.refresh),
-                  onPressed: _busy.containsKey(row.id) || !row.enabled
-                      ? null
-                      : () => _verify(row),
-                ),
-                IconButton(
-                  tooltip: context.l10n.text('编辑'),
-                  icon: const Icon(SPIcons.edit),
-                  onPressed: () => _edit(row),
-                ),
-                if (widget.management)
-                  IconButton(
-                    tooltip: context.l10n.text('移除'),
-                    icon: const Icon(SPIcons.delete),
-                    onPressed: () =>
-                        _run(row.id, () => app.removeMediaConnection(row.id)),
-                  ),
-              ],
-            ),
-          ),
+          )
+        else if (widget.networkContentBuilder case final buildNetworkContent?)
+          buildNetworkContent(connections)
+        else
+          ...connections,
       ],
     );
     if (widget.embedded) return content;

@@ -193,22 +193,26 @@ class _FoldersPageState extends State<FoldersPage>
                     child: MediaConnectionsPage(
                       embedded: true,
                       management: true,
-                      beforeConnections: NetworkStoragePage(
-                        embedded: true,
-                        onEdit: (profile) =>
-                            showSourceEditor(context, webDavProfile: profile),
-                        onRemove: (profile) async {
-                          if (await _confirm(
-                            '移除服务器挂载？',
-                            '只移除网络存储入口；服务器档案和媒体记录会保留。',
-                          )) {
-                            await _run(
-                              profile.profileId,
-                              () => app.unmountProfile(profile.profileId),
-                            );
-                          }
-                        },
-                      ),
+                      networkContentBuilder: (connections) =>
+                          NetworkStoragePage(
+                            embedded: true,
+                            followingConnections: connections,
+                            onEdit: (profile) => showSourceEditor(
+                              context,
+                              webDavProfile: profile,
+                            ),
+                            onRemove: (profile) async {
+                              if (await _confirm(
+                                '移除服务器挂载？',
+                                '只移除网络存储入口；服务器档案和媒体记录会保留。',
+                              )) {
+                                await _run(
+                                  profile.profileId,
+                                  () => app.unmountProfile(profile.profileId),
+                                );
+                              }
+                            },
+                          ),
                     ),
                   ),
                 ),

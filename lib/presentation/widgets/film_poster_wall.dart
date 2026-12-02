@@ -58,11 +58,16 @@ class FilmPosterWall extends StatelessWidget {
   }
 }
 
-/// 保留原文字行框及宽度，在线框中间绘制短条。
+/// 在文字行框中绘制短条，可按行宽比例固定占位宽度。
 class FilmPosterLabel extends StatelessWidget {
-  const FilmPosterLabel({super.key, required this.child});
+  const FilmPosterLabel({
+    super.key,
+    required this.child,
+    this.placeholderWidthFactor,
+  });
 
   final Widget child;
+  final double? placeholderWidthFactor;
 
   @override
   Widget build(BuildContext context) {
@@ -70,6 +75,8 @@ class FilmPosterLabel extends StatelessWidget {
     return SkeletonRegion(
       placeholder: FractionallySizedBox(
         heightFactor: .6,
+        widthFactor: placeholderWidthFactor,
+        alignment: AlignmentDirectional.centerStart,
         child: DecoratedBox(
           decoration: BoxDecoration(
             color: Color.alphaBlend(

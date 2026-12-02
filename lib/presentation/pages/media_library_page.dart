@@ -17,6 +17,7 @@ import '../../core/utils/url_utils.dart';
 import '../../data/local/directory_cache.dart';
 import '../../data/local/media_library_store.dart';
 import '../../data/local/playback_progress_db.dart';
+import '../../data/models/film_catalog_item.dart';
 import '../../data/models/media_library_item.dart';
 import '../../data/models/media_library_config.dart';
 import '../../data/models/playback_progress.dart';
@@ -193,7 +194,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage>
   List<MediaLibraryRecord> _videoHistory = const [];
   List<MediaLibraryRecord> _audioHistory = const [];
   List<MediaLibraryRecord> _isoHistory = const [];
-  Map<String, String> _filmTitles = {};
+  Map<String, FilmPlaybackSummary> _filmPlaybackSummaries = const {};
   List<VisitedDirectorySnapshot> _snapshots = const [];
   List<MediaLibrarySearchResult> _searchResults = const [];
   Map<String, PlaybackProgress> _videoContinue = const {};
@@ -306,12 +307,12 @@ class _MediaLibraryPageState extends State<MediaLibraryPage>
           (id) => widget.store.playbackHistory(id, audio: false, iso: true),
         ),
       ]);
-      final titles = widget.filmCenter
-          ? await widget.filmCatalog!.store.playbackTitles([
+      final summaries = widget.filmCenter
+          ? await widget.filmCatalog!.store.playbackSummaries([
               ...records[2],
               ...records[4],
             ])
-          : <String, String>{};
+          : const <String, FilmPlaybackSummary>{};
       if (!mounted || libraryGeneration != _libraryGeneration) return;
       void publishRecords() {
         _favorites = records[0];
@@ -319,7 +320,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage>
         _videoHistory = records[2];
         _audioHistory = records[3];
         _isoHistory = records[4];
-        _filmTitles = titles;
+        _filmPlaybackSummaries = summaries;
         _snapshots =
             widget.filmCatalog == null || widget.resolveDirectTarget == null
             ? widget.directoryCache.visitedDirectories(widget.sourceId)
@@ -374,25 +375,32 @@ class _MediaLibraryPageState extends State<MediaLibraryPage>
               .toList()
             ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
       ++_progressGeneration;
-      setState(() {
-        final previous = {
-          for (final record in _videoHistory)
-            record.recordKey: record.item.stableKey,
-        };
-        _videoHistory = snapshot();
-        for (final record in _videoHistory) {
-          if (previous[record.recordKey] != null &&
-              previous[record.recordKey] != record.item.stableKey &&
-              _videoContinue.containsKey(record.recordKey)) {
-            _videoContinue[record.recordKey] = PlaybackProgress(
-              url: _progressUrlFor(record) ?? record.item.targetPath,
-              positionMs: record.strmPositionMs ?? 0,
-              durationMs: record.strmDurationMs,
-            );
+      final videos = snapshot();
+      final discs = snapshot(iso: true);
+      // 新资源等候同一批次的布局数据，再和播放记录一起发布。
+      if (!widget.filmCenter ||
+          (videos.every((r) => _filmPlaybackSummary(r) != null) &&
+              discs.every((r) => _filmPlaybackSummary(r) != null))) {
+        setState(() {
+          final previous = {
+            for (final record in _videoHistory)
+              record.recordKey: record.item.stableKey,
+          };
+          _videoHistory = videos;
+          for (final record in _videoHistory) {
+            if (previous[record.recordKey] != null &&
+                previous[record.recordKey] != record.item.stableKey &&
+                _videoContinue.containsKey(record.recordKey)) {
+              _videoContinue[record.recordKey] = PlaybackProgress(
+                url: _progressUrlFor(record) ?? record.item.targetPath,
+                positionMs: record.strmPositionMs ?? 0,
+                durationMs: record.strmDurationMs,
+              );
+            }
           }
-        }
-        _isoHistory = snapshot(iso: true);
-      });
+          _isoHistory = discs;
+        });
+      }
     }
     _libraryRefreshDebounce?.cancel();
     _libraryRefreshDebounce = Timer(const Duration(milliseconds: 100), () {
@@ -1233,9 +1241,14 @@ class _MediaLibraryPageState extends State<MediaLibraryPage>
       final video = _videoContinue[record.recordKey];
       final iso = _isoContinue[record.recordKey];
       return FilmContinueCard(
-        key: ValueKey(record.recordKey),
+        key: center
+            ? ValueKey((record.recordKey, record.item.stableKey))
+            : ValueKey(record.recordKey),
         catalog: widget.filmCatalog!,
         poster: center,
+        posterHasEpisode: center
+            ? _filmPlaybackSummary(record)?.hasEpisode
+            : null,
         listTile: widget.filmContinueAll && !center,
         reorderHandle: reorderHandle,
         record: record,
@@ -1403,8 +1416,11 @@ class _MediaLibraryPageState extends State<MediaLibraryPage>
     }
   }
 
+  FilmPlaybackSummary? _filmPlaybackSummary(MediaLibraryRecord record) =>
+      _filmPlaybackSummaries[record.item.stableKey];
+
   bool _matchesFilmQuery(MediaLibraryRecord record) =>
-      (_filmTitles[record.recordKey] ?? record.item.name)
+      (_filmPlaybackSummary(record)?.title ?? record.item.name)
           .toLowerCase()
           .contains(_searchController.text.trim().toLowerCase());
 
@@ -1423,13 +1439,18 @@ class _MediaLibraryPageState extends State<MediaLibraryPage>
       padding: 20,
       itemHeight: 400,
       itemCount: records.length,
-      itemBuilder: (_, i) => FilmContinueCard(
-        catalog: widget.filmCatalog!,
-        record: records[i],
-        poster: true,
-        onTap: () => _selectItem(records[i].item),
-        onMenu: (position) => widget.onContinueMenu?.call(records[i], position),
-      ),
+      itemBuilder: (_, i) {
+        final record = records[i];
+        return FilmContinueCard(
+          key: ValueKey((record.recordKey, record.item.stableKey)),
+          catalog: widget.filmCatalog!,
+          record: record,
+          poster: true,
+          posterHasEpisode: _filmPlaybackSummary(record)?.hasEpisode,
+          onTap: () => _selectItem(record.item),
+          onMenu: (position) => widget.onContinueMenu?.call(record, position),
+        );
+      },
     );
   }
 

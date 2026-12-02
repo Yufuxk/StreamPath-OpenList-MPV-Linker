@@ -22,10 +22,12 @@ class NetworkStoragePage extends StatefulWidget {
   const NetworkStoragePage({
     super.key,
     this.embedded = false,
+    this.followingConnections = const [],
     this.onRemove,
     this.onEdit,
   });
   final bool embedded;
+  final List<Widget> followingConnections;
   final ValueChanged<ServerProfile>? onRemove;
   final ValueChanged<ServerProfile>? onEdit;
 
@@ -128,7 +130,7 @@ class _NetworkStoragePageState extends State<NetworkStoragePage>
               final enabled = !config.disabledMountedProfileIds.contains(id);
               final busy = _busy.contains(id);
               final error = app.mountError(id);
-              return ListTile(
+              final tile = ListTile(
                 key: ValueKey('network-profile-$id'),
                 leading: const Icon(SPIcons.cloud),
                 title: AppText(profile.name),
@@ -193,6 +195,15 @@ class _NetworkStoragePageState extends State<NetworkStoragePage>
                         ],
                       ),
               );
+              if (!widget.embedded) return tile;
+              return Column(
+                key: ValueKey(id),
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  tile,
+                  if (index < profiles.length - 1) const Divider(height: 1),
+                ],
+              );
             },
           );
     final bars = MountedPlaybackBars(
@@ -202,7 +213,13 @@ class _NetworkStoragePageState extends State<NetworkStoragePage>
     if (widget.embedded) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [content, bars],
+        children: [
+          content,
+          if (profiles.isNotEmpty && widget.followingConnections.isNotEmpty)
+            const Divider(height: 1),
+          ...widget.followingConnections,
+          bars,
+        ],
       );
     }
     return Scaffold(

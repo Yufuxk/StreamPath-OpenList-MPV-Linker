@@ -6,6 +6,8 @@ import 'video_playback_scope.dart';
 
 enum FilmMediaType { movie, tv }
 
+typedef FilmPlaybackSummary = ({String? title, bool hasEpisode});
+
 enum FilmPendingReason { unmatched, review, episodes }
 
 enum FilmPendingSort { catalog, name, directory, reason }

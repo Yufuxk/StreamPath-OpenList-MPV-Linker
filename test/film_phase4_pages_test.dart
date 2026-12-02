@@ -3,6 +3,7 @@ import 'package:streampath/presentation/widgets/film_watch_overlay.dart';
 import 'package:streampath/presentation/widgets/film_artwork.dart';
 import 'package:streampath/presentation/widgets/adaptive_film_backdrop.dart';
 import 'package:streampath/data/models/video_queue.dart';
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -40,6 +41,8 @@ import 'package:streampath/presentation/theme/window_appearance_status.dart';
 import 'package:streampath/presentation/widgets/cinematic_states.dart';
 import 'package:streampath/presentation/widgets/film_artwork_picker.dart';
 import 'package:streampath/presentation/widgets/film_continue_card.dart';
+import 'package:streampath/presentation/widgets/film_poster_wall.dart';
+import 'package:streampath/presentation/widgets/skeleton_scope.dart';
 import 'package:streampath/presentation/widgets/film_library_layout.dart';
 import 'package:streampath/presentation/widgets/film_navigation_button.dart';
 import 'package:streampath/presentation/widgets/film_shelf.dart';
@@ -1703,6 +1706,185 @@ void main() {
     }
   });
 
+  testWidgets('播放海报的季集骨架从第一帧保持到淡出', (tester) async {
+    await prepare(tester);
+    await tester.runAsync(() async {
+      final id = await c.store.addRoot(
+        sourceId: root.sourceId,
+        kind: MediaSourceKind.local,
+        path: 'Series',
+        type: FilmMediaType.tv,
+        name: 'Series',
+      );
+      final series = (await c.store.root(id))!;
+      final generation = await c.store.beginScan(id);
+      await c.store.stage(series, generation, [
+        for (final name in ['special.mkv', 'unmapped.mkv'])
+          FilmScanEntry(
+            path: 'Series/$name',
+            parentPath: 'Series',
+            name: name,
+            mediaKind: 'video',
+          ),
+      ]);
+      await c.store.commitScan(id, generation, cancelled: () => false);
+      await c.store.bind(
+        await c.store.resources(rootId: id),
+        const FilmWork(
+          type: FilmMediaType.tv,
+          tmdbId: 3,
+          title: 'A series with a longer name',
+          originalTitle: 'Series',
+          overview: '',
+          language: 'zh-CN',
+        ),
+      );
+      final special = (await c.store.resourceAt(
+        root.sourceId,
+        'Series/special.mkv',
+      ))!;
+      await c.store.mapEpisodes({special: (0, 1)});
+      for (final resource in [
+        resources.first,
+        ...await c.store.resources(rootId: id),
+      ]) {
+        await c.store.setExtraType(resource, null);
+        await app.filmMediaLibraryStore!.recordPlayback(resource.playbackItem);
+        await app.filmProgressService.saveProgress(
+          url: p.join(temp.path, resource.parentPath, resource.name),
+          profileId: root.sourceId,
+          positionMs: 90000,
+          durationMs: 7200000,
+        );
+      }
+      await c.refresh();
+    });
+    await tester.pumpWidget(
+      frame(
+        FilmMediaCenterPage(
+          onOpenItem: (_) {},
+          onContinueSelected: (_) {},
+          onContinueMenu: (_, _) {},
+          onOpenLegacyItem: (_) {},
+        ),
+      ),
+    );
+    await settle(tester);
+
+    List<Rect> bars(Finder card) => tester
+        .elementList(
+          find.descendant(
+            of: find.descendant(
+              of: card,
+              matching: find.byType(FilmPosterLabel),
+            ),
+            matching: find.byType(FractionallySizedBox),
+          ),
+        )
+        .map(
+          (element) => tester.getRect(
+            find.descendant(
+              of: find.byElementPredicate((candidate) => candidate == element),
+              matching: find.byType(DecoratedBox),
+            ),
+          ),
+        )
+        .toList();
+
+    for (final (tab, baseRows) in [('最近播放', 1), ('继续播放', 2)]) {
+      await tester.tap(find.text('收藏'));
+      await settle(tester);
+      final unlock = Completer<void>();
+      late Future<void> transaction;
+      await tester.runAsync(() async {
+        final db = await databaseFactoryFfi.openDatabase(c.store.path);
+        final locked = Completer<void>();
+        transaction = db.transaction((txn) async {
+          locked.complete();
+          await unlock.future;
+          if (baseRows == 2) {
+            await txn.rawUpdate(
+              "UPDATE resources SET season_number = 1, episode_number = 2, episode_mapping_origin = 'manual' WHERE path_key = ?",
+              ['series/unmapped.mkv'],
+            );
+          }
+        });
+        await locked.future;
+      });
+      late Map<String, (Finder, Rect, List<Rect>)> first;
+      try {
+        await tester.tap(find.text(tab));
+        for (
+          var i = 0;
+          i < 25 && find.byType(FilmContinueCard).evaluate().isEmpty;
+          i++
+        ) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        first = {};
+        for (final (name, rows) in [
+          ('a.mkv', baseRows),
+          ('unmapped.mkv', baseRows),
+          ('special.mkv', baseRows + 1),
+        ]) {
+          final card = find.byWidgetPredicate(
+            (w) => w is FilmContinueCard && w.record.item.name == name,
+          );
+          final cover = find.descendant(
+            of: card,
+            matching: find.byType(FilmArtwork),
+          );
+          final labelBars = bars(card);
+          expect(
+            labelBars,
+            hasLength(rows),
+            reason: '$tab / $name first skeleton',
+          );
+          first[name] = (card, tester.getRect(cover), labelBars);
+        }
+        await tester.pump(const Duration(milliseconds: 144));
+        for (final (card, _, labelBars) in first.values) {
+          expect(bars(card), labelBars);
+        }
+      } finally {
+        await tester.runAsync(() async {
+          unlock.complete();
+          await transaction;
+        });
+      }
+      await pumpUntil(
+        tester,
+        () => first.values.every(
+          (row) => tester
+              .widgetList<SkeletonLoadBoundary>(
+                find.descendant(
+                  of: row.$1,
+                  matching: find.byType(SkeletonLoadBoundary),
+                ),
+              )
+              .any((boundary) => !boundary.artwork && boundary.ready),
+        ),
+        reason: 'Episode metadata must replace the initial card data',
+        frameDuration: const Duration(milliseconds: 16),
+      );
+      for (final (card, coverRect, labelBars) in first.values) {
+        expect(bars(card), labelBars);
+        expect(
+          tester.getRect(
+            find.descendant(of: card, matching: find.byType(FilmArtwork)),
+          ),
+          coverRect,
+        );
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(CinematicSkeleton), findsNothing);
+      if (baseRows == 2) {
+        expect(find.text('第 1 季 · 第 2 集'), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   testWidgets('新中心三页签、影视标题搜索、继续进度，旧中心保留布局与来源入口', (tester) async {
     await prepare(tester);
     await tester.runAsync(() async {
@@ -1745,8 +1927,14 @@ void main() {
       tester.widget<FilmContinueCard>(find.byType(FilmContinueCard)).poster,
       isTrue,
     );
+    final continueCard = find.byType(FilmContinueCard);
+    await pumpUntil(
+      tester,
+      () => continueCard.hitTestable().evaluate().isNotEmpty,
+      reason: 'The continue card accepts taps after the skeleton reveal',
+    );
     await render(tester, 'center-continue');
-    await tester.tap(find.byType(FilmContinueCard));
+    await tester.tap(continueCard);
     await settle(tester);
     expect(plays, 1);
     await tester.tap(find.text('最近播放'));

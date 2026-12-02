@@ -304,9 +304,12 @@ void main() {
                   GlobalWidgetsLocalizations.delegate,
                   GlobalCupertinoLocalizations.delegate,
                 ],
-                home: const Scaffold(
+                home: Scaffold(
                   body: MediaConnectionsPage(
-                    beforeConnections: NetworkStoragePage(embedded: true),
+                    networkContentBuilder: (connections) => NetworkStoragePage(
+                      embedded: true,
+                      followingConnections: connections,
+                    ),
                   ),
                 ),
               ),
@@ -364,7 +367,7 @@ void main() {
             final webDav = find.byType(NetworkStoragePage);
             expect(
               find.descendant(of: webDav, matching: find.byType(Divider)),
-              findsNothing,
+              findsOneWidget,
             );
             final row = find.byKey(
               ValueKey('network-profile-${first.profileId}'),
