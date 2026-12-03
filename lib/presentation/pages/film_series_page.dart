@@ -11,6 +11,7 @@ import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
 import '../state/app_state.dart';
 import '../widgets/adaptive_film_backdrop.dart';
+import '../widgets/cinematic_states.dart';
 import '../widgets/film_artwork.dart';
 import '../widgets/film_featured_showcase.dart';
 import '../widgets/film_poster_wall.dart';
@@ -55,18 +56,27 @@ class FilmRelationShelf extends StatelessWidget {
 
   Widget _shelf(FilmRelationSnapshot snapshot) {
     final group = snapshot.selectedSeries;
-    final rows = group == null
-        ? [
-            for (final edge in snapshot.relations)
-              if (edge.target.available ||
-                  !catalog.store.filmRelationsAvailableOnly)
-                (edge.target, false),
-          ]
-        : [
-            for (final member in snapshot.members)
-              (member.target, member.automatic && !member.manual),
-          ];
-    if (rows.isEmpty) return const SizedBox.shrink();
+    final series = [
+      for (final member in snapshot.members)
+        (member.target, member.automatic && !member.manual),
+    ];
+    final related = [
+      for (final edge in snapshot.relations)
+        if (edge.target.available || !catalog.store.filmRelationsAvailableOnly)
+          (
+            edge.target,
+            snapshot.automaticRelations.contains(edge.target.identity),
+          ),
+    ];
+    if (series.isEmpty && related.isEmpty) return const SizedBox.shrink();
+    if (series.isEmpty) return _shelfGroup(related, null);
+    if (related.isEmpty) return _shelfGroup(series, group);
+    return Column(
+      children: [_shelfGroup(series, group), _shelfGroup(related, null)],
+    );
+  }
+
+  Widget _shelfGroup(List<(FilmRelationWork, bool)> rows, FilmSeries? group) {
     final title = group == null ? '关联作品' : '系列作品';
     return Padding(
       padding: const EdgeInsets.only(top: 24, bottom: 24),
@@ -199,6 +209,7 @@ class FilmSeriesPage extends StatefulWidget {
     required this.initialSeries,
     required this.onOpenItem,
     this.initialBackdrop,
+    this.directOnly = false,
     this.onContinueSelected,
     this.onContinueMenu,
   });
@@ -206,6 +217,7 @@ class FilmSeriesPage extends StatefulWidget {
   final FilmWork work;
   final FilmSeries? initialSeries;
   final FilmBackdropSnapshot? initialBackdrop;
+  final bool directOnly;
   final Future<void> Function(MediaLibraryItem) onOpenItem;
   final ValueChanged<MediaLibraryRecord>? onContinueSelected;
   final void Function(MediaLibraryRecord, Offset)? onContinueMenu;
@@ -217,7 +229,14 @@ class FilmSeriesPage extends StatefulWidget {
 class _FilmSeriesPageState extends State<FilmSeriesPage> {
   late String? _seriesId = widget.initialSeries?.id;
   ({String seriesId, List<String> previous, List<String> order})? _pendingOrder;
-  bool _saving = false, _playing = false;
+  bool _saving = false, _playing = false, _dragging = false;
+  final _holdRelations = ValueNotifier(false);
+
+  @override
+  void dispose() {
+    _holdRelations.dispose();
+    super.dispose();
+  }
 
   FilmCatalogController get _catalog => widget.catalog;
 
@@ -245,6 +264,7 @@ class _FilmSeriesPageState extends State<FilmSeriesPage> {
       _saving = true;
       _pendingOrder = (seriesId: series.id, previous: previous, order: order);
     });
+    _holdRelations.value = true;
     String? error;
     final ok = await _catalog.run(
       () => _catalog.store.saveFilmGuide(
@@ -265,6 +285,7 @@ class _FilmSeriesPageState extends State<FilmSeriesPage> {
       _saving = false;
       if (!ok) _pendingOrder = null;
     });
+    _holdRelations.value = _dragging;
     retry();
     if (error != null) {
       ScaffoldMessenger.of(
@@ -282,6 +303,8 @@ class _FilmSeriesPageState extends State<FilmSeriesPage> {
         catalog: _catalog,
         anchor: widget.work.identity,
         seriesId: _seriesId,
+        directOnly: widget.directOnly,
+        hold: _holdRelations,
         builder: _body,
       ),
     ),
@@ -421,8 +444,21 @@ class _FilmSeriesPageState extends State<FilmSeriesPage> {
               ),
           ],
         ),
-        emptyContent: error ?? const AppText('暂无作品关联'),
+        emptyContent:
+            error ??
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: const ImmersiveEmptyState(
+                icon: SPIcons.link,
+                title: '暂无作品关联',
+                padding: EdgeInsets.zero,
+              ),
+            ),
         reorderGroup: reorderable ? series.id : null,
+        onReorderingChanged: (dragging) {
+          _dragging = dragging;
+          _holdRelations.value = dragging || _saving;
+        },
         onReorder: reorderable && !_saving && _pendingOrder == null
             ? (from, to) => _reorder(snapshot!, rows, from, to, retry)
             : null,
@@ -495,8 +531,12 @@ class _FilmSeriesPageState extends State<FilmSeriesPage> {
             (
               work: edge.target,
               tag: edge.type.label,
-              source: '手动关联作品',
-              verified: false,
+              source: snapshot.automaticRelations.contains(edge.target.identity)
+                  ? 'Wikidata'
+                  : '手动关联作品',
+              verified: snapshot.automaticRelations.contains(
+                edge.target.identity,
+              ),
             ),
       ];
     }
@@ -512,9 +552,13 @@ class _FilmSeriesPageState extends State<FilmSeriesPage> {
               source: identity == current
                   ? null
                   : direct.containsKey(identity)
-                  ? '手动关联作品'
+                  ? (snapshot.automaticRelations.contains(identity)
+                        ? 'Wikidata'
+                        : '手动关联作品')
                   : member.automatic
-                  ? 'TMDB 电影合集'
+                  ? (snapshot.selectedSeries!.id.startsWith('auto:wikidata:')
+                        ? 'Wikidata'
+                        : 'TMDB 电影合集')
                   : '手动加入系列',
               verified:
                   member.automatic &&

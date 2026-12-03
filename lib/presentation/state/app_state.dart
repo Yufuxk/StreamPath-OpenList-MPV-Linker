@@ -38,6 +38,8 @@ import '../../data/models/film_catalog_item.dart';
 import '../../data/models/playback_media_info.dart';
 import '../../data/models/media_source.dart';
 import '../../domain/services/film_catalog_image_cache.dart';
+import '../../domain/services/film_relation_discovery.dart';
+import '../../domain/services/film_relation_provider.dart';
 import '../../domain/services/tmdb_metadata_service.dart';
 import '../../domain/services/webdav_media_source_adapter.dart';
 import '../../domain/repositories/media_directory_source.dart';
@@ -1720,9 +1722,27 @@ class AppState extends ChangeNotifier {
       }
     }
     final tmdb = TmdbMetadataService();
+    final discovery = FilmRelationDiscovery(
+      store: store,
+      provider: WikidataFilmRelationProvider(
+        version: const String.fromEnvironment(
+          'STREAMPATH_VERSION',
+          defaultValue: '1.0.0-dev',
+        ),
+      ),
+      isBusy: () => anyPlaybackActive(catalog: _filmCatalogValue),
+      activeSources: () => {
+        ...configStore.current.mountedProfileIds,
+        for (final root in localRoots)
+          if (root.enabled) root.sourceId,
+        for (final connection in mediaConnections)
+          if (connection.enabled) connection.id,
+      },
+    );
     final controller = FilmCatalogController(
       store: store,
       tmdb: tmdb,
+      ownedRelationDiscovery: discovery,
       images: FilmCatalogImageCache(
         Directory(p.join(cache.path, 'film_artwork')),
         tmdb,
@@ -1824,6 +1844,7 @@ class AppState extends ChangeNotifier {
     await controller.reloadFastTask();
     if (!_disposed) {
       controller.mediaProbe!.start();
+      await discovery.start();
     }
     return controller;
   }();

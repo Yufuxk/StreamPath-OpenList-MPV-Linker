@@ -58,7 +58,8 @@ class FilmFeaturedShowcase extends StatefulWidget {
        emptyContent = null,
        loading = false,
        reorderGroup = null,
-       onReorder = null;
+       onReorder = null,
+       onReorderingChanged = null;
 
   const FilmFeaturedShowcase.ordered({
     super.key,
@@ -74,6 +75,7 @@ class FilmFeaturedShowcase extends StatefulWidget {
     this.emptyContent,
     this.reorderGroup,
     this.onReorder,
+    this.onReorderingChanged,
   }) : initialSection = 'daily',
        works = null,
        onOpenCollection = null,
@@ -89,6 +91,7 @@ class FilmFeaturedShowcase extends StatefulWidget {
   final bool loading;
   final String? reorderGroup;
   final ReorderCallback? onReorder;
+  final ValueChanged<bool>? onReorderingChanged;
   final ValueChanged<FilmWork> onOpenWork, onPlayWork;
   final ValueChanged<FilmCollection>? onOpenCollection;
   final void Function(FilmWork, Offset) onWorkMenu;
@@ -260,6 +263,7 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
     _dropMotion = null;
     _dragInvalidated = false;
     _dragging.value = true;
+    widget.onReorderingChanged?.call(true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_dragEntries == entries && !_proxyBuilt) _finishDrag();
     });
@@ -296,6 +300,7 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
     _proxyClock = null;
     _dropMotion = null;
     _dragging.value = false;
+    widget.onReorderingChanged?.call(false);
   }
 
   Widget _dragProxy(Widget child, int _, Animation<double> animation) {

@@ -16,6 +16,15 @@ const _portableTables = [
   'collection_members',
 ];
 
+const _portableRelationTables = [
+  'film_relation_edges',
+  'film_series',
+  'film_series_members',
+  'film_series_guides',
+  'film_relation_rejections',
+  'film_discovery_choices',
+];
+
 extension FilmCatalogPortability on FilmCatalogStore {
   Future<Map<int, Map<String, Object?>>> _matchPortableResources(
     DatabaseExecutor txn,
@@ -95,6 +104,8 @@ extension FilmCatalogPortability on FilmCatalogStore {
         await _db.transaction((txn) async {
           final tables = [
             ..._portableTables,
+            ..._portableRelationTables,
+            ..._filmDiscoveryCacheTables,
             'film_resource_versions',
             'resource_probes',
             'work_people',
@@ -124,10 +135,14 @@ extension FilmCatalogPortability on FilmCatalogStore {
         await preference('show_poster_content_count') == true;
     featuredLogoAdaptiveSize =
         await preference('featured_logo_adaptive_size') == true;
+    _showFilmRelations = await preference('show_film_relations') != false;
+    _filmRelationsAvailableOnly =
+        await preference('film_relations_available_only') != false;
     await _loadContinueDisplayOrders();
     await _loadExtraRules();
     startExtraBackfill();
     _changed();
+    _notifyFilmRelations();
   }
 
   Future<Map<String, dynamic>> portableSnapshot({bool collections = false}) =>
@@ -169,6 +184,11 @@ extension FilmCatalogPortability on FilmCatalogStore {
             result[table] = rows;
           }
         }
+        if (collections) {
+          for (final table in _portableRelationTables) {
+            result[table] = await txn.query(table);
+          }
+        }
         return result;
       });
 
@@ -183,6 +203,7 @@ extension FilmCatalogPortability on FilmCatalogStore {
         (data[table] as List? ?? []).map(
           (row) => Map<String, Object?>.from(row as Map),
         );
+    final discoveryWorkIds = <int>{};
     var mergedRules = extraRules;
     if (categories.contains('metadata')) {
       final incoming = rows(
@@ -386,6 +407,7 @@ extension FilmCatalogPortability on FilmCatalogStore {
             });
           }
           if (current['work_id'] == null) {
+            if ((row['review_required'] ?? 0) == 0) discoveryWorkIds.add(work);
             values.addAll({
               'work_id': work,
               'binding_origin': row['binding_origin'],
@@ -502,6 +524,7 @@ extension FilmCatalogPortability on FilmCatalogStore {
         }
       }
       if (categories.contains('collections')) {
+        await _importPortableRelations(txn, rows);
         for (final row in rows('film_collections')) {
           final id = row['id'] as String;
           if (!id.startsWith('custom:')) {
@@ -569,6 +592,128 @@ extension FilmCatalogPortability on FilmCatalogStore {
     extraRules = mergedRules;
     startExtraBackfill();
     _changed();
+    if (discoveryWorkIds.isNotEmpty) {
+      _notifyFilmDiscovery((
+        rootId: null,
+        identities: null,
+        workIds: discoveryWorkIds,
+      ));
+    }
+    if (categories.contains('collections')) _notifyFilmRelations();
     return result;
+  }
+}
+
+Future<void> _importPortableRelations(
+  DatabaseExecutor txn,
+  Iterable<Map<String, Object?>> Function(String) rows,
+) async {
+  final typed = RegExp(r'^tmdb:(movie|tv):[1-9][0-9]{0,9}$');
+  final seriesId = RegExp(
+    r'^(manual:[0-9]+:[0-9]+|tmdb:[0-9]+|auto:wikidata:Q[1-9][0-9]{0,14})$',
+  );
+  final known = <String, bool>{};
+  Future<bool> identity(Object? input) async {
+    if (input is! String || input.length > 256 || input.isEmpty) return false;
+    if (typed.hasMatch(input)) return true;
+    return known[input] ??= (await txn.query(
+      'works',
+      columns: ['id'],
+      where: 'identity_key=?',
+      whereArgs: [input],
+    )).isNotEmpty;
+  }
+
+  for (final table in _portableRelationTables) {
+    for (final row in rows(table)) {
+      Map<String, Object?> entry;
+      switch (table) {
+        case 'film_relation_edges' || 'film_relation_rejections':
+          final first = row['first_identity'];
+          final second = row['second_identity'];
+          if (!await identity(first) ||
+              !await identity(second) ||
+              (first as String).compareTo(second as String) >= 0) {
+            continue;
+          }
+          entry = {'first_identity': first, 'second_identity': second};
+          if (table == 'film_relation_edges') {
+            final type = row['type'];
+            if (!FilmRelationType.values.any((value) => value.name == type)) {
+              continue;
+            }
+            entry['type'] = type;
+            entry['auto_override'] = row['auto_override'] == 1 ? 1 : 0;
+          }
+        case 'film_series':
+          final id = row['id'];
+          final name = row['name'];
+          if (id is! String ||
+              !id.startsWith('manual:') ||
+              !seriesId.hasMatch(id) ||
+              name is! String ||
+              name.trim().isEmpty ||
+              name.length > 512) {
+            continue;
+          }
+          entry = {'id': id, 'name': name};
+        case 'film_series_members':
+          final id = row['series_id'];
+          final work = row['work_identity'];
+          final excluded = row['excluded'];
+          if (id is! String ||
+              !seriesId.hasMatch(id) ||
+              !await identity(work) ||
+              (excluded != 0 && excluded != 1)) {
+            continue;
+          }
+          entry = {
+            'series_id': id,
+            'work_identity': work,
+            'excluded': excluded,
+          };
+        case 'film_series_guides':
+          final id = row['series_id'];
+          final order = row['work_order_json'];
+          if (id is! String || !seriesId.hasMatch(id) || order is! String) {
+            continue;
+          }
+          final decoded = jsonDecode(order);
+          if (decoded is! List) continue;
+          final identities = <String>{};
+          for (final work in decoded) {
+            if (await identity(work)) identities.add(work as String);
+          }
+          if (identities.isEmpty) continue;
+          entry = {
+            'series_id': id,
+            'work_order_json': jsonEncode(identities.toList()),
+          };
+        case 'film_discovery_choices':
+          final work = row['identity'];
+          final external = row['external_id'];
+          final accepted = row['accepted'];
+          if (row['provider'] != 'wikidata' ||
+              !await identity(work) ||
+              external is! String ||
+              !RegExp(r'^Q[1-9][0-9]{0,14}$').hasMatch(external) ||
+              (accepted != 0 && accepted != 1)) {
+            continue;
+          }
+          entry = {
+            'provider': 'wikidata',
+            'identity': work,
+            'external_id': external,
+            'accepted': accepted,
+          };
+        default:
+          throw StateError('Unknown portable relationship table');
+      }
+      await txn.insert(
+        table,
+        entry,
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+    }
   }
 }

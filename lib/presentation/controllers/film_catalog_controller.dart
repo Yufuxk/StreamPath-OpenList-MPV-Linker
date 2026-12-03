@@ -20,6 +20,7 @@ import '../../domain/services/film_catalog_image_cache.dart';
 import '../../domain/services/film_catalog_matcher.dart';
 import '../../domain/services/film_file_metadata.dart';
 import '../../domain/services/film_catalog_scanner.dart';
+import '../../domain/services/film_relation_discovery.dart';
 import '../../domain/services/tmdb_metadata_service.dart';
 import 'film_media_probe_controller.dart';
 import '../../data/models/film_directory_exclusions.dart';
@@ -31,6 +32,7 @@ class FilmCatalogController extends ChangeNotifier {
     required this.images,
     required this.sourceFor,
     this.mediaProbe,
+    this.ownedRelationDiscovery,
     this.serverRefresh,
     this.sourceId,
     this.ownsResources = true,
@@ -60,6 +62,9 @@ class FilmCatalogController extends ChangeNotifier {
   final FilmCatalogScanner scanner;
   final FilmCatalogMatcher matcher;
   final FilmMediaProbeController? mediaProbe;
+  final FilmRelationDiscovery? ownedRelationDiscovery;
+  FilmRelationDiscovery? get relationDiscovery =>
+      _taskOwner.ownedRelationDiscovery;
   final Future<void> Function(FilmCatalogRoot)? serverRefresh;
   final String? sourceId;
   final bool ownsResources;
@@ -581,10 +586,9 @@ class FilmCatalogController extends ChangeNotifier {
       await _scanTask;
       await _scrapeCancellation;
       await _scrapeBarrier?.future;
-      if (mediaProbe != null) {
-        return await mediaProbe!.withPlaybackPriority(operation);
-      }
-      return await operation();
+      Future<T> guarded() =>
+          mediaProbe?.withPlaybackPriority(operation) ?? operation();
+      return await (relationDiscovery?.withSuspended(guarded) ?? guarded());
     } finally {
       _writesSuspended = false;
       _wakeScraping();
@@ -1313,6 +1317,7 @@ class FilmCatalogController extends ChangeNotifier {
     store.removeListener(_changed);
     tmdb.retryUntil.removeListener(_notifyTaskProgress);
     mediaProbe?.removeListener(_notify);
+    await ownedRelationDiscovery?.close();
     await mediaProbe?.close();
     cancel();
     _wakeScraping();

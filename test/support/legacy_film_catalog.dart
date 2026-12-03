@@ -1,6 +1,21 @@
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+Future<void> restoreVersion15Fixture(Database db) async {
+  for (final table in [
+    'film_discovery_entities',
+    'film_discovery_mappings',
+    'film_discovery_claims',
+    'film_discovery_jobs',
+    'film_relation_rejections',
+    'film_discovery_choices',
+  ]) {
+    await db.execute('DROP TABLE $table');
+  }
+  await db.execute('ALTER TABLE film_relation_edges DROP COLUMN auto_override');
+}
+
 Future<void> restoreVersion14Fixture(Database db) async {
+  await restoreVersion15Fixture(db);
   await db.execute('DROP INDEX IF EXISTS film_series_collection_work');
   for (final table in [
     'film_relation_edges',

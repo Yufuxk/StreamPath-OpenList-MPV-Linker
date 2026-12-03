@@ -17,18 +17,25 @@ import 'package:streampath/data/local/stream_path_config_store.dart';
 import 'package:streampath/data/models/app_language.dart';
 import 'package:streampath/data/models/film_catalog_item.dart';
 import 'package:streampath/data/models/film_relation.dart';
+import 'package:streampath/data/models/film_relation_discovery.dart';
 import 'package:streampath/data/models/local_root_config.dart';
 import 'package:streampath/data/models/media_source.dart';
 import 'package:streampath/data/models/media_library_item.dart';
 import 'package:streampath/data/models/stream_path_config.dart';
 import 'package:streampath/presentation/localization/app_localizations.dart';
 import 'package:streampath/domain/services/film_catalog_image_cache.dart';
+import 'package:streampath/domain/services/film_relation_discovery.dart';
+import 'package:streampath/domain/services/film_relation_provider.dart';
+import 'package:streampath/domain/services/tmdb_metadata_service.dart';
+import 'package:streampath/presentation/controllers/film_catalog_controller.dart';
+import 'package:streampath/presentation/pages/film_library_manage_page.dart';
 import 'package:streampath/presentation/pages/film_detail_page.dart';
 import 'package:streampath/presentation/pages/film_series_page.dart';
 import 'package:streampath/presentation/pages/film_featured_page.dart';
 import 'package:streampath/presentation/state/app_state.dart';
 import 'package:streampath/presentation/theme/app_theme.dart';
 import 'package:streampath/presentation/widgets/cinematic_states.dart';
+import 'package:streampath/presentation/widgets/directory_scroll_view.dart';
 import 'package:streampath/presentation/widgets/adaptive_film_backdrop.dart';
 import 'package:streampath/presentation/widgets/film_artwork.dart';
 import 'package:streampath/presentation/widgets/film_detail_backdrop.dart';
@@ -58,6 +65,370 @@ void main() {
         expect(text(entry.key), entry.value[language.index]);
       }
     }
+  });
+
+  testWidgets('已有合集、直接关联和设置待确认入口可打开', (tester) async {
+    final fixture = await _fixture(tester);
+    final catalog = (await tester.runAsync(fixture.app.getFilmCatalog))!;
+    final store = catalog.store;
+    final anchor = fixture.first;
+    final target = fixture.television;
+    final unrelated = fixture.third;
+    FilmDiscoveryLookup lookup(FilmWork work) =>
+        (type: work.type, id: work.tmdbId);
+    await tester.runAsync(() async {
+      final now = DateTime.now();
+      await store.enqueueFilmDiscovery(identities: {anchor.identity}, now: now);
+      final job = (await store.dueFilmDiscovery(now)).single;
+      await store.commitFilmDiscovery(
+        provider: 'wikidata',
+        jobs: {job: lookup(anchor)},
+        result: FilmDiscoveryResult(
+          mappings: {
+            for (final (work, qid) in [
+              (anchor, 'Q1'),
+              (target, 'Q2'),
+              (unrelated, 'Q3'),
+            ])
+              lookup(work): [
+                (
+                  lookup: lookup(work),
+                  externalId: qid,
+                  verified: true,
+                  year: null,
+                ),
+              ],
+          },
+          entities: [
+            (
+              id: 'Q1',
+              revision: 1,
+              seriesLabel: null,
+              labels: const {},
+              claims: [
+                (
+                  id: 'Q1-spin',
+                  fact: FilmDiscoveryFact.spinOff,
+                  target: 'Q2',
+                  property: 'P2512',
+                  rank: 'normal',
+                  qualified: false,
+                  reference: null,
+                ),
+                (
+                  id: 'Q1-sequence',
+                  fact: FilmDiscoveryFact.sequence,
+                  target: 'Q3',
+                  property: 'P156',
+                  rank: 'normal',
+                  qualified: false,
+                  reference: null,
+                ),
+              ],
+            ),
+          ],
+          hits: {lookup(anchor)},
+        ),
+        now: now,
+        cancelled: () => false,
+      );
+    });
+    await tester.pumpWidget(
+      ChangeNotifierProvider<AppState>.value(
+        value: fixture.app,
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: SingleChildScrollView(
+                child: Column(
+                  children: [
+                    FilmRelationShelf(
+                      catalog: catalog,
+                      work: anchor,
+                      onOpen: (_, _) {},
+                      onShowAll: (series) => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => FilmSeriesPage(
+                            catalog: catalog,
+                            work: anchor,
+                            initialSeries: series,
+                            directOnly: series == null,
+                            onOpenItem: (_) async {},
+                          ),
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => showFilmRelationDialog(
+                        context,
+                        catalog: catalog,
+                        work: anchor,
+                      ),
+                      child: const Text('Open management'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await pumpUntil(
+      tester,
+      () => find.text('查看关联').hitTestable().evaluate().isNotEmpty,
+      reason: '直接关联入口可操作',
+    );
+    expect(find.byType(FilmShelf), findsNWidgets(2));
+    expect(find.text(target.title), findsOneWidget);
+    await tester.ensureVisible(find.text('Open management'));
+    await tester.tap(find.text('Open management'));
+    await pumpUntil(
+      tester,
+      () => find.text('待确认关联').evaluate().isNotEmpty,
+      reason: '管理弹窗载入候选',
+    );
+    expect(
+      find.byKey(ValueKey(('candidate', unrelated.identity))),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('取消'));
+    await pumpUntil(
+      tester,
+      () => find.text('Open management').hitTestable().evaluate().isNotEmpty,
+      reason: '管理弹窗已经关闭',
+    );
+    await tester.ensureVisible(find.text('查看关联'));
+    await tester.tap(find.text('查看关联'));
+    await pumpUntil(
+      tester,
+      () => find.byType(FilmSeriesPage).evaluate().isNotEmpty,
+      reason: '进入直接关联橱窗',
+    );
+    expect(
+      tester.widget<FilmSeriesPage>(find.byType(FilmSeriesPage)).directOnly,
+      isTrue,
+    );
+    await pumpUntil(
+      tester,
+      () => find
+          .descendant(
+            of: find.byType(FilmSeriesPage),
+            matching: find.text(target.title),
+          )
+          .evaluate()
+          .isNotEmpty,
+      reason: '直接关联橱窗显示自动发现的作品',
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    final discovery = FilmRelationDiscovery(
+      store: store,
+      provider: WikidataFilmRelationProvider(version: 'test'),
+      isBusy: () async => false,
+      activeSources: () => {'local:series'},
+    );
+    final settingsCatalog = FilmCatalogController(
+      store: store,
+      tmdb: catalog.tmdb,
+      images: catalog.images,
+      sourceFor: catalog.sourceFor,
+      ownedRelationDiscovery: discovery,
+      ownsResources: false,
+    );
+    addTearDown(settingsCatalog.close);
+    await tester.runAsync(discovery.start);
+    expect(discovery.enabled, isFalse);
+    expect(discovery.progress.candidates, 1);
+    await tester.pumpWidget(
+      ChangeNotifierProvider<AppState>.value(
+        value: fixture.app,
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: FilmLibraryManagePage(
+                catalog: settingsCatalog,
+                embedded: true,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final review = find.byKey(const Key('film-relation-review'));
+    await tester.ensureVisible(review);
+    await tester.tap(review);
+    final label = find.text('${anchor.title} (${anchor.year})');
+    await pumpUntil(
+      tester,
+      () => label.hitTestable().evaluate().isNotEmpty,
+      reason: '待确认列表显示两部作品',
+    );
+    expect(find.text('${unrelated.title} (${unrelated.year})'), findsOneWidget);
+    final populatedHeight = tester
+        .getSize(
+          find
+              .ancestor(of: label, matching: find.byType(DirectoryScrollView))
+              .first,
+        )
+        .height;
+    await tester.tap(label);
+    await tester.pump();
+    expect(find.text('管理作品关联'), findsOneWidget);
+    final candidate = find.byKey(ValueKey(('candidate', unrelated.identity)));
+    await pumpUntil(
+      tester,
+      () => candidate.hitTestable().evaluate().isNotEmpty,
+      reason: '打开弹窗后定位到对应候选',
+    );
+    await tester.tap(
+      find.descendant(of: candidate, matching: find.byType(IconButton)),
+    );
+    await pumpUntil(
+      tester,
+      () => find.text('忽略候选').hitTestable().evaluate().isNotEmpty,
+      reason: '候选菜单可操作',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('忽略候选'));
+    final save = find.widgetWithText(FilledButton, '保存关联');
+    await pumpUntil(
+      tester,
+      () => tester.widget<FilledButton>(save).onPressed != null,
+      reason: '忽略候选加入草稿',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(save);
+    await pumpUntil(
+      tester,
+      () =>
+          find.text('暂无待确认结果').evaluate().isNotEmpty &&
+          discovery.progress.candidates == 0,
+      reason: '保存处理结果后同步更新列表与计数',
+    );
+    final emptyReview = find.widgetWithText(ImmersiveEmptyState, '暂无待确认结果');
+    expect(emptyReview, findsOneWidget);
+    final emptyContent = find.ancestor(
+      of: emptyReview,
+      matching: find.byType(DirectoryScrollView),
+    );
+    expect(
+      tester.getSize(emptyContent.first).height,
+      lessThan(populatedHeight),
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('身份候选显示各自的分季封面、名称和年份', (tester) async {
+    final fixture = await _fixture(tester);
+    final catalog = (await tester.runAsync(fixture.app.getFilmCatalog))!;
+    final work = fixture.television;
+    final store = catalog.store;
+    final lookup = (type: work.type, id: work.tmdbId);
+    final discovery = FilmRelationDiscovery(
+      store: store,
+      provider: WikidataFilmRelationProvider(version: 'test'),
+      isBusy: () async => false,
+      activeSources: () => {'local:series'},
+    );
+    final tmdb = _IdentitySeasonTmdb();
+    final controller = FilmCatalogController(
+      store: store,
+      tmdb: tmdb,
+      images: catalog.images,
+      sourceFor: catalog.sourceFor,
+      ownedRelationDiscovery: discovery,
+      ownsResources: false,
+    );
+    addTearDown(tmdb.close);
+    addTearDown(controller.close);
+    await tester.runAsync(() async {
+      final now = DateTime.now();
+      await store.enqueueFilmDiscovery(identities: {work.identity}, now: now);
+      final job = (await store.dueFilmDiscovery(now)).single;
+      await store.commitFilmDiscovery(
+        provider: 'wikidata',
+        jobs: {job: lookup},
+        result: FilmDiscoveryResult(
+          mappings: {
+            lookup: [
+              for (final id in ['Q1', 'Q2', 'Q3'])
+                (lookup: lookup, externalId: id, verified: false, year: 2007),
+            ],
+          },
+          entities: [
+            for (final (id, name) in [
+              ('Q1', 'Ef: A Tale of Memories'),
+              ('Q2', 'Ef: A Tale of Melodies'),
+              ('Q3', 'Another version'),
+            ])
+              (
+                id: id,
+                revision: 1,
+                seriesLabel: null,
+                labels: {'en': name},
+                claims: const [],
+              ),
+          ],
+          hits: const {},
+        ),
+        now: now,
+        cancelled: () => false,
+      );
+      for (final poster in [
+        '/fixture-backdrop.png',
+        '/second-fixture-backdrop.png',
+      ]) {
+        String imagePath(String target) => p.join(
+          catalog.images.directory.path,
+          '${FilmCatalogImageCache.cacheKey(poster, target)}.img',
+        );
+        await File(imagePath('original')).copy(imagePath('w342'));
+      }
+      await store.setFilmDiscoveryEnabled(true);
+      await discovery.start();
+    });
+    await tester.pumpWidget(
+      ChangeNotifierProvider<AppState>.value(
+        value: fixture.app,
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => showFilmRelationDialog(
+                  context,
+                  catalog: controller,
+                  work: work,
+                  reviewTarget: work.identity,
+                ),
+                child: const Text('Open identities'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open identities'));
+    await pumpUntil(
+      tester,
+      () => find.text('2008 · Wikidata · Q2').evaluate().isNotEmpty,
+      reason: '唯一分季名称匹配将第二期的年份校正为 2008',
+    );
+    FilmArtwork artworkFor(String id) => tester.widget<FilmArtwork>(
+      find.descendant(
+        of: find.byKey(ValueKey(('identity-candidate', id))),
+        matching: find.byType(FilmArtwork),
+      ),
+    );
+    expect(find.text('Ef: A Tale of Memories'), findsOneWidget);
+    expect(find.text('Ef: A Tale of Melodies'), findsOneWidget);
+    expect(artworkFor('Q1').path, '/fixture-backdrop.png');
+    expect(artworkFor('Q2').path, '/second-fixture-backdrop.png');
+    expect(artworkFor('Q3').path, isNull);
+    expect(tmdb.requestCount, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('电影末尾显示合集，进入系列保存顺序并返回同一详情', (tester) async {
@@ -778,9 +1149,32 @@ void main() {
       reason: '管理弹窗完成本地加载',
     );
     expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.widgetWithText(ImmersiveEmptyState, '尚未加入系列'), findsOneWidget);
+    expect(find.widgetWithText(ImmersiveEmptyState, '暂无作品关联'), findsOneWidget);
     expect(
       tester.getTopLeft(find.text('系列成员')).dy,
       greaterThan(tester.getTopLeft(find.text('添加关联')).dy),
+    );
+    tester.view.physicalSize = const Size(1280, 850);
+    tester.view.devicePixelRatio = 1;
+    await tester.pumpAndSettle();
+    final managementContent = find.ancestor(
+      of: find.byType(TextField),
+      matching: find.byType(DirectoryScrollView),
+    );
+    expect(tester.getSize(managementContent.first).height, lessThan(850 * .68));
+    expect(
+      tester.getTopLeft(find.text('系列成员')).dy,
+      tester.getTopLeft(find.text('添加关联')).dy,
+    );
+    await tester.enterText(find.byType(TextField), 'no matching title');
+    await pumpUntil(
+      tester,
+      () => find
+          .widgetWithText(ImmersiveEmptyState, '没有匹配结果')
+          .evaluate()
+          .isNotEmpty,
+      reason: '检索无结果时使用共享空状态',
     );
     await tester.enterText(find.byType(TextField), fixture.second.title);
     await tester.pump();
@@ -834,6 +1228,35 @@ void main() {
     expect(state?.series, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+}
+
+class _IdentitySeasonTmdb extends TmdbMetadataService {
+  int requestCount = 0;
+
+  @override
+  Future<bool> hasToken() async => true;
+
+  @override
+  Future<List<TmdbIdentitySeason>> identitySeasons(
+    int id,
+    String language,
+  ) async {
+    requestCount++;
+    return const [
+      (
+        number: 1,
+        title: 'Ef - A Tale of Memories.',
+        year: 2007,
+        poster: '/fixture-backdrop.png',
+      ),
+      (
+        number: 2,
+        title: 'Ef - A Tale of Melodies.',
+        year: 2008,
+        poster: '/second-fixture-backdrop.png',
+      ),
+    ];
+  }
 }
 
 Future<

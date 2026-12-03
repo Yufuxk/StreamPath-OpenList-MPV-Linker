@@ -21,6 +21,9 @@ class MediaServerLibrary {
     final roots = await store.serverRoots(api.config);
     final generations = <FilmMediaType, int>{};
     final workIds = <String, int>{};
+    final changedWorks = {
+      for (final type in FilmMediaType.values) type: <int>{},
+    };
     final collections = <String>{};
     try {
       for (final entry in roots.entries) {
@@ -40,13 +43,15 @@ class MediaServerLibrary {
           );
           workIds[item['Id'] as String] = id;
           if (type == FilmMediaType.movie) {
-            await store.saveServerResources(
+            if (await store.saveServerResources(
               api.config,
               roots[type]!,
               generations[type]!,
               item,
               id,
-            );
+            )) {
+              changedWorks[type]!.add(id);
+            }
           }
         });
       }
@@ -75,13 +80,15 @@ class MediaServerLibrary {
             );
             workIds[seriesId] = work;
           }
-          await store.saveServerResources(
+          if (await store.saveServerResources(
             api.config,
             roots[FilmMediaType.tv]!,
             generations[FilmMediaType.tv]!,
             item,
             work,
-          );
+          )) {
+            changedWorks[FilmMediaType.tv]!.add(work);
+          }
         });
       }
       await for (final page in api.items(types: 'BoxSet')) {
@@ -110,6 +117,7 @@ class MediaServerLibrary {
           root.id,
           generations[root.type]!,
           cancelled: () => _closed,
+          discoveryWorkIds: changedWorks[root.type]!,
         );
       }
       await store.finishServerCollections(api.config.id, collections);

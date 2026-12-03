@@ -154,11 +154,21 @@ class ImmersiveEmptyState extends StatelessWidget {
     required this.title,
     this.description,
     this.padding = AppTheme.pagePadding,
-  });
+  }) : _compact = false;
+
+  const ImmersiveEmptyState.compact({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.description,
+    this.padding = EdgeInsets.zero,
+  }) : _compact = true;
+
   final IconData icon;
   final String title;
   final String? description;
   final EdgeInsetsGeometry padding;
+  final bool _compact;
 
   @override
   Widget build(BuildContext context) {
@@ -176,7 +186,9 @@ class ImmersiveEmptyState extends StatelessWidget {
         ),
         blur: true,
         showShadow: false,
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 48),
+        padding: _compact
+            ? const EdgeInsets.symmetric(horizontal: 16, vertical: 16)
+            : const EdgeInsets.symmetric(horizontal: 24, vertical: 48),
         child: SizedBox(
           width: double.infinity,
           child: Column(
@@ -184,10 +196,10 @@ class ImmersiveEmptyState extends StatelessWidget {
             children: [
               Icon(
                 icon,
-                size: 48,
+                size: _compact ? 28 : 48,
                 color: theme.colorScheme.onSurface.withValues(alpha: .6),
               ),
-              const SizedBox(height: 16),
+              SizedBox(height: _compact ? 8 : 16),
               AppText(
                 title,
                 textAlign: TextAlign.center,

@@ -1,4 +1,5 @@
 import 'film_catalog_item.dart';
+import 'film_relation_discovery.dart';
 
 enum FilmRelationType {
   sequel('续作'),
@@ -100,6 +101,11 @@ class FilmRelationSnapshot {
     required this.selectedSeries,
     required this.members,
     required this.savedOrder,
+    this.automaticRelations = const {},
+    this.evidence = const {},
+    this.candidates = const [],
+    this.identityCandidates = const [],
+    this.rejected = const [],
   });
 
   final List<FilmSeries> series;
@@ -107,6 +113,11 @@ class FilmRelationSnapshot {
   final FilmSeries? selectedSeries;
   final List<FilmSeriesMember> members;
   final List<String> savedOrder;
+  final Set<String> automaticRelations;
+  final Map<String, List<FilmRelationEvidence>> evidence;
+  final List<FilmRelationCandidate> candidates;
+  final List<FilmIdentityCandidate> identityCandidates;
+  final List<FilmRelationWork> rejected;
 
   List<String> get guideOrder {
     final saved = savedOrder.toSet();

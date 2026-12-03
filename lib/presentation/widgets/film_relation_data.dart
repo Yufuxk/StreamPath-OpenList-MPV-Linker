@@ -28,12 +28,15 @@ class FilmRelationData extends StatelessWidget {
     required this.builder,
     this.seriesId,
     this.preview = false,
+    this.directOnly = false,
+    this.hold,
   });
 
   final FilmCatalogController catalog;
   final String anchor;
   final String? seriesId;
-  final bool preview;
+  final bool preview, directOnly;
+  final ValueListenable<bool>? hold;
   final Widget Function(FilmRelationSnapshot?, bool, VoidCallback) builder;
 
   @override
@@ -49,6 +52,8 @@ class FilmRelationData extends StatelessWidget {
       sources: sources,
       enabled: !StreamPathTransitionScope.of(context),
       preview: preview,
+      directOnly: directOnly,
+      hold: hold,
       builder: builder,
     );
   }
@@ -63,6 +68,8 @@ class _FilmRelationLoader extends StatefulWidget {
     required this.sources,
     required this.enabled,
     required this.preview,
+    required this.directOnly,
+    required this.hold,
     required this.builder,
   });
 
@@ -70,7 +77,8 @@ class _FilmRelationLoader extends StatefulWidget {
   final String anchor;
   final String? seriesId;
   final Set<String>? sources;
-  final bool enabled, preview;
+  final bool enabled, preview, directOnly;
+  final ValueListenable<bool>? hold;
   final Widget Function(FilmRelationSnapshot?, bool, VoidCallback) builder;
 
   @override
@@ -93,14 +101,20 @@ class _FilmRelationLoaderState extends State<_FilmRelationLoader> {
     _shown = _store.showFilmRelations;
     _store.filmRelationChanges.addListener(_relationChanged);
     _store.dataChanges.addListener(_schedule);
+    widget.hold?.addListener(_schedule);
     _schedule();
   }
 
   @override
   void didUpdateWidget(_FilmRelationLoader oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.hold != widget.hold) {
+      oldWidget.hold?.removeListener(_schedule);
+      widget.hold?.addListener(_schedule);
+    }
     if (oldWidget.anchor != widget.anchor ||
         oldWidget.seriesId != widget.seriesId ||
+        oldWidget.directOnly != widget.directOnly ||
         !setEquals(oldWidget.sources, widget.sources)) {
       _snapshot = null;
       _failed = false;
@@ -111,6 +125,7 @@ class _FilmRelationLoaderState extends State<_FilmRelationLoader> {
   }
 
   void _relationChanged() {
+    if (!_store.filmRelationChangeAffects(widget.anchor)) return;
     if (widget.preview && _shown != _store.showFilmRelations) {
       setState(() {
         _shown = _store.showFilmRelations;
@@ -125,6 +140,7 @@ class _FilmRelationLoaderState extends State<_FilmRelationLoader> {
     _timer?.cancel();
     if (_reading ||
         !widget.enabled ||
+        widget.hold?.value == true ||
         (widget.preview && !_store.showFilmRelations)) {
       return;
     }
@@ -141,6 +157,7 @@ class _FilmRelationLoaderState extends State<_FilmRelationLoader> {
         sourceIds: widget.sources,
         seriesId: widget.seriesId,
         preview: widget.preview,
+        directOnly: widget.directOnly,
       );
       if (mounted && revision == _revision) {
         setState(() {
@@ -162,6 +179,7 @@ class _FilmRelationLoaderState extends State<_FilmRelationLoader> {
     _timer?.cancel();
     _store.filmRelationChanges.removeListener(_relationChanged);
     _store.dataChanges.removeListener(_schedule);
+    widget.hold?.removeListener(_schedule);
     super.dispose();
   }
 

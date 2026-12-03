@@ -14,6 +14,13 @@ import 'tmdb_http_client.dart';
 /// 从候选 Logo 中挑出最终下载的版本。
 typedef LogoChooser = Future<String?> Function(List<LogoChoice> candidates);
 
+typedef TmdbIdentitySeason = ({
+  int number,
+  String title,
+  int? year,
+  String? poster,
+});
+
 /// 固定 TMDB API 域名、串行请求与连接故障时的备用入口。
 class TmdbMetadataService {
   TmdbMetadataService({
@@ -608,6 +615,29 @@ class TmdbMetadataService {
       if (title.isNotEmpty) titles.add(title);
     }
     return titles.toList();
+  }
+
+  Future<List<TmdbIdentitySeason>> identitySeasons(
+    int id,
+    String language,
+  ) async {
+    final data = await _request('tv/$id', {'language': language});
+    if (data['id'] != id || data['seasons'] is! List) {
+      throw const FilmCatalogException('invalidMetadata');
+    }
+    return [
+      for (final row in data['seasons'] as List)
+        if (row case {
+          'name': final String title,
+          'season_number': final int number,
+        } when number > 0 && title.trim().isNotEmpty)
+          (
+            number: number,
+            title: title,
+            year: DateTime.tryParse(row['air_date'] as String? ?? '')?.year,
+            poster: row['poster_path'] as String?,
+          ),
+    ];
   }
 
   Future<Map<String, dynamic>> season(

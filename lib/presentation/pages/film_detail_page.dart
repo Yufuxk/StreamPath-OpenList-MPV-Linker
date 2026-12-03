@@ -856,6 +856,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
           catalog: widget.catalog,
           work: work,
           initialSeries: series,
+          directOnly: series == null,
           initialBackdrop: backdrop,
           onOpenItem: widget.onOpenItem,
           onContinueSelected: widget.onContinueSelected,

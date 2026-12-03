@@ -8,6 +8,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../models/film_catalog_item.dart';
 import '../models/film_relation.dart';
+import '../models/film_relation_discovery.dart';
 import '../models/film_metadata_edit.dart';
 import '../models/film_fast_task.dart';
 import '../models/film_directory_exclusions.dart';
@@ -39,6 +40,7 @@ part 'film_catalog_fast_tasks.dart';
 part 'film_catalog_extras.dart';
 part 'film_catalog_metadata.dart';
 part 'film_catalog_relations.dart';
+part 'film_catalog_discovery.dart';
 
 /// 永久影视目录；远端操作始终在写事务外完成。
 class FilmCatalogStore extends ChangeNotifier {
@@ -65,7 +67,28 @@ class FilmCatalogStore extends ChangeNotifier {
   Listenable get presentationChanges => _presentationChanges;
   final _filmRelationChanges = ChangeNotifier();
   Listenable get filmRelationChanges => _filmRelationChanges;
-  void _notifyFilmRelations() => _filmRelationChanges.notifyListeners();
+  Set<String>? _filmRelationIdentities;
+  bool filmRelationChangeAffects(String identity) =>
+      _filmRelationIdentities?.contains(identity) ?? true;
+  void _notifyFilmRelations([Set<String>? identities]) {
+    final previous = _filmRelationIdentities;
+    _filmRelationIdentities = identities;
+    try {
+      _filmRelationChanges.notifyListeners();
+    } finally {
+      _filmRelationIdentities = previous;
+    }
+  }
+
+  final _filmDiscoveryInputs = StreamController<FilmDiscoveryInput>.broadcast();
+  Stream<FilmDiscoveryInput> get filmDiscoveryInputs =>
+      _filmDiscoveryInputs.stream;
+  void _notifyFilmDiscovery(FilmDiscoveryInput input) {
+    if (!_closing && _filmDiscoveryInputs.hasListener) {
+      _filmDiscoveryInputs.add(input);
+    }
+  }
+
   bool _showFilmRelations = true;
   bool get showFilmRelations => _showFilmRelations;
   bool _filmRelationsAvailableOnly = true;
@@ -541,11 +564,11 @@ class FilmCatalogStore extends ChangeNotifier {
     final db = await (factory ?? (Platform.isWindows ? databaseFactoryFfi : databaseFactory)).openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 15,
+        version: 17,
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
           final version = await db.getVersion();
-          if (version > 0 && version < 15 && path != inMemoryDatabasePath) {
+          if (version > 0 && version < 17 && path != inMemoryDatabasePath) {
             final backup =
                 '$path.before-v${version + 1}-${DateTime.now().microsecondsSinceEpoch}.bak';
             await db.execute("VACUUM INTO '${backup.replaceAll("'", "''")}'");
@@ -571,7 +594,11 @@ class FilmCatalogStore extends ChangeNotifier {
           for (final statement in _playlistSchema) {
             await db.execute(statement);
           }
-          for (final statement in _relationSchema) {
+          for (final statement in [
+            ..._relationSchema,
+            ..._filmDiscoverySchema,
+            _filmDiscoveryLabelsColumn,
+          ]) {
             await db.execute(statement);
           }
           await _upgradeExtras(db);
@@ -716,6 +743,12 @@ class FilmCatalogStore extends ChangeNotifier {
               await db.execute(statement);
             }
           }
+          if (oldVersion < 16) {
+            for (final statement in _filmDiscoverySchema) {
+              await db.execute(statement);
+            }
+          }
+          if (oldVersion < 17) await db.execute(_filmDiscoveryLabelsColumn);
         },
         onOpen: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
@@ -784,6 +817,7 @@ class FilmCatalogStore extends ChangeNotifier {
     _watchReadTimer?.cancel();
     await Future.wait(_activeWatchReads);
     if (_watchReads.isNotEmpty) await _flushWatchReads();
+    await _filmDiscoveryInputs.close();
     await _db.close();
     _watchChanges.dispose();
     _dataChanges.dispose();
@@ -808,8 +842,12 @@ class FilmCatalogStore extends ChangeNotifier {
     return rows.isEmpty ? null : FilmCatalogRoot.fromRow(rows.single);
   }
 
-  Future<void> setRootEnabled(int id, bool enabled) =>
-      setPreference('library_enabled:$id', enabled);
+  Future<void> setRootEnabled(int id, bool enabled) async {
+    await setPreference('library_enabled:$id', enabled);
+    if (enabled) {
+      _notifyFilmDiscovery((rootId: id, identities: null, workIds: null));
+    }
+  }
 
   Future<bool> playbackVersionAvailable(
     String sourceId,
@@ -1164,6 +1202,7 @@ class FilmCatalogStore extends ChangeNotifier {
     required bool Function() cancelled,
     bool incremental = false,
     String? scopePath,
+    Set<int> discoveryWorkIds = const {},
   }) async {
     await _db.transaction((txn) async {
       await _checkScan(txn, id, generation);
@@ -1216,6 +1255,13 @@ class FilmCatalogStore extends ChangeNotifier {
         whereArgs: [id, generation],
       );
     });
+    if (discoveryWorkIds.isNotEmpty) {
+      _notifyFilmDiscovery((
+        rootId: id,
+        identities: null,
+        workIds: discoveryWorkIds,
+      ));
+    }
     notifyListeners();
   }
 
@@ -1338,6 +1384,13 @@ class FilmCatalogStore extends ChangeNotifier {
       return result;
     });
     if (result.$1) _notifyChange(watch: result.$2);
+    if (result.$3.isNotEmpty) {
+      _notifyFilmDiscovery((
+        rootId: null,
+        identities: result.$3,
+        workIds: null,
+      ));
+    }
   }
 
   /// 刮削资料逐项关联已登记资源，保留请求期间的人工纠错。
@@ -1347,9 +1400,16 @@ class FilmCatalogStore extends ChangeNotifier {
       (txn) => _applyMetadata(txn, id, Map.of(matches)),
     );
     if (result.$1) _notifyChange(watch: result.$2);
+    if (result.$3.isNotEmpty) {
+      _notifyFilmDiscovery((
+        rootId: null,
+        identities: result.$3,
+        workIds: null,
+      ));
+    }
   }
 
-  Future<(bool, bool)> _applyMetadata(
+  Future<(bool, bool, Set<String>)> _applyMetadata(
     DatabaseExecutor txn,
     int id,
     Map<String, FilmScanMatch> prepared,
@@ -1362,7 +1422,8 @@ class FilmCatalogStore extends ChangeNotifier {
       where: 'id = ?',
       whereArgs: [id],
     );
-    if (roots.isEmpty) return (false, false);
+    if (roots.isEmpty) return (false, false, <String>{});
+    final discovered = <String>{};
     final workIds = <String, int>{};
     final savedSeasons = <(int, int)>{};
     for (final entry in prepared.entries) {
@@ -1457,6 +1518,9 @@ class FilmCatalogStore extends ChangeNotifier {
           row['binding_origin'] != 'manual' &&
           row['episode_mapping_origin'] != 'manual';
       if (row['work_id'] == null || rebind) {
+        if (match.work.tmdbId > 0 && !match.reviewRequired) {
+          discovered.add(workKey);
+        }
         changed = watchChanged = true;
         await txn.update(
           'resources',
@@ -1501,7 +1565,7 @@ class FilmCatalogStore extends ChangeNotifier {
       }
       await _confirmMovieMain(txn, row, match.work);
     }
-    return (changed, watchChanged);
+    return (changed, watchChanged, discovered);
   }
 
   Future<void> finishScan(
@@ -2656,6 +2720,13 @@ class FilmCatalogStore extends ChangeNotifier {
         );
       }
     });
+    if (work.tmdbId > 0) {
+      _notifyFilmDiscovery((
+        rootId: null,
+        identities: {work.identity},
+        workIds: null,
+      ));
+    }
     for (final source in snapshots.map((r) => r.sourceId).toSet()) {
       await reconcilePlaylists(sourceId: source);
     }
@@ -2682,6 +2753,14 @@ class FilmCatalogStore extends ChangeNotifier {
         if (updated != 1) throw const FilmCatalogException('staleMatch');
       }
     });
+    _notifyFilmDiscovery((
+      rootId: null,
+      identities: null,
+      workIds: snapshots
+          .map((resource) => resource.workId)
+          .whereType<int>()
+          .toSet(),
+    ));
     notifyListeners();
   }
 

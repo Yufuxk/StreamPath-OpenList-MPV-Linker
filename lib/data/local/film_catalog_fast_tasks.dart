@@ -291,6 +291,13 @@ extension FilmCatalogFastTasks on FilmCatalogStore {
       return result;
     });
     if (result.$1) _notifyChange(watch: result.$2);
+    if (result.$3.isNotEmpty) {
+      _notifyFilmDiscovery((
+        rootId: null,
+        identities: result.$3,
+        workIds: null,
+      ));
+    }
   }
 
   Future<void> commitFastScan(

@@ -1,22 +1,29 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/local/film_catalog_store.dart';
+import '../../data/models/app_language.dart';
+import '../../domain/services/film_relation_provider.dart';
+import '../../domain/services/tmdb_metadata_service.dart';
 import '../../data/models/film_catalog_item.dart';
 import '../../data/models/film_relation.dart';
+import '../../data/models/film_relation_discovery.dart';
 import '../controllers/film_catalog_controller.dart';
 import '../controllers/smooth_wheel_scroll_controller.dart';
 import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
+import 'cinematic_states.dart';
 import 'directory_scroll_view.dart';
 import 'film_artwork.dart';
 import 'film_relation_data.dart';
 import 'glass_dialog.dart';
 import 'sp_dialog.dart';
+import 'sp_controls.dart';
 import 'sp_icons.dart';
 import 'sp_menu.dart';
 
@@ -25,11 +32,16 @@ Future<bool?> showFilmRelationDialog(
   required FilmCatalogController catalog,
   required FilmWork work,
   String? seriesId,
+  String? reviewTarget,
 }) => showGlassDialog<bool>(
   context: context,
   barrierDismissible: false,
-  builder: (_) =>
-      _FilmRelationDialog(catalog: catalog, work: work, seriesId: seriesId),
+  builder: (_) => _FilmRelationDialog(
+    catalog: catalog,
+    work: work,
+    seriesId: seriesId,
+    reviewTarget: reviewTarget,
+  ),
 );
 
 enum _RelationAction { edit, source, membership, unlink, undo }
@@ -39,10 +51,12 @@ class _FilmRelationDialog extends StatefulWidget {
     required this.catalog,
     required this.work,
     this.seriesId,
+    this.reviewTarget,
   });
   final FilmCatalogController catalog;
   final FilmWork work;
   final String? seriesId;
+  final String? reviewTarget;
 
   @override
   State<_FilmRelationDialog> createState() => _FilmRelationDialogState();
@@ -52,11 +66,18 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
   final _name = TextEditingController();
   final _searchField = TextEditingController();
   final _selectedResult = GlobalKey();
+  final _reviewRow = GlobalKey();
   final _draftWorks = <String, FilmWork>{};
   final _scroll = SmoothWheelScrollController();
   final _edges = <String, FilmRelationEdit>{};
   final _members = <(String, String), FilmSeriesMemberEdit>{};
+  final _pairDecisions = <String, bool>{};
+  final _identityDecisions = <(String, String), FilmIdentityDecision>{};
+  final _evidenceBefore = <String, List<FilmRelationEvidence>>{};
   FilmRelationSnapshot? _snapshot;
+  Map<String, ({int? year, String? poster})> _identityArtwork = {};
+  bool _requestedIdentityArtwork = false, _requestedIdentityLabels = false;
+  String? _identityLoadError;
   FilmWork? _target;
   FilmRelationType _type = FilmRelationType.sequel;
   String? _join;
@@ -74,22 +95,37 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
   Set<String>? get _sources =>
       activeFilmRelationSources(context.read<AppState?>());
   String get _anchor => widget.work.identity;
-  bool get _dirty => _edges.isNotEmpty || _members.isNotEmpty;
+  bool get _dirty =>
+      _edges.isNotEmpty ||
+      _members.isNotEmpty ||
+      _pairDecisions.isNotEmpty ||
+      _identityDecisions.isNotEmpty;
 
   @override
   void initState() {
     super.initState();
     _seriesId = widget.seriesId;
+    _catalog.store.filmRelationChanges.addListener(_onRelationChange);
     unawaited(_loadGroup());
   }
 
   @override
   void dispose() {
+    _catalog.store.filmRelationChanges.removeListener(_onRelationChange);
     _searchTimer?.cancel();
     _name.dispose();
     _searchField.dispose();
     _scroll.dispose();
     super.dispose();
+  }
+
+  void _onRelationChange() {
+    if (!_dirty &&
+        _target == null &&
+        !_saving &&
+        _catalog.store.filmRelationChangeAffects(_anchor)) {
+      unawaited(_loadGroup());
+    }
   }
 
   Future<void> _loadGroup() async {
@@ -106,10 +142,148 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
       );
     }, onError: (value) => error = filmCatalogErrorText(value));
     if (!mounted || revision != _groupRevision) return;
+    final focusReview =
+        _snapshot == null && snapshot != null && widget.reviewTarget != null;
     setState(() {
       if (snapshot != null) _snapshot = snapshot;
       _loadError = error;
     });
+    if (snapshot != null && snapshot!.identityCandidates.isNotEmpty) {
+      unawaited(_loadIdentityPresentation(snapshot!.identityCandidates));
+    }
+    if (focusReview) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_reviewRow.currentContext case final row?) {
+          Scrollable.ensureVisible(row, alignment: .12);
+        }
+      });
+    }
+  }
+
+  Future<void> _loadIdentityPresentation(
+    List<FilmIdentityCandidate> candidates,
+  ) async {
+    final discovery = _catalog.relationDiscovery;
+    if (!_requestedIdentityLabels &&
+        discovery?.enabled == true &&
+        candidates.any((row) => row.labels == null)) {
+      _requestedIdentityLabels = true;
+      try {
+        var changed = false;
+        await _catalog.run(() async {
+          changed = await discovery!.loadCachedIdentityLabels(candidates);
+        }, onError: (_) => _setIdentityLoadError());
+        if (!mounted) return;
+        if (changed) {
+          await _loadGroup();
+          return;
+        }
+      } on FilmDiscoveryRequestException {
+        _setIdentityLoadError();
+      } on DioException {
+        _setIdentityLoadError();
+      }
+    }
+
+    if (!mounted || _requestedIdentityArtwork) return;
+    final work = widget.work;
+    final names = {
+      for (final row in candidates)
+        row.externalId: {
+          for (final name in row.labels?.values ?? const <String>[])
+            _identityTitleKey(name),
+        },
+    };
+    if (names.values.every((names) => names.isEmpty)) return;
+    _requestedIdentityArtwork = true;
+    final artwork = <String, ({int? year, String? poster})>{};
+    final localKey = _identityTitleKey(work.originalTitle);
+    final matchingWork = names.entries
+        .where((entry) => entry.value.contains(localKey))
+        .singleOrNull;
+    if (matchingWork != null) {
+      final year = candidates
+          .firstWhere((row) => row.externalId == matchingWork.key)
+          .year;
+      if (year != null && year == work.year) {
+        artwork[matchingWork.key] = (year: year, poster: work.posterPath);
+      }
+    }
+    if (work.type == FilmMediaType.tv && work.tmdbId > 0) {
+      await _catalog.run(() async {
+        final local = await _catalog.store.seasons(work.id);
+        final seasons = <TmdbIdentitySeason>[
+          for (final entry in local.entries)
+            if (entry.value['name'] case final String title when entry.key > 0)
+              (
+                number: entry.key,
+                title: title,
+                year: entry.value['year'] as int?,
+                poster: entry.value['poster_path'] as String?,
+              ),
+        ];
+        _matchIdentitySeasons(names, seasons, artwork);
+        if (artwork.length == names.length ||
+            !mounted ||
+            discovery?.enabled != true ||
+            !await _catalog.tmdb.hasToken()) {
+          return;
+        }
+        final locale = work.metadata['original_language'] == 'ja'
+            ? 'ja-JP'
+            : 'en-US';
+        final original = await _catalog.tmdb.identitySeasons(
+          work.tmdbId,
+          locale,
+        );
+        _matchIdentitySeasons(names, original, artwork, local: local);
+      }, onError: (_) => _setIdentityLoadError());
+    }
+    if (mounted) setState(() => _identityArtwork = artwork);
+  }
+
+  void _setIdentityLoadError() {
+    if (mounted) setState(() => _identityLoadError = '无法读取候选资料');
+  }
+
+  static String _identityTitleKey(String name) =>
+      name.toLowerCase().replaceAll(RegExp(r'[\p{P}\s]+', unicode: true), '');
+
+  void _matchIdentitySeasons(
+    Map<String, Set<String>> names,
+    List<TmdbIdentitySeason> seasons,
+    Map<String, ({int? year, String? poster})> artwork, {
+    Map<int, Map<String, dynamic>> local = const {},
+  }) {
+    for (final entry in names.entries) {
+      final season = seasons.where((season) {
+        final name = _identityTitleKey(season.title);
+        return entry.value.contains(name) &&
+            names.values.where((titles) => titles.contains(name)).length == 1;
+      }).singleOrNull;
+      if (season != null) {
+        artwork[entry.key] = (
+          year: season.year ?? local[season.number]?['year'] as int?,
+          poster:
+              local[season.number]?['poster_path'] as String? ?? season.poster,
+        );
+      }
+    }
+  }
+
+  String? _identityName(FilmIdentityCandidate row) {
+    final preferred = switch (context.l10n.language) {
+      AppLanguage.simplifiedChinese => const ['zh-hans', 'zh-cn', 'zh'],
+      AppLanguage.traditionalChinese => const ['zh-hant', 'zh-tw', 'zh'],
+      AppLanguage.japanese => const ['ja'],
+      AppLanguage.english => const ['en'],
+    };
+    final labels = row.labels;
+    if (labels == null) return null;
+    for (final language in [...preferred, 'en', 'ja']) {
+      if (labels[language] case final title?) return title;
+    }
+    return labels.values.firstOrNull;
   }
 
   void _queryChanged(String value) {
@@ -201,6 +375,8 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
     }
     setState(() {
       _draftWorks[target.identity] = target;
+      _recordEvidence(target.identity);
+      _pairDecisions.remove(target.identity);
       _edges[target.identity] = (
         target: target.identity,
         previous: previous,
@@ -223,6 +399,14 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
         _anchor,
         edges: _edges.values.toList(),
         members: _members.values.toList(),
+        pairDecisions: _pairDecisions,
+        identityDecisions: _identityDecisions.values.toList(),
+        expectedEvidence: {
+          for (final entry in _evidenceBefore.entries)
+            if (_edges.containsKey(entry.key) ||
+                _pairDecisions[entry.key] == false)
+              entry.key: entry.value,
+        },
         sourceId: _catalog.sourceId,
         sourceIds: _sources,
       ),
@@ -230,7 +414,12 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
     );
     if (!mounted) return;
     setState(() => _saving = false);
-    if (ok) Navigator.of(context).pop(true);
+    if (ok) {
+      if (_catalog.relationDiscovery case final discovery?) {
+        unawaited(_catalog.run(discovery.refreshReviewProgress));
+      }
+      Navigator.of(context).pop(true);
+    }
   }
 
   Future<void> _resetOrder(FilmRelationSnapshot snapshot) async {
@@ -351,7 +540,10 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
         ),
         const SizedBox(height: 12),
         if (snapshot.series.isEmpty)
-          const AppText('尚未加入系列')
+          const ImmersiveEmptyState.compact(
+            icon: SPIcons.library,
+            title: '尚未加入系列',
+          )
         else
           SPDropdownButtonFormField<String>(
             key: ValueKey(selected?.id),
@@ -389,6 +581,37 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _searchPanel(snapshot),
+        if (_catalog.relationDiscovery case final discovery?)
+          ListenableBuilder(
+            listenable: discovery,
+            builder: (context, _) => !discovery.enabled
+                ? const SizedBox.shrink()
+                : Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: SPButton(
+                      onPressed: _saving
+                          ? null
+                          : () => _catalog.run(
+                              () => discovery.discover(
+                                identities: {
+                                  _anchor,
+                                  for (final member in snapshot.members)
+                                    if (!member.excluded &&
+                                        member.target.available)
+                                      member.target.identity,
+                                },
+                                sourceId: _catalog.sourceId,
+                                refresh: true,
+                              ),
+                            ),
+                      label: const AppText('刷新关联'),
+                    ),
+                  ),
+          ),
+        if (snapshot.candidates.isNotEmpty ||
+            snapshot.identityCandidates.isNotEmpty ||
+            snapshot.rejected.isNotEmpty)
+          _discoveryReview(snapshot),
         const SizedBox(height: 16),
         const Divider(),
         const SizedBox(height: 8),
@@ -476,8 +699,11 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
           )
         else if (_results.isEmpty && !_more && _query.isNotEmpty)
           const Padding(
-            padding: EdgeInsets.symmetric(vertical: 12),
-            child: AppText('没有匹配结果'),
+            padding: EdgeInsets.only(top: 12, bottom: 8),
+            child: ImmersiveEmptyState.compact(
+              icon: SPIcons.search,
+              title: '没有匹配结果',
+            ),
           ),
         if (target != null &&
             !_results.any((work) => work.identity == target.identity))
@@ -552,7 +778,11 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
       children: [
         _heading('已确认关系', count: relations.length),
         const SizedBox(height: 8),
-        if (relations.isEmpty && _edges.isEmpty) const AppText('暂无作品关联'),
+        if (relations.isEmpty && _edges.isEmpty)
+          const ImmersiveEmptyState.compact(
+            icon: SPIcons.link,
+            title: '暂无作品关联',
+          ),
         for (final identity in {...relations.keys, ..._edges.keys})
           _relationRow(identity, relations[identity]),
       ],
@@ -573,6 +803,8 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
       subtitle: Text(
         [
           _details(work, label: label, release: relation?.target.releaseLabel),
+          if (_snapshot?.automaticRelations.contains(identity) == true)
+            'Wikidata',
           if (draft != null) context.l10n.text('待保存'),
         ].join(' · '),
       ),
@@ -583,6 +815,8 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
         itemBuilder: (_) => [
           if (work != null)
             _menuItem(_RelationAction.edit, SPIcons.edit, '修改关系类型'),
+          if (_snapshot?.evidence[identity]?.isNotEmpty == true)
+            _menuItem(_RelationAction.source, SPIcons.info, '查看关联来源'),
           if (draft != null)
             _menuItem(_RelationAction.undo, SPIcons.restore, '撤销')
           else
@@ -598,11 +832,17 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
             _choose(work!, scrollToEditor: true);
             return;
           }
+          if (action == _RelationAction.source) {
+            _showEvidence(_snapshot!.evidence[identity]!);
+            return;
+          }
           setState(() {
             if (action == _RelationAction.undo) {
               _edges.remove(identity);
               _draftWorks.remove(identity);
+              _evidenceBefore.remove(identity);
             } else {
+              _recordEvidence(identity);
               _edges[identity] = (
                 target: identity,
                 previous: relation!.type,
@@ -617,6 +857,206 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
       ),
     );
   }
+
+  void _recordEvidence(String identity) {
+    final evidence = _snapshot?.evidence[identity];
+    if (evidence != null) _evidenceBefore[identity] = evidence;
+  }
+
+  String _decisionLabel(FilmDiscoveryDecision decision) => switch (decision) {
+    FilmDiscoveryDecision.automatic => '已核实作品身份和衍生关系',
+    FilmDiscoveryDecision.sequence => '公开声明只说明先后顺序',
+    FilmDiscoveryDecision.qualified => '声明含季集或范围限定',
+    FilmDiscoveryDecision.ambiguous => '作品身份或粒度待核对',
+    FilmDiscoveryDecision.conflict => '来源声明互相冲突',
+  };
+
+  Future<void> _showEvidence(
+    List<FilmRelationEvidence> evidence,
+  ) => showGlassDialog<void>(
+    context: context,
+    builder: (context) => SPDialog(
+      title: const AppText('查看关联来源'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final row in evidence) ...[
+              Text('Wikidata · ${row.property} · ${row.rank}'),
+              Text('${row.owner} → ${row.externalTarget} · r${row.revision}'),
+              AppText(_decisionLabel(row.decision)),
+              Text(
+                MaterialLocalizations.of(context).formatShortDate(
+                  DateTime.fromMillisecondsSinceEpoch(row.checkedAt),
+                ),
+              ),
+              SelectableText(
+                row.reference ??
+                    'https://www.wikidata.org/wiki/${row.owner}#${row.property}',
+              ),
+              const SizedBox(height: 8),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const AppText('关闭'),
+        ),
+      ],
+    ),
+  );
+
+  Widget _discoveryReview(FilmRelationSnapshot snapshot) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const SizedBox(height: 16),
+      if (snapshot.identityCandidates.isNotEmpty) ...[
+        KeyedSubtree(
+          key: widget.reviewTarget == _anchor ? _reviewRow : null,
+          child: _heading('作品身份待确认', count: snapshot.identityCandidates.length),
+        ),
+        if (_identityLoadError case final error?) AppText(error),
+        for (final row in snapshot.identityCandidates)
+          ListTile(
+            key: ValueKey(('identity-candidate', row.externalId)),
+            contentPadding: EdgeInsets.zero,
+            leading: FilmArtwork(
+              cache: _catalog.images,
+              path: _identityArtwork[row.externalId]?.poster,
+              width: 34,
+              height: 51,
+              borderRadius: 8,
+            ),
+            title: Text(_identityName(row) ?? context.l10n.text('候选名称暂不可用')),
+            subtitle: Text(
+              [
+                if ((_identityArtwork[row.externalId]?.year ?? row.year)
+                    case final year?)
+                  '$year',
+                'Wikidata · ${row.externalId}',
+                if (_identityDecisions.containsKey((
+                  row.provider,
+                  row.externalId,
+                )))
+                  context.l10n.text('待保存')
+                else if (row.selected)
+                  context.l10n.text('已确认作品身份'),
+              ].join(' · '),
+            ),
+            trailing: SPPopupMenuButton<bool>(
+              itemBuilder: (_) => [
+                PopupMenuItem(value: true, child: const AppText('确认作品身份')),
+                PopupMenuItem(value: false, child: const AppText('忽略候选')),
+              ],
+              onSelected: (value) => setState(() {
+                _identityDecisions.removeWhere(
+                  (key, decision) =>
+                      decision.provider == row.provider &&
+                      decision.accept &&
+                      value,
+                );
+                _identityDecisions[(row.provider, row.externalId)] = (
+                  provider: row.provider,
+                  externalId: row.externalId,
+                  accept: value,
+                );
+              }),
+            ),
+          ),
+      ],
+      if (snapshot.candidates.isNotEmpty) ...[
+        _heading('待确认关联', count: snapshot.candidates.length),
+        for (final candidate in snapshot.candidates)
+          if (candidate.target.work case final work?)
+            ListTile(
+              key: ValueKey(('candidate', work.identity)),
+              contentPadding: EdgeInsets.zero,
+              leading: _poster(work),
+              title: Text(
+                work.title,
+                key: widget.reviewTarget == work.identity ? _reviewRow : null,
+              ),
+              subtitle: Text(
+                [
+                  _details(work),
+                  for (final reason
+                      in candidate.evidence.map((row) => row.decision).toSet())
+                    context.l10n.text(_decisionLabel(reason)),
+                  if (_pairDecisions.containsKey(work.identity) ||
+                      _edges.containsKey(work.identity))
+                    context.l10n.text('待保存'),
+                ].join(' · '),
+              ),
+              trailing: SPPopupMenuButton<_RelationAction>(
+                itemBuilder: (_) => [
+                  _menuItem(_RelationAction.source, SPIcons.info, '查看关联来源'),
+                  if (_pairDecisions.containsKey(work.identity) ||
+                      _edges.containsKey(work.identity))
+                    _menuItem(_RelationAction.undo, SPIcons.restore, '撤销')
+                  else ...[
+                    _menuItem(_RelationAction.edit, SPIcons.edit, '确认关联'),
+                    _menuItem(_RelationAction.unlink, SPIcons.remove, '忽略候选'),
+                  ],
+                ],
+                onSelected: (action) {
+                  switch (action) {
+                    case _RelationAction.source:
+                      _showEvidence(candidate.evidence);
+                    case _RelationAction.edit:
+                      _choose(
+                        work,
+                        scrollToEditor: true,
+                        defaultType: candidate.suggestedType,
+                      );
+                    case _RelationAction.undo:
+                      setState(() {
+                        _pairDecisions.remove(work.identity);
+                        _edges.remove(work.identity);
+                        _draftWorks.remove(work.identity);
+                        _evidenceBefore.remove(work.identity);
+                      });
+                    case _RelationAction.unlink:
+                      setState(() {
+                        _recordEvidence(work.identity);
+                        _pairDecisions[work.identity] = false;
+                      });
+                    case _RelationAction.membership:
+                      break;
+                  }
+                },
+              ),
+            ),
+      ],
+      if (snapshot.rejected.isNotEmpty) ...[
+        _heading('已解除的自动关联', count: snapshot.rejected.length),
+        for (final target in snapshot.rejected)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(target.work!.title),
+            subtitle: _pairDecisions[target.identity] == true
+                ? const AppText('待保存')
+                : null,
+            trailing: TextButton(
+              onPressed: _saving
+                  ? null
+                  : () => setState(() {
+                      if (_pairDecisions[target.identity] == true) {
+                        _pairDecisions.remove(target.identity);
+                      } else {
+                        _pairDecisions[target.identity] = true;
+                      }
+                    }),
+              child: AppText(
+                _pairDecisions[target.identity] == true ? '撤销' : '恢复自动关联',
+              ),
+            ),
+          ),
+      ],
+    ],
+  );
 
   Widget _editForm(BuildContext context, FilmRelationSnapshot snapshot) {
     final target = _target!;
@@ -766,7 +1206,16 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(series.name),
-                      if (member.automatic) const AppText('TMDB 电影合集'),
+                      if (member.automatic)
+                        AppText(
+                          series.id.startsWith('auto:wikidata:')
+                              ? 'Wikidata'
+                              : 'TMDB 电影合集',
+                        ),
+                      if (series.id.startsWith('auto:wikidata:'))
+                        SelectableText(
+                          'https://www.wikidata.org/wiki/${series.id.split(':').last}',
+                        ),
                       if (member.manual) const AppText('手动加入系列'),
                     ],
                   ),
@@ -807,9 +1256,12 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
       canPop: !_saving,
       child: SPDialog(
         title: const AppText('管理作品关联'),
-        content: SizedBox(
-          width: 880,
-          height: MediaQuery.sizeOf(context).height * .68,
+        content: ConstrainedBox(
+          constraints: BoxConstraints(
+            minWidth: 880,
+            maxWidth: 880,
+            maxHeight: MediaQuery.sizeOf(context).height * .68,
+          ),
           child: DirectoryScrollView(
             controller: _scroll,
             builder: (scroll) => SingleChildScrollView(

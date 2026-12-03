@@ -5,6 +5,9 @@ import '../widgets/sp_menu.dart';
 import '../../data/local/film_catalog_store.dart';
 import '../../domain/services/film_catalog_scanner.dart';
 import '../widgets/film_directory_dialog.dart';
+import '../widgets/film_relation_dialog.dart';
+import '../controllers/smooth_wheel_scroll_controller.dart';
+import '../widgets/cinematic_states.dart';
 import '../widgets/directory_scroll_view.dart';
 import '../widgets/settings_group_card.dart';
 import '../widgets/settings_columns.dart';
@@ -12,6 +15,9 @@ import '../widgets/glass_surface.dart';
 import '../theme/glass_tokens.dart';
 
 import 'package:flutter/material.dart';
+
+import '../../data/models/film_relation_discovery.dart';
+import '../../domain/services/film_relation_discovery.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/models/film_catalog_item.dart';
@@ -733,6 +739,19 @@ class _FilmLibraryManagePageState extends State<FilmLibraryManagePage>
                               ),
                             ),
                     ),
+                    if (c.relationDiscovery case final discovery?)
+                      _FilmDiscoverySettings(
+                        discovery: discovery,
+                        sources: {
+                          for (final root in c.enabledRoots)
+                            if (c.sourceId == null ||
+                                root.sourceId == c.sourceId)
+                              root.sourceId: root.displayName,
+                        },
+                        catalog: c,
+                        saving: _saving,
+                        onAction: (action) => _settingAction(action),
+                      ),
                   ],
                 ),
               ),
@@ -1383,4 +1402,383 @@ class _AddFilmRootDialogState extends State<_AddFilmRootDialog> {
       ],
     );
   }
+}
+
+class _FilmDiscoverySettings extends StatefulWidget {
+  const _FilmDiscoverySettings({
+    required this.discovery,
+    required this.sources,
+    required this.catalog,
+    required this.saving,
+    required this.onAction,
+  });
+
+  final FilmRelationDiscovery discovery;
+  final Map<String, String> sources;
+  final FilmCatalogController catalog;
+  final bool saving;
+  final Future<void> Function(Future<void> Function()) onAction;
+
+  @override
+  State<_FilmDiscoverySettings> createState() => _FilmDiscoverySettingsState();
+}
+
+class _FilmDiscoverySettingsState extends State<_FilmDiscoverySettings> {
+  String? _source;
+
+  Future<void> _openReview() => showGlassDialog<void>(
+    context: context,
+    builder: (_) => _FilmDiscoveryReviewDialog(
+      catalog: widget.catalog,
+      discovery: widget.discovery,
+    ),
+  );
+
+  Future<void> _clear() async {
+    final confirmed = await showGlassDialog<bool>(
+      context: context,
+      builder: (context) => SPDialog(
+        title: const AppText('清除外部关联数据'),
+        content: const AppText('移除外部证据和待确认结果，保留人工关联、拒绝和排序。'),
+        actions: [
+          SPButton.dialog(
+            onPressed: () => Navigator.pop(context, false),
+            label: const AppText('取消'),
+          ),
+          SPButton.dialog(
+            kind: SPButtonKind.primary,
+            onPressed: () => Navigator.pop(context, true),
+            label: const AppText('清除外部关联数据'),
+          ),
+        ],
+      ),
+    );
+    if (mounted && confirmed == true) {
+      await widget.onAction(widget.discovery.clear);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final discovery = widget.discovery;
+    return ListenableBuilder(
+      listenable: discovery,
+      builder: (context, _) {
+        final status = discovery.progress;
+        final queued = status.count(FilmDiscoveryState.queued);
+        final checked = status.count(FilmDiscoveryState.checked);
+        final empty = status.count(FilmDiscoveryState.noEvidence);
+        final failed = status.count(FilmDiscoveryState.failed);
+        final skipped = status.count(FilmDiscoveryState.skipped);
+        final any =
+            status.states.isNotEmpty ||
+            status.relations > 0 ||
+            status.candidates > 0;
+        final disabled = !discovery.ready || widget.saving;
+        final source =
+            widget.catalog.sourceId ??
+            (widget.sources.containsKey(_source) ? _source : null);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SPToggleTile(
+              key: const Key('film-relation-discovery-enabled'),
+              title: const AppText('自动发现作品关联'),
+              subtitle: const AppText(
+                '向 Wikidata 查询公开作品 ID。关闭后停止联网，已发现的关系仍可离线查看。',
+              ),
+              value: discovery.enabled,
+              onChanged: disabled
+                  ? null
+                  : (value) =>
+                        widget.onAction(() => discovery.setEnabled(value)),
+            ),
+            if (discovery.enabled &&
+                widget.catalog.sourceId == null &&
+                widget.sources.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: SPDropdownButtonFormField<String>(
+                  key: ValueKey(source),
+                  initialValue: source ?? '',
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    labelText: context.l10n.text('发现范围'),
+                  ),
+                  items: [
+                    DropdownMenuItem(value: '', child: const AppText('全部影视库')),
+                    for (final entry in widget.sources.entries)
+                      DropdownMenuItem(
+                        value: entry.key,
+                        child: Text(
+                          entry.value,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: disabled
+                      ? null
+                      : (value) => setState(() => _source = value),
+                ),
+              ),
+            if (discovery.enabled &&
+                (queued > 0 || checked + empty + skipped + failed > 0)) ...[
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Text(
+                  context.l10n.format(
+                    '已检查 {checked} 部 · 等待 {queued} 部 · 无证据 {empty} 部 · 跳过 {skipped} 部 · 失败 {failed} 部',
+                    {
+                      'checked': checked + empty,
+                      'queued': queued,
+                      'empty': empty,
+                      'skipped': skipped,
+                      'failed': failed,
+                    },
+                  ),
+                ),
+              ),
+              Text(
+                context.l10n.format(
+                  '自动关系 {relations} 条 · 待确认 {candidates} 条 · 系列 {series} 个',
+                  {
+                    'relations': status.relations,
+                    'candidates': status.candidates,
+                    'series': status.series,
+                  },
+                ),
+              ),
+            ],
+            if (discovery.running) const AppText('正在发现关联…'),
+            if (discovery.enabled && discovery.lastError != null)
+              const AppText('发现未完成，已保存的关系仍可使用。'),
+            if (discovery.enabled || any)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    if (discovery.enabled)
+                      SPButton(
+                        key: const Key('film-relation-discover'),
+                        onPressed: disabled
+                            ? null
+                            : () => widget.onAction(
+                                () => discovery.discover(
+                                  sourceId: source,
+                                  refresh: failed > 0,
+                                ),
+                              ),
+                        label: AppText(failed > 0 ? '刷新关联' : '发现关联'),
+                      ),
+                    if (discovery.enabled &&
+                        (queued > 0 || discovery.paused)) ...[
+                      SPButton(
+                        onPressed: disabled
+                            ? null
+                            : () => widget.onAction(
+                                () => discovery.setPaused(!discovery.paused),
+                              ),
+                        label: AppText(discovery.paused ? '继续发现' : '暂停发现'),
+                      ),
+                      if (queued > 0)
+                        SPButton(
+                          onPressed: disabled
+                              ? null
+                              : () => widget.onAction(discovery.cancel),
+                          label: const AppText('取消发现'),
+                        ),
+                    ],
+                    SPButton(
+                      key: const Key('film-relation-review'),
+                      onPressed: disabled ? null : _openReview,
+                      label: const AppText('查看待确认'),
+                    ),
+                    if (any)
+                      SPButton(
+                        onPressed: disabled ? null : _clear,
+                        label: const AppText('清除外部关联数据'),
+                      ),
+                  ],
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _FilmDiscoveryReviewDialog extends StatefulWidget {
+  const _FilmDiscoveryReviewDialog({
+    required this.catalog,
+    required this.discovery,
+  });
+
+  final FilmCatalogController catalog;
+  final FilmRelationDiscovery discovery;
+
+  @override
+  State<_FilmDiscoveryReviewDialog> createState() =>
+      _FilmDiscoveryReviewDialogState();
+}
+
+class _FilmDiscoveryReviewDialogState
+    extends State<_FilmDiscoveryReviewDialog> {
+  static const _pageSize = 50;
+  final _scroll = SmoothWheelScrollController();
+  late Future<List<FilmDiscoveryReviewItem>> _items;
+  int _offset = 0;
+  bool _opening = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _items = _read();
+  }
+
+  Future<List<FilmDiscoveryReviewItem>> _read() =>
+      widget.catalog.store.filmDiscoveryReview(
+        sourceId: widget.catalog.sourceId,
+        sourceIds: widget.discovery.activeSources(),
+        limit: _pageSize + 1,
+        offset: _offset,
+      );
+
+  void _page(int offset) {
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    setState(() {
+      _offset = offset;
+      _items = _read();
+    });
+  }
+
+  Future<void> _open(FilmDiscoveryReviewItem item) async {
+    setState(() => _opening = true);
+    final saved = await showFilmRelationDialog(
+      context,
+      catalog: widget.catalog,
+      work: item.work,
+      reviewTarget: item.targetIdentity ?? item.work.identity,
+    );
+    if (!mounted) return;
+    setState(() => _opening = false);
+    if (saved == true) _page(0);
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  String _title(String title, int? year) =>
+      year == null ? title : '$title ($year)';
+
+  @override
+  Widget build(BuildContext context) => SPDialog(
+    title: const AppText('查看待确认'),
+    content: ConstrainedBox(
+      constraints: BoxConstraints(
+        minWidth: 680,
+        maxWidth: 680,
+        maxHeight: MediaQuery.sizeOf(context).height * .5,
+      ),
+      child: FutureBuilder(
+        future: _items,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const SizedBox(
+              height: 184,
+              child: Center(child: CircularProgressIndicator()),
+            );
+          }
+          if (snapshot.hasError) {
+            return Center(
+              heightFactor: 1,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const AppText('无法读取作品关联'),
+                  TextButton(
+                    onPressed: () => _page(_offset),
+                    child: const AppText('重试'),
+                  ),
+                ],
+              ),
+            );
+          }
+          final items = snapshot.requireData;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Flexible(
+                child: DirectoryScrollView(
+                  controller: _scroll,
+                  builder: (scroll) => items.isEmpty
+                      ? SingleChildScrollView(
+                          controller: scroll,
+                          child: const ImmersiveEmptyState(
+                            icon: SPIcons.checklist,
+                            title: '暂无待确认结果',
+                            padding: EdgeInsets.zero,
+                          ),
+                        )
+                      : ListView.builder(
+                          controller: scroll,
+                          itemCount: math.min(items.length, _pageSize),
+                          itemBuilder: (context, index) {
+                            final item = items[index];
+                            return ListTile(
+                              onTap: _opening ? null : () => _open(item),
+                              title: Text(
+                                _title(item.work.title, item.work.year),
+                              ),
+                              subtitle: item.targetTitle == null
+                                  ? const AppText('作品身份待确认')
+                                  : Text(
+                                      _title(
+                                        item.targetTitle!,
+                                        item.targetYear,
+                                      ),
+                                    ),
+                              trailing: const Icon(SPIcons.chevronRight),
+                            );
+                          },
+                        ),
+                ),
+              ),
+              if (_offset > 0 || items.length > _pageSize)
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 8,
+                  children: [
+                    TextButton(
+                      onPressed: _offset == 0
+                          ? null
+                          : () => _page(_offset - _pageSize),
+                      child: const AppText('上一页'),
+                    ),
+                    TextButton(
+                      onPressed: items.length <= _pageSize
+                          ? null
+                          : () => _page(_offset + _pageSize),
+                      child: const AppText('下一页'),
+                    ),
+                  ],
+                ),
+            ],
+          );
+        },
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const AppText('关闭'),
+      ),
+    ],
+  );
 }

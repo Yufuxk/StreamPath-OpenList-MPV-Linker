@@ -374,7 +374,7 @@ extension FilmCatalogServerData on FilmCatalogStore {
     return id;
   }
 
-  Future<void> saveServerResources(
+  Future<bool> saveServerResources(
     MediaConnection config,
     FilmCatalogRoot root,
     int generation,
@@ -416,6 +416,7 @@ extension FilmCatalogServerData on FilmCatalogStore {
     }
     await stage(root, generation, entries);
     final metadataLanguage = await language();
+    var bindingChanged = false;
     await _db.transaction((txn) async {
       for (var i = 0; i < entries.length; i++) {
         final entry = entries[i];
@@ -450,6 +451,8 @@ extension FilmCatalogServerData on FilmCatalogStore {
           }
         }
         if (resource['binding_origin'] != 'manual') {
+          bindingChanged |=
+              resource['work_id'] != workId && resource['review_required'] == 0;
           final preserveEpisode =
               resource['work_id'] == workId &&
               resource['episode_mapping_origin'] == 'manual';
@@ -524,6 +527,7 @@ extension FilmCatalogServerData on FilmCatalogStore {
       );
     }
     _changed();
+    return bindingChanged;
   }
 
   Future<List<Map<String, Object?>>> serverResources(
