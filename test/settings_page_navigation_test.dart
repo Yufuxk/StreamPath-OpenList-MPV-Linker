@@ -553,11 +553,12 @@ void main() {
       await settleFilmSettings(tester);
       expectCardGap('扫描与资源识别', '首页栏目');
       expectCardGap('首页栏目', '显示偏好');
+      expectCardGap('显示偏好', '作品关联');
       expect(
         tester.getTopLeft(card('显示偏好')).dx,
         tester.getTopLeft(card('首页栏目')).dx,
       );
-      expect(find.byType(SettingsGroupCard), findsNWidgets(6));
+      expect(find.byType(SettingsGroupCard), findsNWidgets(7));
       expect(tester.takeException(), isNull);
     }
   });

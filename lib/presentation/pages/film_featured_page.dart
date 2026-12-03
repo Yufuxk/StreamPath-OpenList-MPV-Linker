@@ -7,7 +7,6 @@ import '../../data/models/film_collection.dart';
 import '../../data/models/media_library_item.dart';
 import '../controllers/film_catalog_controller.dart';
 import '../localization/app_text.dart';
-import '../state/app_state.dart';
 import '../widgets/film_featured_showcase.dart';
 import '../widgets/film_work_menu.dart';
 import '../widgets/sp_notice.dart';
@@ -101,27 +100,12 @@ class _FilmFeaturedPageState extends State<FilmFeaturedPage>
     if (_playing) return;
     _playing = true;
     try {
-      final resources = await widget.catalog.store.resources(
-        workId: work.id,
-        sourceId: widget.catalog.sourceId,
-        enabledOnly: true,
+      await playRecommendedFilmWork(
+        context,
+        catalog: widget.catalog,
+        work: work,
+        onOpenItem: widget.onOpenItem,
       );
-      if (!mounted) return;
-      final resource = recommendedFilmResource(
-        context.read<AppState>(),
-        work,
-        resources,
-      );
-      if (resource == null) {
-        throw const FilmCatalogException('sourceUnavailable');
-      }
-      await widget.onOpenItem(resource.playbackItem);
-    } on FilmCatalogException catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SPNotice(content: AppText(filmCatalogErrorText(error.code))),
-        );
-      }
     } finally {
       _playing = false;
     }

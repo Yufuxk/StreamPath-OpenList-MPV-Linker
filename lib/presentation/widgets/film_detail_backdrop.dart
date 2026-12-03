@@ -15,6 +15,7 @@ class FilmDetailBackdrop extends StatelessWidget {
     this.textColors,
     this.onImageReady,
     this.fadeFirstFrame = false,
+    this.initialFrame,
     this.artworkKey = const Key('film-detail-backdrop'),
   });
   final FilmCatalogController catalog;
@@ -25,6 +26,7 @@ class FilmDetailBackdrop extends StatelessWidget {
   final FilmBackdropTextController? textColors;
   final VoidCallback? onImageReady;
   final bool fadeFirstFrame;
+  final FilmBackdropSnapshot? initialFrame;
 
   @override
   Widget build(BuildContext context) => AdaptiveFilmBackdrop(
@@ -37,5 +39,6 @@ class FilmDetailBackdrop extends StatelessWidget {
     textColors: textColors,
     onImageReady: onImageReady,
     fadeFirstFrame: fadeFirstFrame,
+    initialFrame: initialFrame,
   );
 }

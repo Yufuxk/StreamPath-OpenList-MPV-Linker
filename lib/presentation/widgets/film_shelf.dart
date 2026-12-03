@@ -32,9 +32,11 @@ class FilmShelf extends StatefulWidget {
     this.height = defaultHeight,
     this.itemWidth = defaultItemWidth,
     this.onShowAll,
+    this.showAllLabel = '查看全部',
     this.horizontal = false,
     this.maxItems = 15,
     this.titleWidget,
+    this.skeletonHeading = false,
   });
   static const double defaultHeight = 304;
   static const double defaultItemWidth = 174;
@@ -62,10 +64,12 @@ class FilmShelf extends StatefulWidget {
 
   final String title;
   final Widget? titleWidget;
+  final bool skeletonHeading;
   final int count;
   final double height, itemWidth;
   final IndexedWidgetBuilder builder;
   final VoidCallback? onShowAll;
+  final String showAllLabel;
   final bool horizontal;
   final int? maxItems;
   @override
@@ -87,6 +91,18 @@ class _FilmShelfState extends State<FilmShelf>
   Widget build(BuildContext context) {
     super.build(context);
     if (widget.count == 0) return const SizedBox.shrink();
+    final title =
+        widget.titleWidget ??
+        AppText(
+          widget.title,
+          style: Theme.of(context).textTheme.titleLarge?.copyWith(fontSize: 22),
+        );
+    final showAll = widget.onShowAll == null
+        ? null
+        : FilmShowAllButton(
+            onPressed: widget.onShowAll!,
+            label: widget.showAllLabel,
+          );
     return Padding(
       padding: const EdgeInsets.only(bottom: 24),
       child: Column(
@@ -95,17 +111,19 @@ class _FilmShelfState extends State<FilmShelf>
           Row(
             children: [
               Expanded(
-                child:
-                    widget.titleWidget ??
-                    AppText(
-                      widget.title,
-                      style: Theme.of(
-                        context,
-                      ).textTheme.titleLarge?.copyWith(fontSize: 22),
-                    ),
+                child: widget.skeletonHeading
+                    ? Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: SkeletonRegion(child: title),
+                      )
+                    : title,
               ),
-              if (widget.onShowAll != null)
-                FilmShowAllButton(onPressed: widget.onShowAll!),
+              if (showAll != null)
+                widget.skeletonHeading
+                    ? SkeletonInteractionBoundary(
+                        child: SkeletonRegion(child: showAll),
+                      )
+                    : showAll,
             ],
           ),
           const SizedBox(height: 12),

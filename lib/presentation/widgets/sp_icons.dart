@@ -140,6 +140,16 @@ abstract final class SPIcons {
     fontFamily: _font,
     fontFamilyFallback: _fallback,
   );
+  static const remove = IconData(
+    0xE738,
+    fontFamily: _font,
+    fontFamilyFallback: _fallback,
+  );
+  static const info = IconData(
+    0xE946,
+    fontFamily: _font,
+    fontFamilyFallback: _fallback,
+  );
   static const label = IconData(
     0xE932,
     fontFamily: _font,

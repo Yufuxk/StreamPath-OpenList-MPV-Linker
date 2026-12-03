@@ -22,10 +22,12 @@ class FilmPosterHover extends StatefulWidget {
     super.key,
     required this.child,
     this.hovered,
+    this.freeze,
     this.borderRadius = const BorderRadius.all(Radius.circular(8)),
   });
   final Widget child;
   final bool? hovered;
+  final ValueListenable<bool>? freeze;
   final BorderRadius borderRadius;
   @override
   State<FilmPosterHover> createState() => _FilmPosterHoverState();
@@ -46,6 +48,7 @@ class _FilmPosterHoverState extends State<FilmPosterHover>
       value: widget.hovered == true ? 1 : 0,
     );
     spMenuAnchor.addListener(_menuChanged);
+    widget.freeze?.addListener(_freezeChanged);
   }
 
   void _menuChanged() {
@@ -62,8 +65,16 @@ class _FilmPosterHoverState extends State<FilmPosterHover>
     if (!menuOpen) _animate(widget.hovered ?? _hovered);
   }
 
+  void _freezeChanged() {
+    if (widget.freeze?.value == true) {
+      _controller.stop();
+    } else {
+      _animate(widget.hovered ?? _hovered);
+    }
+  }
+
   void _animate(bool hovered) {
-    if (_menuOpen) return;
+    if (_menuOpen || widget.freeze?.value == true) return;
     _controller.animateTo(
       hovered ? 1 : 0,
       duration: AppTheme.hoverDuration,
@@ -74,6 +85,11 @@ class _FilmPosterHoverState extends State<FilmPosterHover>
   @override
   void didUpdateWidget(FilmPosterHover oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.freeze != oldWidget.freeze) {
+      oldWidget.freeze?.removeListener(_freezeChanged);
+      widget.freeze?.addListener(_freezeChanged);
+      _freezeChanged();
+    }
     if (widget.hovered != oldWidget.hovered) {
       _animate(widget.hovered ?? false);
     }
@@ -82,6 +98,7 @@ class _FilmPosterHoverState extends State<FilmPosterHover>
   @override
   void dispose() {
     spMenuAnchor.removeListener(_menuChanged);
+    widget.freeze?.removeListener(_freezeChanged);
     _controller.dispose();
     super.dispose();
   }

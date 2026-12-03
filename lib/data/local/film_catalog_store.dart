@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../models/film_catalog_item.dart';
+import '../models/film_relation.dart';
 import '../models/film_metadata_edit.dart';
 import '../models/film_fast_task.dart';
 import '../models/film_directory_exclusions.dart';
@@ -37,6 +38,7 @@ part 'film_catalog_versions.dart';
 part 'film_catalog_fast_tasks.dart';
 part 'film_catalog_extras.dart';
 part 'film_catalog_metadata.dart';
+part 'film_catalog_relations.dart';
 
 /// 永久影视目录；远端操作始终在写事务外完成。
 class FilmCatalogStore extends ChangeNotifier {
@@ -61,6 +63,13 @@ class FilmCatalogStore extends ChangeNotifier {
   Listenable get continueDisplayOrderChanges => _continueDisplayOrderChanges;
   final _presentationChanges = ChangeNotifier();
   Listenable get presentationChanges => _presentationChanges;
+  final _filmRelationChanges = ChangeNotifier();
+  Listenable get filmRelationChanges => _filmRelationChanges;
+  void _notifyFilmRelations() => _filmRelationChanges.notifyListeners();
+  bool _showFilmRelations = true;
+  bool get showFilmRelations => _showFilmRelations;
+  bool _filmRelationsAvailableOnly = true;
+  bool get filmRelationsAvailableOnly => _filmRelationsAvailableOnly;
   bool _presentationPending = false;
   void _notifyPresentation() {
     _notifyChange(watch: false, data: false);
@@ -532,11 +541,11 @@ class FilmCatalogStore extends ChangeNotifier {
     final db = await (factory ?? (Platform.isWindows ? databaseFactoryFfi : databaseFactory)).openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 14,
+        version: 15,
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
           final version = await db.getVersion();
-          if (version > 0 && version < 14 && path != inMemoryDatabasePath) {
+          if (version > 0 && version < 15 && path != inMemoryDatabasePath) {
             final backup =
                 '$path.before-v${version + 1}-${DateTime.now().microsecondsSinceEpoch}.bak';
             await db.execute("VACUUM INTO '${backup.replaceAll("'", "''")}'");
@@ -560,6 +569,9 @@ class FilmCatalogStore extends ChangeNotifier {
             await db.execute(statement);
           }
           for (final statement in _playlistSchema) {
+            await db.execute(statement);
+          }
+          for (final statement in _relationSchema) {
             await db.execute(statement);
           }
           await _upgradeExtras(db);
@@ -699,6 +711,11 @@ class FilmCatalogStore extends ChangeNotifier {
               throw const FilmCatalogException('catalogStorageFailed');
             }
           }
+          if (oldVersion < 15) {
+            for (final statement in _relationSchema) {
+              await db.execute(statement);
+            }
+          }
         },
         onOpen: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
@@ -751,6 +768,10 @@ class FilmCatalogStore extends ChangeNotifier {
         await store.preference('show_poster_content_count') == true;
     store.featuredLogoAdaptiveSize =
         await store.preference('featured_logo_adaptive_size') == true;
+    store._showFilmRelations =
+        await store.preference('show_film_relations') != false;
+    store._filmRelationsAvailableOnly =
+        await store.preference('film_relations_available_only') != false;
     await store._loadContinueDisplayOrders();
     await store._loadExtraRules();
     store.startExtraBackfill();
@@ -767,6 +788,7 @@ class FilmCatalogStore extends ChangeNotifier {
     _watchChanges.dispose();
     _dataChanges.dispose();
     _presentationChanges.dispose();
+    _filmRelationChanges.dispose();
     _continueDisplayOrderChanges.dispose();
     super.dispose();
   }
@@ -1852,6 +1874,7 @@ class FilmCatalogStore extends ChangeNotifier {
     String? personId,
     Set<String>? sourceIds,
     String? sectionId,
+    Set<int>? workIds,
   }) async {
     final daily = sectionId == 'daily' ? await dailySelection() : null;
     final direction = sortDirection == FilmCatalogSortDirection.ascending
@@ -1896,6 +1919,11 @@ class FilmCatalogStore extends ChangeNotifier {
           : sourceIds.isEmpty
           ? 'AND 0'
           : 'AND c.source_id IN (${List.filled(sourceIds.length, '?').join(',')})'}
+      ${workIds == null
+          ? ''
+          : workIds.isEmpty
+          ? 'AND 0'
+          : 'AND w.id IN (${List.filled(workIds.length, '?').join(',')})'}
       GROUP BY w.id ORDER BY $orderBy
       LIMIT ? OFFSET ?''',
       [
@@ -1917,6 +1945,7 @@ class FilmCatalogStore extends ChangeNotifier {
         ?personId,
         ...?daily,
         ...?sourceIds,
+        ...?workIds,
         limit,
         offset,
       ],

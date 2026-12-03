@@ -368,6 +368,7 @@ void main() {
       );
       await db.execute('DROP TABLE normal_scrape_jobs');
       await db.execute('ALTER TABLE resources DROP COLUMN review_required');
+      await restoreVersion14Fixture(db);
       await db.setVersion(12);
       await db.close();
       await f.open();

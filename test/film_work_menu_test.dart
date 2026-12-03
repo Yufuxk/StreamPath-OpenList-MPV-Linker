@@ -152,10 +152,11 @@ void main() {
     expect(opened, 0);
     expect(
       find.byWidgetPredicate((w) => w is PopupMenuItem),
-      findsNWidgets(10),
+      findsNWidgets(11),
     );
-    expect(find.byType(SPMenuItemContent), findsNWidgets(10));
+    expect(find.byType(SPMenuItemContent), findsNWidgets(11));
     expect(find.text('缓存视频…'), findsOneWidget);
+    expect(find.text('管理作品关联'), findsOneWidget);
     expect(
       find.descendant(
         of: find.widgetWithText(SPMenuItemContent, '标记已看完'),

@@ -1,9 +1,12 @@
 import 'transition_content.dart';
 import 'dart:math' as math;
 import 'dart:async';
+import 'dart:ui' show ViewFocusEvent, ViewFocusState;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import '../../data/local/film_catalog_store.dart';
@@ -28,6 +31,15 @@ import 'film_text_styles.dart';
 import 'sp_icons.dart';
 import 'sp_notice.dart';
 
+typedef FilmShowcaseEntry = ({
+  Object id,
+  FilmWork? work,
+  String title,
+  String subtitle,
+  String? tooltip,
+  bool enabled,
+});
+
 class FilmFeaturedShowcase extends StatefulWidget {
   const FilmFeaturedShowcase({
     super.key,
@@ -39,12 +51,46 @@ class FilmFeaturedShowcase extends StatefulWidget {
     this.onCollectionMenu,
     this.initialSection = 'daily',
     this.works,
-  });
+  }) : entries = null,
+       initialWork = null,
+       initialBackdrop = null,
+       toolbar = null,
+       emptyContent = null,
+       loading = false,
+       reorderGroup = null,
+       onReorder = null;
+
+  const FilmFeaturedShowcase.ordered({
+    super.key,
+    required this.catalog,
+    required this.onOpenWork,
+    required this.onPlayWork,
+    required this.onWorkMenu,
+    required List<FilmShowcaseEntry> this.entries,
+    required FilmWork this.initialWork,
+    this.initialBackdrop,
+    this.loading = false,
+    this.toolbar,
+    this.emptyContent,
+    this.reorderGroup,
+    this.onReorder,
+  }) : initialSection = 'daily',
+       works = null,
+       onOpenCollection = null,
+       onCollectionMenu = null;
+
   final FilmCatalogController catalog;
   final String initialSection;
   final List<FilmWork>? works;
+  final List<FilmShowcaseEntry>? entries;
+  final FilmWork? initialWork;
+  final FilmBackdropSnapshot? initialBackdrop;
+  final Widget? toolbar, emptyContent;
+  final bool loading;
+  final String? reorderGroup;
+  final ReorderCallback? onReorder;
   final ValueChanged<FilmWork> onOpenWork, onPlayWork;
-  final ValueChanged<FilmCollection> onOpenCollection;
+  final ValueChanged<FilmCollection>? onOpenCollection;
   final void Function(FilmWork, Offset) onWorkMenu;
   final void Function(FilmCollection, Offset)? onCollectionMenu;
 
@@ -56,13 +102,24 @@ class FilmFeaturedShowcase extends StatefulWidget {
 }
 
 class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
-    with StreamPathTransitionState {
+    with StreamPathTransitionState, WidgetsBindingObserver {
   late String _section;
-  int? _dailyId;
+  Object? _dailyId;
   String? _collectionId;
   final _scroll = SmoothWheelScrollController();
   final _railScroll = SmoothWheelScrollController();
   final _railFocus = FocusNode();
+  final _reorderRail = GlobalKey<ReorderableListState>();
+  final _cardKeys = <Object, GlobalKey>{};
+  final _dragging = ValueNotifier(false);
+  List<FilmShowcaseEntry>? _dragEntries;
+  bool _proxyBuilt = false, _dragInvalidated = false, _logoDirty = false;
+  (Size, double, TextScaler, ThemeData, Locale?, bool)? _dragGeometry;
+  int? _dragPointer, _draggedIndex;
+  VelocityTracker? _dragVelocity;
+  double _pointerX = 0, _builtPointerX = 0;
+  Animation<double>? _proxyClock;
+  _ShowcaseDropMotion? _dropMotion;
   (FilmCatalogController, String)? _backgroundSelection;
   ({int workId, String? path, String? poster})? _collectionBackdrop;
   ({int workId, String? path, String? poster})? _visibleBackdrop;
@@ -82,31 +139,54 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
   List<FilmWork> get _works =>
       widget.works ?? widget.catalog.sectionWorks['daily'] ?? [];
   List<FilmCollection> get _collections => widget.catalog.collections;
-  List<String> get _sections =>
-      widget.works != null ? ['daily'] : _homeSections;
+  List<String> get _sections => widget.works != null || widget.entries != null
+      ? ['daily']
+      : _homeSections;
   List<String> get _homeSections => widget.catalog.homeSections
       .where((s) => s.enabled && (s.id == 'daily' || s.id == 'collections'))
       .map((s) => s.id)
       .toList();
   bool get _daily => _section == 'daily';
-  int get _count => _daily ? _works.length : _collections.length;
+  List<FilmShowcaseEntry>? get _entries => _dragEntries ?? widget.entries;
+  int get _count =>
+      _daily ? _entries?.length ?? _works.length : _collections.length;
   int get _index {
     final index = _daily
-        ? _works.indexWhere((w) => w.id == _dailyId)
+        ? _entries?.indexWhere((entry) => entry.id == _dailyId) ??
+              _works.indexWhere((work) => work.id == _dailyId)
         : _collections.indexWhere((c) => c.id == _collectionId);
     return math.max(0, index);
   }
 
+  FilmShowcaseEntry? _entryAt(int index) => _entries?[index];
+  FilmWork? _workAt(int index) =>
+      widget.entries == null ? _works[index] : _entryAt(index)?.work;
+
   @override
   void initState() {
     super.initState();
+    if (widget.entries != null) WidgetsBinding.instance.addObserver(this);
     _section = widget.initialSection;
+    _dailyId = widget.initialWork?.identity;
     widget.catalog.store.addListener(_invalidateLogo);
   }
 
   @override
   void didUpdateWidget(FilmFeaturedShowcase oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (_dragging.value) {
+      final before = _dragEntries!.map((entry) => entry.id).toList();
+      final after = widget.entries?.map((entry) => entry.id).toList();
+      if (!listEquals(before, after) ||
+          oldWidget.reorderGroup != widget.reorderGroup ||
+          widget.onReorder == null ||
+          widget.loading) {
+        _invalidateDrag();
+      }
+    } else if (widget.entries case final entries?) {
+      final ids = entries.map((entry) => entry.id).toSet();
+      _cardKeys.removeWhere((id, _) => !ids.contains(id));
+    }
     if (oldWidget.catalog != widget.catalog) {
       oldWidget.catalog.store.removeListener(_invalidateLogo);
       widget.catalog.store.addListener(_invalidateLogo);
@@ -114,11 +194,155 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
     }
   }
 
-  void _invalidateLogo() => setState(() => _logoSelection = null);
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_dragging.value &&
+        (StreamPathTransitionScope.of(context) ||
+            ModalRoute.of(context)?.isCurrent == false)) {
+      _invalidateDrag();
+    }
+  }
+
+  @override
+  void didChangeViewFocus(ViewFocusEvent event) {
+    if (_dragging.value &&
+        event.viewId == View.of(context).viewId &&
+        event.state == ViewFocusState.unfocused) {
+      _cancelDrag();
+    }
+  }
+
+  void _trackDragStart(PointerDownEvent event) {
+    if (_dragging.value || event.buttons != kPrimaryMouseButton) return;
+    _dragPointer = event.pointer;
+    _dragVelocity = VelocityTracker.withKind(event.kind);
+    _trackDragPosition(event);
+  }
+
+  void _trackDragPosition(PointerEvent event) {
+    if (_dragPointer != event.pointer) return;
+    _pointerX = event.position.dx;
+    _dragVelocity!.addPosition(event.timeStamp, event.position);
+  }
+
+  void _settleDrag(int insertionIndex, double extent, double side) {
+    final phase = _proxyClock?.value ?? 0;
+    if (phase == 0 || MediaQuery.disableAnimationsOf(context)) return;
+    final from = _draggedIndex!;
+    final content = _cardKeys[_entryAt(from)!.id]?.currentContext
+        ?.findRenderObject();
+    final viewport = _reorderRail.currentContext?.findRenderObject();
+    if (content is! RenderBox || viewport is! RenderBox) return;
+    // 原生结束回调的索引仍含正在拖动的条目。
+    final slot = insertionIndex > from ? insertionIndex - 1 : insertionIndex;
+    final leading = side + 8 + slot * extent - _railScroll.offset;
+    final origin = viewport.localToGlobal(Offset.zero).dx;
+    final target = _railScroll.position.axisDirection == AxisDirection.left
+        ? origin + viewport.size.width - leading - content.size.width
+        : origin + leading;
+    final release =
+        content.localToGlobal(Offset.zero).dx + _pointerX - _builtPointerX;
+    _dropMotion = _ShowcaseDropMotion(
+      phase: phase,
+      distance: release - target,
+      velocity: _dragVelocity?.getVelocity().pixelsPerSecond.dx ?? 0,
+    );
+  }
+
+  void _beginDrag(int index) {
+    _railScroll.stopWheelScroll();
+    _railFocus.requestFocus();
+    final entries = _dragEntries = widget.entries!;
+    _draggedIndex = index;
+    _proxyBuilt = false;
+    _proxyClock = null;
+    _dropMotion = null;
+    _dragInvalidated = false;
+    _dragging.value = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_dragEntries == entries && !_proxyBuilt) _finishDrag();
+    });
+  }
+
+  void _invalidateDrag() {
+    if (_dragInvalidated) return;
+    _dragInvalidated = true;
+    final entries = _dragEntries;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _dragEntries == entries) _cancelDrag();
+    });
+  }
+
+  void _cancelDrag() {
+    if (!_dragging.value) return;
+    _dragInvalidated = true;
+    _reorderRail.currentState?.cancelReorder();
+    _finishDrag();
+  }
+
+  void _finishDrag() {
+    if (!mounted || !_dragging.value) return;
+    setState(() {
+      _dragEntries = null;
+      if (_logoDirty) {
+        _logoDirty = false;
+        _logoSelection = null;
+      }
+    });
+    _dragPointer = null;
+    _draggedIndex = null;
+    _dragVelocity = null;
+    _proxyClock = null;
+    _dropMotion = null;
+    _dragging.value = false;
+  }
+
+  Widget _dragProxy(Widget child, int _, Animation<double> animation) {
+    _proxyBuilt = true;
+    _proxyClock = animation;
+    _builtPointerX = _pointerX;
+    final entries = _dragEntries;
+    return _ShowcaseDragProxy(
+      onRemoved: () {
+        if (mounted && _dragEntries == entries) _finishDrag();
+      },
+      child: IgnorePointer(
+        child: AnimatedBuilder(
+          animation: animation,
+          child: Material(type: MaterialType.transparency, child: child),
+          builder: (context, child) {
+            if (MediaQuery.disableAnimationsOf(context)) return child!;
+            final lift = math.min(
+              48.0,
+              MediaQuery.textScalerOf(context).scale(32),
+            );
+            final clock = animation.value;
+            return Transform.translate(
+              offset:
+                  _dropMotion?.offset(clock, lift) ??
+                  Offset(0, -lift * _ShowcaseDropMotion.pickUp(clock)),
+              child: child,
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  void _invalidateLogo() {
+    if (_dragging.value) {
+      _logoDirty = true;
+      return;
+    }
+    setState(() => _logoSelection = null);
+  }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.catalog.store.removeListener(_invalidateLogo);
+    _dragging.dispose();
     _scroll.dispose();
     _railScroll.dispose();
     _railFocus.dispose();
@@ -167,10 +391,10 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
   }
 
   void _select(int index, double itemWidth) {
-    if (_count == 0) return;
+    if (_count == 0 || _dragging.value) return;
     setState(() {
       if (_daily) {
-        _dailyId = _works[index].id;
+        _dailyId = _entryAt(index)?.id ?? _works[index].id;
       } else {
         _collectionId = _collections[index].id;
       }
@@ -194,6 +418,22 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
 
   KeyEventResult _key(KeyEvent event, double itemWidth) {
     if (event is KeyUpEvent || _count == 0) return KeyEventResult.ignored;
+    if (_dragging.value) {
+      if (event.logicalKey == LogicalKeyboardKey.escape) _cancelDrag();
+      return KeyEventResult.handled;
+    }
+    if (HardwareKeyboard.instance.isAltPressed && widget.onReorder != null) {
+      final offset = switch (event.logicalKey) {
+        LogicalKeyboardKey.arrowLeft => -1,
+        LogicalKeyboardKey.arrowRight => 1,
+        _ => 0,
+      };
+      if (offset != 0) {
+        final to = _index + offset;
+        if (to >= 0 && to < _count) widget.onReorder!(_index, to);
+        return KeyEventResult.handled;
+      }
+    }
     final next = switch (event.logicalKey) {
       LogicalKeyboardKey.arrowLeft => math.max(0, _index - 1),
       LogicalKeyboardKey.arrowRight => math.min(_count - 1, _index + 1),
@@ -219,10 +459,13 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
       );
       if (sections.isEmpty) return Stack(children: [backButton]);
       if (!sections.contains(_section)) _section = sections.first;
-      final work = _daily && _count > 0 ? _works[_index] : null;
+      final work = _daily
+          ? (_count > 0 ? _workAt(_index) : widget.initialWork)
+          : null;
       final collection = !_daily && _count > 0 ? _collections[_index] : null;
       _scheduleCollectionBackdrop(collection);
-      if (_daily) {
+      if (_daily &&
+          (_count > 0 || widget.entries == null || _visibleBackdrop == null)) {
         _visibleBackdrop = work == null
             ? null
             : (
@@ -230,7 +473,7 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
                 path: work.backdropPath,
                 poster: work.posterPath,
               );
-      } else if (!_collectionBackdropLoading) {
+      } else if (!_daily && !_collectionBackdropLoading) {
         _visibleBackdrop = _collectionBackdrop;
       }
       return LayoutBuilder(
@@ -241,11 +484,21 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
           final railWidth = constraints.maxWidth - (narrow ? 32 : 48);
           final layout = FilmShelf.adaptiveLayout(
             railWidth - 8,
-            widget.works == null
-                ? _count
-                : (widget.catalog.sectionWorks['daily'] ?? []).length,
+            widget.works != null
+                ? (widget.catalog.sectionWorks['daily'] ?? []).length
+                : _count,
           );
           final itemWidth = layout.width;
+          final geometry = (
+            constraints.biggest,
+            MediaQuery.devicePixelRatioOf(context),
+            MediaQuery.textScalerOf(context),
+            Theme.of(context),
+            Localizations.maybeLocaleOf(context),
+            MediaQuery.disableAnimationsOf(context),
+          );
+          if (_dragging.value && _dragGeometry != geometry) _invalidateDrag();
+          _dragGeometry = geometry;
           final railPadding = math.max(
             4.0,
             (railWidth - (_count * itemWidth + math.max(0, _count - 1) * 16)) /
@@ -262,6 +515,7 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
                   workId: _visibleBackdrop?.workId,
                   path: _visibleBackdrop?.path,
                   style: FilmBackdropStyle.showcase,
+                  initialFrame: widget.initialBackdrop,
                   onImageReady: () {
                     if (mounted && !_backdropReady) {
                       setState(() => _backdropReady = true);
@@ -269,82 +523,107 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
                   },
                 ),
               ),
-              Positioned.fill(
-                child: DirectoryScrollView(
-                  controller: _scroll,
-                  hideScrollbar: true,
-                  builder: (controller) => CustomScrollView(
-                    controller: controller,
-                    slivers: [
-                      SliverPadding(
-                        padding: EdgeInsets.fromLTRB(
-                          narrow ? 16 : 24,
-                          topInset +
-                              (_homeSections.length > 1 ? 52 * scale + 12 : 40),
-                          narrow ? 16 : 24,
-                          0,
-                        ),
-                        sliver: SliverFillRemaining(
-                          hasScrollBody: false,
-                          child: _count == 0
-                              ? Center(
-                                  child: AppText(_daily ? '暂无每日精选' : '暂无合集'),
-                                )
-                              : Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                    Expanded(
-                                      child: _hero(context, narrow, compact),
-                                    ),
-                                    const SizedBox(height: 12),
-                                    Padding(
-                                      padding: const EdgeInsets.only(
-                                        bottom: 16,
-                                      ),
-                                      child: _rail(
-                                        context,
-                                        scale,
-                                        layout,
-                                        railPadding,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              if (sections.length > 1)
-                Positioned(
-                  top: topInset + 12,
-                  right: narrow ? 16 : 24,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: math.max(0, constraints.maxWidth - 96),
-                    ),
-                    child: FilmSegmentedControl<String>(
-                      segments: [
-                        for (final section in sections)
-                          ButtonSegment(
-                            value: section,
-                            label: AppText(section == 'daily' ? '每日精选' : '合集'),
+              if (!widget.loading) ...[
+                Positioned.fill(
+                  child: DirectoryScrollView(
+                    controller: _scroll,
+                    hideScrollbar: true,
+                    builder: (controller) => CustomScrollView(
+                      controller: controller,
+                      slivers: [
+                        if (widget.toolbar case final toolbar?)
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(
+                              72,
+                              topInset + 12,
+                              narrow ? 16 : 24,
+                              0,
+                            ),
+                            sliver: SliverToBoxAdapter(
+                              child: Align(
+                                alignment: AlignmentDirectional.centerEnd,
+                                child: toolbar,
+                              ),
+                            ),
                           ),
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(
+                            narrow ? 16 : 24,
+                            widget.toolbar != null
+                                ? 0
+                                : topInset +
+                                      (_homeSections.length > 1
+                                          ? 52 * scale + 12
+                                          : 40),
+                            narrow ? 16 : 24,
+                            0,
+                          ),
+                          sliver: SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: _count == 0
+                                ? Center(
+                                    child:
+                                        widget.emptyContent ??
+                                        AppText(_daily ? '暂无每日精选' : '暂无合集'),
+                                  )
+                                : Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      Expanded(
+                                        child: _hero(context, narrow, compact),
+                                      ),
+                                      const SizedBox(height: 12),
+                                      Padding(
+                                        padding: const EdgeInsets.only(
+                                          bottom: 16,
+                                        ),
+                                        child: _rail(
+                                          context,
+                                          scale,
+                                          layout,
+                                          railPadding,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                          ),
+                        ),
                       ],
-                      selected: _section,
-                      onSelectionChanged: (selection) {
-                        setState(() => _section = selection);
-                        if (_railScroll.hasClients) _railScroll.jumpTo(0);
-                        WidgetsBinding.instance.addPostFrameCallback((_) {
-                          if (mounted) _select(_index, itemWidth);
-                        });
-                      },
                     ),
                   ),
                 ),
-              backButton,
+                if (sections.length > 1)
+                  Positioned(
+                    top: topInset + 12,
+                    right: narrow ? 16 : 24,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: math.max(0, constraints.maxWidth - 96),
+                      ),
+                      child: FilmSegmentedControl<String>(
+                        segments: [
+                          for (final section in sections)
+                            ButtonSegment(
+                              value: section,
+                              label: AppText(
+                                section == 'daily' ? '每日精选' : '合集',
+                              ),
+                            ),
+                        ],
+                        selected: _section,
+                        onSelectionChanged: (selection) {
+                          setState(() => _section = selection);
+                          if (_railScroll.hasClients) _railScroll.jumpTo(0);
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (mounted) _select(_index, itemWidth);
+                          });
+                        },
+                      ),
+                    ),
+                  ),
+                backButton,
+              ],
             ],
           );
         },
@@ -382,21 +661,28 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
               controller: _railScroll,
               scrollDirection: Axis.horizontal,
               hideScrollbar: true,
-              builder: (controller) => ListView.separated(
-                key: ValueKey(_section),
-                controller: controller,
-                scrollDirection: Axis.horizontal,
-                padding: EdgeInsets.fromLTRB(
-                  railPadding,
-                  topInset,
-                  railPadding,
-                  8,
-                ),
-                itemCount: _count,
-                separatorBuilder: (_, _) => const SizedBox(width: 16),
-                itemBuilder: (_, index) =>
-                    _poster(context, index, layout.width),
-              ),
+              builder: (controller) => widget.reorderGroup != null
+                  ? _reorderList(
+                      controller,
+                      layout.width,
+                      railPadding,
+                      topInset,
+                    )
+                  : ListView.separated(
+                      key: ValueKey(_section),
+                      controller: controller,
+                      scrollDirection: Axis.horizontal,
+                      padding: EdgeInsets.fromLTRB(
+                        railPadding,
+                        topInset,
+                        railPadding,
+                        8,
+                      ),
+                      itemCount: _count,
+                      separatorBuilder: (_, _) => const SizedBox(width: 16),
+                      itemBuilder: (_, index) =>
+                          _poster(context, index, layout.width),
+                    ),
             ),
           ),
         ),
@@ -404,8 +690,58 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
     );
   }
 
+  Widget _reorderList(
+    ScrollController controller,
+    double width,
+    double padding,
+    double topInset,
+  ) => ValueListenableBuilder<bool>(
+    valueListenable: _dragging,
+    builder: (context, dragging, _) {
+      const gap = 16.0;
+      final side = math.max(0.0, padding - gap / 2);
+      return Listener(
+        onPointerDown: _trackDragStart,
+        onPointerMove: _trackDragPosition,
+        onPointerUp: _trackDragPosition,
+        child: ReorderableList(
+          key: _reorderRail,
+          controller: controller,
+          scrollDirection: Axis.horizontal,
+          physics: dragging ? const NeverScrollableScrollPhysics() : null,
+          itemExtent: width + gap,
+          padding: EdgeInsets.fromLTRB(side, topInset, side, 8),
+          itemCount: _count,
+          onReorderStart: _beginDrag,
+          onReorderEnd: (slot) => _settleDrag(slot, width + gap, side),
+          onReorderItem: (from, to) {
+            if (!dragging || !_dragInvalidated) {
+              widget.onReorder?.call(from, to);
+            }
+            // 更新后的可见顺序与原生代理在同一帧交接。
+            _finishDrag();
+          },
+          proxyDecorator: _dragProxy,
+          itemBuilder: (context, index) {
+            final id = _entryAt(index)!.id;
+            return Padding(
+              key: ValueKey(id),
+              padding: const EdgeInsets.symmetric(horizontal: gap / 2),
+              child: _ShowcaseDragStartListener(
+                index: index,
+                enabled: !dragging && widget.onReorder != null,
+                child: _poster(context, index, width),
+              ),
+            );
+          },
+        ),
+      );
+    },
+  );
+
   Widget _hero(BuildContext context, bool narrow, bool compact) {
-    final work = _daily ? _works[_index] : null;
+    final entry = _daily ? _entryAt(_index) : null;
+    final work = _daily ? _workAt(_index) : null;
     final collection = _daily ? null : _collections[_index];
     final dark = Theme.of(context).brightness == Brightness.dark;
     final metadataColor = dark ? AppTheme.darkBodyColor : _foreground(context);
@@ -468,9 +804,9 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
           ),
         ),
     ];
-    final identity = work?.id ?? collection!.id;
+    final identity = entry?.id ?? work?.id ?? collection!.id;
     final title = Text(
-      work?.title ?? collection!.name,
+      entry?.title ?? work?.title ?? collection!.name,
       key: ValueKey<Object>(('featured-title', identity)),
       textAlign: TextAlign.center,
       maxLines: 2,
@@ -550,21 +886,30 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
                 spacing: 12,
                 runSpacing: 8,
                 children: [
-                  if (work != null)
+                  if (work != null || entry != null)
                     FilmDetailPlayButton(
                       buttonKey: const ValueKey('featured-play'),
-                      onPressed: work.resourceCount > work.missingCount
-                          ? () => widget.onPlayWork(work)
+                      onPressed:
+                          work != null &&
+                              (entry?.enabled ??
+                                  (work.resourceCount > work.missingCount))
+                          ? () {
+                              if (!_dragging.value) widget.onPlayWork(work);
+                            }
                           : null,
                       label: const AppText('播放'),
                     ),
                   FilmDetailActionButton(
                     buttonKey: const ValueKey('featured-open'),
                     icon: const Icon(SPIcons.chevronRight),
-                    onPressed: () => work != null
-                        ? widget.onOpenWork(work)
-                        : widget.onOpenCollection(collection!),
-                    label: AppText(work == null ? '查看合集' : '查看详情'),
+                    onPressed: work != null && (entry?.enabled ?? true)
+                        ? () {
+                            if (!_dragging.value) widget.onOpenWork(work);
+                          }
+                        : collection != null
+                        ? () => widget.onOpenCollection?.call(collection)
+                        : null,
+                    label: AppText(collection != null ? '查看合集' : '查看详情'),
                   ),
                 ],
               ),
@@ -618,116 +963,219 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
 
   Widget _poster(BuildContext context, int index, double width) {
     final scheme = Theme.of(context).colorScheme;
-    final work = _daily ? _works[index] : null;
+    final entry = _daily ? _entryAt(index) : null;
+    final work = _daily ? _workAt(index) : null;
     final collection = _daily ? null : _collections[index];
-    final title = work?.title ?? collection!.name;
+    final title = entry?.title ?? work?.title ?? collection!.name;
     final selected = index == _index;
-    return SizedBox(
-      width: width,
-      child: FilmPosterHover(
-        child: Semantics(
-          selected: selected,
-          button: true,
-          label: title,
-          child: GestureDetector(
-            onSecondaryTapUp: (details) => work != null
-                ? widget.onWorkMenu(work, details.globalPosition)
-                : collection!.readOnly
-                ? null
-                : widget.onCollectionMenu?.call(
-                    collection,
-                    details.globalPosition,
-                  ),
-            child: InkWell(
-              hoverColor: Colors.transparent,
-              key: ValueKey<Object>((
-                'featured-poster',
-                work?.id ?? collection!.id,
-              )),
-              borderRadius: BorderRadius.circular(9),
-              onTap: () {
-                _railFocus.requestFocus();
-                _select(index, width);
-              },
-              child: RawGestureDetector(
-                gestures: {
-                  SerialTapGestureRecognizer:
-                      GestureRecognizerFactoryWithHandlers<
-                        SerialTapGestureRecognizer
-                      >(
-                        () => SerialTapGestureRecognizer(
-                          allowedButtonsFilter: (buttons) =>
-                              buttons == kPrimaryMouseButton,
-                        ),
-                        (recognizer) => recognizer.onSerialTapUp = (details) {
-                          _railFocus.requestFocus();
-                          _select(index, width);
-                          if (details.count == 2) {
-                            if (work != null) {
-                              widget.onOpenWork(work);
-                            } else {
-                              widget.onOpenCollection(collection!);
-                            }
-                          }
-                        },
-                      ),
-                },
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    AnimatedSlide(
-                      offset: selected ? const Offset(0, -.018) : Offset.zero,
-                      duration: const Duration(milliseconds: 180),
-                      curve: Curves.easeOut,
-                      child: FilmPosterHoverSurface(
-                        borderRadius: BorderRadius.circular(9),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 180),
-                          padding: const EdgeInsets.all(2),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(9),
-                            border: Border.all(
-                              color: selected
-                                  ? scheme.primary
-                                  : Colors.transparent,
-                              width: 2,
-                            ),
-                          ),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(8),
-                            child: FilmArtwork(
-                              cache: widget.catalog.images,
-                              path:
-                                  work?.posterPath ??
-                                  widget.catalog.collectionCovers[collection
-                                      ?.id],
-                              height: width * 1.5 - 8,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: AppTheme.fontWeight(
-                          context,
-                          FontWeight.w600,
-                        ),
-                        color: _foreground(context),
-                      ),
-                    ),
-                  ],
+    final titleLabel = Text(
+      title,
+      maxLines: entry == null ? 2 : 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: 14,
+        fontWeight: AppTheme.fontWeight(context, FontWeight.w600),
+        color: _foreground(context),
+      ),
+    );
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AnimatedSlide(
+          offset: selected ? const Offset(0, -.018) : Offset.zero,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+          child: FilmPosterHoverSurface(
+            borderRadius: BorderRadius.circular(9),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(
+                  color: selected ? scheme.primary : Colors.transparent,
+                  width: 2,
+                ),
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: FilmArtwork(
+                  cache: widget.catalog.images,
+                  path:
+                      work?.posterPath ??
+                      widget.catalog.collectionCovers[collection?.id],
+                  height: width * 1.5 - 8,
                 ),
               ),
             ),
           ),
         ),
+        const SizedBox(height: 8),
+        titleLabel,
+        if (entry != null)
+          Text(
+            entry.subtitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+      ],
+    );
+    final reorderable = widget.reorderGroup != null;
+    final interaction = Semantics(
+      selected: selected,
+      button: true,
+      label: title,
+      child: GestureDetector(
+        onSecondaryTapUp: (details) {
+          if (_dragging.value) return;
+          if (work != null && (entry?.enabled ?? true)) {
+            widget.onWorkMenu(work, details.globalPosition);
+          } else if (collection != null && !collection.readOnly) {
+            widget.onCollectionMenu?.call(collection, details.globalPosition);
+          }
+        },
+        child: InkWell(
+          hoverColor: Colors.transparent,
+          key: ValueKey<Object>((
+            'featured-poster',
+            entry?.id ?? work?.id ?? collection!.id,
+          )),
+          borderRadius: BorderRadius.circular(9),
+          onTap: () {
+            _railFocus.requestFocus();
+            _select(index, width);
+          },
+          child: RawGestureDetector(
+            gestures: {
+              SerialTapGestureRecognizer:
+                  GestureRecognizerFactoryWithHandlers<
+                    SerialTapGestureRecognizer
+                  >(
+                    () => SerialTapGestureRecognizer(
+                      allowedButtonsFilter: (buttons) =>
+                          buttons == kPrimaryMouseButton,
+                    ),
+                    (recognizer) => recognizer.onSerialTapUp = (details) {
+                      _railFocus.requestFocus();
+                      _select(index, width);
+                      if (details.count == 2 && !_dragging.value) {
+                        if (work != null && (entry?.enabled ?? true)) {
+                          widget.onOpenWork(work);
+                        } else if (collection != null) {
+                          widget.onOpenCollection?.call(collection);
+                        }
+                      }
+                    },
+                  ),
+            },
+            child: reorderable
+                ? KeyedSubtree(
+                    key: _cardKeys.putIfAbsent(entry!.id, GlobalKey.new),
+                    child: FilmPosterHover(freeze: _dragging, child: content),
+                  )
+                : content,
+          ),
+        ),
       ),
     );
+    final card = SizedBox(
+      width: width,
+      child: reorderable ? interaction : FilmPosterHover(child: interaction),
+    );
+    final tooltip = entry?.tooltip;
+    return tooltip == null ? card : Tooltip(message: tooltip, child: card);
+  }
+}
+
+class _ShowcaseDropMotion {
+  _ShowcaseDropMotion({
+    required this.phase,
+    required this.distance,
+    required double velocity,
+  }) : _horizontal = SpringSimulation(
+         _dropSpring,
+         distance,
+         0,
+         velocity.clamp(-1100.0, 1100.0) * phase * .25 / _sampleSeconds,
+       ),
+       _vertical = SpringSimulation(_dropSpring, -pickUp(phase), 0, 0);
+
+  static const _sampleSeconds = .28;
+  static const _dropSpring = SpringDescription(
+    mass: 1,
+    stiffness: 520,
+    damping: 32,
+  );
+  static final _pickUp = SpringSimulation(
+    const SpringDescription(mass: 1, stiffness: 700, damping: 34),
+    0,
+    1,
+    0,
+  );
+
+  static double pickUp(double clock) =>
+      _pickUp.x(clock * .25) + clock * (1 - _pickUp.x(.25));
+
+  final double phase, distance;
+  final SpringSimulation _horizontal, _vertical;
+
+  Offset offset(double clock, double lift) {
+    final progress = (1 - clock / phase).clamp(0.0, 1.0);
+    final time = progress * _sampleSeconds;
+    final tail =
+        1 - Curves.easeInOut.transform(((progress - .8) / .2).clamp(0.0, 1.0));
+    final travel = _horizontal.x(time);
+    final min = math.min(0.0, distance), max = math.max(0.0, distance);
+    const rebound = 8.0;
+    // 即使跨过多个槽位，回弹也平滑收敛在短距离内。
+    final limited = travel < min
+        ? min - rebound * (1 - math.exp((travel - min) / rebound))
+        : travel > max
+        ? max + rebound * (1 - math.exp((max - travel) / rebound))
+        : travel;
+    // 原生代理仍负责占位和交接，只修正固定缓出造成的绘制偏移。
+    final x = limited * tail;
+    return Offset(
+      x - distance * Curves.easeOut.transform(clock),
+      _vertical.x(time) * lift * tail,
+    );
+  }
+}
+
+class _ShowcaseDragStartListener extends ReorderableDragStartListener {
+  const _ShowcaseDragStartListener({
+    required super.index,
+    required super.enabled,
+    required super.child,
+  });
+
+  @override
+  MultiDragGestureRecognizer createRecognizer() =>
+      HorizontalMultiDragGestureRecognizer(
+        debugOwner: this,
+        allowedButtonsFilter: (buttons) => buttons == kPrimaryMouseButton,
+      );
+}
+
+class _ShowcaseDragProxy extends StatefulWidget {
+  const _ShowcaseDragProxy({required this.child, required this.onRemoved});
+
+  final Widget child;
+  final VoidCallback onRemoved;
+
+  @override
+  State<_ShowcaseDragProxy> createState() => _ShowcaseDragProxyState();
+}
+
+class _ShowcaseDragProxyState extends State<_ShowcaseDragProxy> {
+  @override
+  Widget build(BuildContext context) => widget.child;
+
+  @override
+  void dispose() {
+    final removed = widget.onRemoved;
+    WidgetsBinding.instance.addPostFrameCallback((_) => removed());
+    super.dispose();
   }
 }

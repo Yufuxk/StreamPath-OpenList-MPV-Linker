@@ -1,3 +1,4 @@
+import 'support/legacy_film_catalog.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
@@ -379,6 +380,7 @@ void main() {
       }
       await db.execute('DROP TABLE normal_scrape_jobs');
       await db.execute('DROP TABLE film_resource_watch_state');
+      await restoreVersion14Fixture(db);
       await db.setVersion(10);
       await db.close();
       store = await FilmCatalogStore.open(path);
@@ -390,7 +392,7 @@ void main() {
         path,
         options: OpenDatabaseOptions(singleInstance: false),
       );
-      expect(await verify.getVersion(), 14);
+      expect(await verify.getVersion(), 15);
       expect((await verify.query('resources')), hasLength(2));
       await verify.close();
     });

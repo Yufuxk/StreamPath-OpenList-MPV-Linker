@@ -16,6 +16,18 @@ import 'transition_content.dart';
 
 enum FilmBackdropStyle { detail, library, showcase }
 
+/// 导航期间持有一份已解码背景引用，页面分别持有绘制用引用。
+class FilmBackdropSnapshot {
+  FilmBackdropSnapshot._(this._cache, this._path, this._dpr, this._frame);
+
+  final FilmCatalogImageCache _cache;
+  final String _path;
+  final double _dpr;
+  final _BackdropFrame _frame;
+
+  void dispose() => _frame.info.dispose();
+}
+
 /// 全窗口背景共用原图像素上限、预模糊补边与有界切图动画。
 class AdaptiveFilmBackdrop extends StatefulWidget {
   const AdaptiveFilmBackdrop({
@@ -31,6 +43,7 @@ class AdaptiveFilmBackdrop extends StatefulWidget {
     this.workId,
     this.textColors,
     this.fadeFirstFrame = false,
+    this.initialFrame,
     this.revision = 0,
   }) : assert(path == null || file == null);
 
@@ -45,13 +58,14 @@ class AdaptiveFilmBackdrop extends StatefulWidget {
   final int? workId;
   final FilmBackdropTextController? textColors;
   final bool fadeFirstFrame;
+  final FilmBackdropSnapshot? initialFrame;
   final int revision;
 
   @override
-  State<AdaptiveFilmBackdrop> createState() => _AdaptiveFilmBackdropState();
+  AdaptiveFilmBackdropState createState() => AdaptiveFilmBackdropState();
 }
 
-class _AdaptiveFilmBackdropState extends State<AdaptiveFilmBackdrop>
+class AdaptiveFilmBackdropState extends State<AdaptiveFilmBackdrop>
     with SingleTickerProviderStateMixin {
   late final AnimationController _transition;
   late final Animation<double> _opacity;
@@ -66,6 +80,36 @@ class _AdaptiveFilmBackdropState extends State<AdaptiveFilmBackdrop>
   bool _reloadFile = false;
   (ImageProvider<Object>, int)? _pendingCommit;
   Object? _samplingInputs;
+
+  FilmBackdropSnapshot? capture() {
+    final frame = _current;
+    final path = widget.path;
+    if (frame == null || path == null || frame.thumbnailPath != path) {
+      return null;
+    }
+    return FilmBackdropSnapshot._(widget.cache, path, _dpr!, frame.clone());
+  }
+
+  bool _restoreInitialFrame(double dpr) {
+    final seed = widget.initialFrame;
+    if (_dpr != null ||
+        seed == null ||
+        seed._cache != widget.cache ||
+        seed._path != widget.path ||
+        seed._dpr != dpr) {
+      return false;
+    }
+    final frame = _current = seed._frame.clone();
+    _loadPending = !frame.isOriginal;
+    if (widget.onReady != null || widget.onImageReady != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _current != frame) return;
+        widget.onReady?.call();
+        widget.onImageReady?.call();
+      });
+    }
+    return true;
+  }
 
   @override
   void initState() {
@@ -107,8 +151,9 @@ class _AdaptiveFilmBackdropState extends State<AdaptiveFilmBackdrop>
     }
     final dpr = MediaQuery.devicePixelRatioOf(context);
     if (_dpr != dpr) {
+      final restored = _restoreInitialFrame(dpr);
       _dpr = dpr;
-      _load();
+      if (!restored || (_loadPending && !_moving)) _load();
     }
   }
 
@@ -168,11 +213,10 @@ class _AdaptiveFilmBackdropState extends State<AdaptiveFilmBackdrop>
       }
       return;
     }
-    final known =
-        widget.cache.knownFile(path, 'original') ??
-        widget.cache.knownFile(path, 'w780');
+    final original = widget.cache.knownFile(path, 'original');
+    final known = original ?? widget.cache.knownFile(path, 'w780');
     if (known != null) {
-      _resolve(known, generation);
+      _resolve(known, generation, isOriginal: original != null);
     }
     unawaited(_loadPath(path!, generation));
   }
@@ -192,14 +236,18 @@ class _AdaptiveFilmBackdropState extends State<AdaptiveFilmBackdrop>
   Future<void> _loadPath(String path, int generation) async {
     try {
       File file;
+      var isOriginal = true;
       try {
         file = await widget.cache.get(path, target: 'original');
       } on FilmCatalogException {
         final cached = await widget.cache.cached(path, 'w780');
         if (cached == null) rethrow;
         file = cached;
+        isOriginal = false;
       }
-      if (mounted && generation == _generation) _resolve(file, generation);
+      if (mounted && generation == _generation) {
+        _resolve(file, generation, isOriginal: isOriginal);
+      }
     } on FilmCatalogException catch (error) {
       if (mounted && generation == _generation) _failed(error.code);
     } on FileSystemException catch (error) {
@@ -220,6 +268,7 @@ class _AdaptiveFilmBackdropState extends State<AdaptiveFilmBackdrop>
     int generation, {
     ImageProvider<Object>? provider,
     bool force = false,
+    bool isOriginal = true,
   }) {
     if (_moving) {
       _loadPending = true;
@@ -265,6 +314,7 @@ class _AdaptiveFilmBackdropState extends State<AdaptiveFilmBackdrop>
           info,
           thumbnailPath,
           generation,
+          isOriginal,
         );
         // 同步命中首张图时，背景与橱窗前景一起在下一帧提交。
         if (_current == null &&
@@ -295,6 +345,7 @@ class _AdaptiveFilmBackdropState extends State<AdaptiveFilmBackdrop>
     ImageInfo info,
     String? thumbnailPath,
     int generation,
+    bool isOriginal,
   ) {
     if (_pendingCommit == (provider, generation)) _pendingCommit = null;
     if (!mounted || generation != _generation || _moving) {
@@ -305,7 +356,13 @@ class _AdaptiveFilmBackdropState extends State<AdaptiveFilmBackdrop>
     setState(() {
       _previous?.info.dispose();
       _previous = _current;
-      _current = _BackdropFrame(file, provider, info, thumbnailPath);
+      _current = _BackdropFrame(
+        file,
+        provider,
+        info,
+        thumbnailPath,
+        isOriginal,
+      );
       _layout = null;
       _layoutInputs = null;
       if (_previous == null && !widget.fadeFirstFrame) {
@@ -668,15 +725,28 @@ class _ShowcaseEllipse extends GradientTransform {
 }
 
 class _BackdropFrame {
-  _BackdropFrame(this.file, this.provider, this.info, this.thumbnailPath);
+  _BackdropFrame(
+    this.file,
+    this.provider,
+    this.info,
+    this.thumbnailPath,
+    this.isOriginal,
+  );
   final File file;
   final ImageProvider<Object> provider;
   final ImageInfo info;
   final String? thumbnailPath;
+  final bool isOriginal;
   File? blur;
   bool blurRequested = false;
   bool blurPainted = false;
   AdaptiveBackdropMode? mode;
+
+  _BackdropFrame clone() =>
+      _BackdropFrame(file, provider, info.clone(), thumbnailPath, isOriginal)
+        ..blur = blur
+        ..blurRequested = blur != null;
+
   Size get size =>
       Size(info.image.width.toDouble(), info.image.height.toDouble());
 }

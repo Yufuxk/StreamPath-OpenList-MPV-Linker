@@ -1348,6 +1348,8 @@ class _FilmScrapeJob {
 
 /// 错误键只在界面层翻译，不保存底层异常或敏感请求。
 String filmCatalogErrorText(String code) => switch (code) {
+  'invalidFilmRelation' => '作品关联无效或目标已不可用',
+  'filmRelationConflict' => '关系或顺序已更新，请重新打开后编辑',
   'metadataTitleRequired' => '标题不能为空',
   'metadataInvalidNumber' => '年份、评分或时长格式不正确',
   'metadataInvalidDate' => '日期格式不正确或与年份不一致',

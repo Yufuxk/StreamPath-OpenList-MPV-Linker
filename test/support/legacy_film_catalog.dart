@@ -1,7 +1,20 @@
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+Future<void> restoreVersion14Fixture(Database db) async {
+  await db.execute('DROP INDEX IF EXISTS film_series_collection_work');
+  for (final table in [
+    'film_relation_edges',
+    'film_series_members',
+    'film_series_guides',
+    'film_series',
+  ]) {
+    await db.execute('DROP TABLE $table');
+  }
+}
+
 /// 移除 v10 之后的表和字段，构造旧库。
 Future<void> restoreVersion10Fixture(Database db) async {
+  await restoreVersion14Fixture(db);
   await db.execute('DROP TABLE normal_scrape_jobs');
   await db.execute('DROP TABLE film_resource_watch_state');
   for (final field in [

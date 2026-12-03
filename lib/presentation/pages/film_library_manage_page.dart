@@ -699,6 +699,46 @@ class _FilmLibraryManagePageState extends State<FilmLibraryManagePage>
             ),
 
             const SizedBox(height: 16),
+            ListenableBuilder(
+              listenable: c.store.filmRelationChanges,
+              builder: (context, _) => SettingsGroupCard(
+                icon: SPIcons.link,
+                title: '作品关联',
+                description: '设置详情页的系列作品与来源筛选',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SPToggleTile(
+                      title: const AppText('显示系列作品'),
+                      subtitle: const AppText('在影片详情页末尾显示已确认的关联'),
+                      value: c.store.showFilmRelations,
+                      onChanged: _saving
+                          ? null
+                          : (value) => _settingAction(
+                              () => c.store.setFilmRelationPreference(
+                                'show_film_relations',
+                                value,
+                              ),
+                            ),
+                    ),
+                    SPToggleTile(
+                      title: const AppText('仅显示当前来源可用作品'),
+                      value: c.store.filmRelationsAvailableOnly,
+                      onChanged: _saving
+                          ? null
+                          : (value) => _settingAction(
+                              () => c.store.setFilmRelationPreference(
+                                'film_relations_available_only',
+                                value,
+                              ),
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 16),
 
             SettingsColumns(
               children: [

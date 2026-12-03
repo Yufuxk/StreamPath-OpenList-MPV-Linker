@@ -4,6 +4,7 @@ import '../../data/models/film_metadata_edit.dart';
 import 'video_cache_widgets.dart';
 import 'sp_menu.dart';
 import 'film_collection_dialog.dart';
+import 'film_relation_dialog.dart';
 import 'film_watch_menu.dart';
 import 'film_playlist_dialog.dart';
 import '../../data/models/film_playlist.dart';
@@ -25,6 +26,7 @@ enum _WorkAction {
   refresh,
   correct,
   collection,
+  relations,
   playlist,
   addPlaylist,
   remove,
@@ -37,6 +39,7 @@ Future<void> showFilmWorkMenu(
   required FilmWork work,
   required Offset position,
   bool refreshing = false,
+  String? relationSeriesId,
   Future<void> Function()? onRefresh,
   Future<void> Function()? onRemove,
 }) async {
@@ -94,6 +97,10 @@ Future<void> showFilmWorkMenu(
           icon: SPIcons.download,
           child: AppText('缓存视频…'),
         ),
+      ),
+      const PopupMenuItem(
+        value: _WorkAction.relations,
+        child: SPMenuItemContent(icon: SPIcons.link, child: AppText('管理作品关联')),
       ),
       if (onRemove != null)
         const PopupMenuItem(
@@ -198,6 +205,15 @@ Future<void> showFilmWorkMenu(
   }
   if (action == _WorkAction.remove) {
     await onRemove!();
+    return;
+  }
+  if (action == _WorkAction.relations) {
+    await showFilmRelationDialog(
+      context,
+      catalog: catalog,
+      work: work,
+      seriesId: relationSeriesId,
+    );
     return;
   }
   if (action == _WorkAction.collection) {

@@ -67,7 +67,12 @@ class FilmNavigationBackButton extends StatelessWidget {
 }
 
 class FilmShowAllButton extends StatelessWidget {
-  const FilmShowAllButton({super.key, required this.onPressed});
+  const FilmShowAllButton({
+    super.key,
+    required this.onPressed,
+    this.label = '查看全部',
+  });
+  final String label;
 
   final VoidCallback onPressed;
 
@@ -84,12 +89,12 @@ class FilmShowAllButton extends StatelessWidget {
     return TextButton(
       onPressed: onPressed,
       style: ButtonStyle(foregroundColor: foreground, iconColor: foreground),
-      child: const Row(
+      child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Flexible(child: AppText('查看全部')),
-          SizedBox(width: 4),
-          RotatedBox(
+          Flexible(child: AppText(label)),
+          const SizedBox(width: 4),
+          const RotatedBox(
             quarterTurns: 2,
             child: SizedBox.square(dimension: 12, child: SPBackIcon()),
           ),

@@ -2,12 +2,14 @@ import '../widgets/transition_content.dart';
 import '../widgets/film_connected_transition.dart';
 import '../widgets/skeleton_scope.dart';
 import '../../data/models/film_playlist.dart';
+import '../../data/models/film_relation.dart';
 import '../widgets/video_cache_widgets.dart';
 import '../widgets/film_playlist_dialog.dart';
 import '../widgets/sp_menu.dart';
 import '../widgets/film_continue_card.dart';
 import '../widgets/film_card_glass.dart';
 import 'film_related_page.dart';
+import 'film_series_page.dart';
 import '../controllers/smooth_wheel_scroll_controller.dart';
 import '../widgets/directory_scroll_view.dart';
 import '../widgets/film_watch_overlay.dart';
@@ -46,6 +48,7 @@ import '../widgets/sp_dialog.dart';
 import '../widgets/film_artwork.dart';
 import '../widgets/film_detail_back_button.dart';
 import '../widgets/film_detail_backdrop.dart';
+import '../widgets/adaptive_film_backdrop.dart';
 import '../widgets/film_adaptive_foreground.dart';
 import '../widgets/film_text_styles.dart';
 import '../widgets/film_certification_badge.dart';
@@ -97,6 +100,40 @@ FilmResource? recommendedFilmResource(
   return episodes.firstOrNull;
 }
 
+Future<void> playRecommendedFilmWork(
+  BuildContext context, {
+  required FilmCatalogController catalog,
+  required FilmWork work,
+  required Future<void> Function(MediaLibraryItem) onOpenItem,
+  bool verified = false,
+}) async {
+  try {
+    final resources = await catalog.store.resources(
+      workId: work.id,
+      sourceId: catalog.sourceId,
+      enabledOnly: true,
+    );
+    if (!context.mounted) return;
+    final resource = recommendedFilmResource(
+      context.read<AppState>(),
+      work,
+      verified
+          ? resources.where((item) => !item.reviewRequired).toList()
+          : resources,
+    );
+    if (resource == null) {
+      throw const FilmCatalogException('sourceUnavailable');
+    }
+    await onOpenItem(resource.playbackItem);
+  } on FilmCatalogException catch (error) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SPNotice(content: AppText(filmCatalogErrorText(error.code))),
+      );
+    }
+  }
+}
+
 class FilmDetailPage extends StatefulWidget {
   const FilmDetailPage({
     super.key,
@@ -119,7 +156,8 @@ class FilmDetailPage extends StatefulWidget {
 
 class _FilmDetailPageState extends State<FilmDetailPage>
     with StreamPathTransitionState {
-  MaterialPageRoute<void>? _relatedRoute;
+  PageRoute<void>? _relatedRoute;
+  final _backdropKey = GlobalKey<AdaptiveFilmBackdropState>();
   final _scroll = SmoothWheelScrollController();
   final _textColors = FilmBackdropTextController();
   final _titleTextKey = GlobalKey();
@@ -790,6 +828,51 @@ class _FilmDetailPageState extends State<FilmDetailPage>
     }, clearError: false);
     if (mounted && generation == _generation && _loading) {
       setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _openSeries(FilmWork work, FilmSeries? series) async {
+    if (_relatedRoute != null) return;
+    final chrome = context.read<ValueNotifier<double?>?>();
+    final previous = chrome?.value;
+    chrome?.value = 0;
+    final backdrop = _backdropKey.currentState?.capture();
+    final route = MaterialPageRoute<void>(
+      builder: (_) => StreamPathTransitionContent(
+        shellBuilder: (_) => backdrop == null
+            ? const StreamPathPageShell()
+            : Scaffold(
+                body: SizedBox.expand(
+                  child: FilmDetailBackdrop(
+                    catalog: widget.catalog,
+                    workId: work.id,
+                    path: work.backdropPath,
+                    style: FilmBackdropStyle.showcase,
+                    initialFrame: backdrop,
+                  ),
+                ),
+              ),
+        contentBuilder: (_) => FilmSeriesPage(
+          catalog: widget.catalog,
+          work: work,
+          initialSeries: series,
+          initialBackdrop: backdrop,
+          onOpenItem: widget.onOpenItem,
+          onContinueSelected: widget.onContinueSelected,
+          onContinueMenu: widget.onContinueMenu,
+        ),
+      ),
+    );
+    _relatedRoute = route;
+    try {
+      await Navigator.of(context).push(route);
+      await route.completed;
+    } finally {
+      backdrop?.dispose();
+      if (mounted && _relatedRoute == route) {
+        _relatedRoute = null;
+        if (ModalRoute.of(context)?.isCurrent == true) chrome?.value = previous;
+      }
     }
   }
 
@@ -1604,6 +1687,8 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                               child: FilmConnectedReveal(
                                 part: FilmConnectedPart.background,
                                 child: FilmDetailBackdrop(
+                                  key: const Key('film-detail-backdrop'),
+                                  artworkKey: _backdropKey,
                                   catalog: c,
                                   workId: work.id,
                                   path: work.backdropPath,
@@ -2012,6 +2097,31 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                                               ),
                                             ] else
                                               ..._movieSections(app, work),
+                                            if (!_loading)
+                                              SliverToBoxAdapter(
+                                                child: FilmRelationShelf(
+                                                  key: const Key(
+                                                    'film-detail-relations',
+                                                  ),
+                                                  catalog: c,
+                                                  work: work,
+                                                  onShowAll: (series) =>
+                                                      _openSeries(work, series),
+                                                  onOpen: (target, verified) =>
+                                                      openFilmRelationWork(
+                                                        context,
+                                                        catalog: c,
+                                                        target: target,
+                                                        verified: verified,
+                                                        onOpenItem:
+                                                            widget.onOpenItem,
+                                                        onContinueSelected: widget
+                                                            .onContinueSelected,
+                                                        onContinueMenu: widget
+                                                            .onContinueMenu,
+                                                      ),
+                                                ),
+                                              ),
                                           ],
                                         ),
                                       ),

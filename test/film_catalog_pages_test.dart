@@ -678,9 +678,10 @@ void main() {
     await settle();
     expect(
       find.byWidgetPredicate((w) => w is PopupMenuItem),
-      findsNWidgets(10),
+      findsNWidgets(11),
     );
     expect(find.text('缓存视频…'), findsOneWidget);
+    expect(find.text('管理作品关联'), findsOneWidget);
     expect(find.text('收藏'), findsOneWidget);
     expect(find.text('编辑元数据…'), findsOneWidget);
     expect(find.text('刷新元数据'), findsOneWidget);
@@ -764,7 +765,7 @@ void main() {
     expect(find.text('刷新元数据'), findsOneWidget);
     expect(
       find.byWidgetPredicate((w) => w is PopupMenuItem),
-      findsNWidgets(10),
+      findsNWidgets(11),
     );
     expect(find.text('标记已看完'), findsOneWidget);
     expect(find.text('标记未观看'), findsOneWidget);
