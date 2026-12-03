@@ -81,8 +81,56 @@ extension FilmCatalogPortability on FilmCatalogStore {
   }
 
   String get databasePath => _db.path;
-  Future<void> backupTo(String path) =>
-      _db.execute("VACUUM INTO '${path.replaceAll("'", "''")}'");
+  Future<void> backupTo(String path) async {
+    if (await File(path).exists()) {
+      throw FileSystemException('Backup destination already exists', path);
+    }
+    final draft = File(
+      '$path.relation-backup-${DateTime.now().microsecondsSinceEpoch}.tmp',
+    );
+    try {
+      await _db.execute("VACUUM INTO '${draft.path.replaceAll("'", "''")}'");
+      final factory = Platform.isWindows ? databaseFactoryFfi : databaseFactory;
+      final db = await factory.openDatabase(draft.path);
+      final needsCleaning = await _removeBangumiBackupCache(db, path);
+      if (!needsCleaning) await draft.rename(path);
+    } finally {
+      if (await draft.exists()) await draft.delete();
+    }
+  }
+
+  Future<bool> _removeBangumiBackupCache(Database db, String path) async {
+    try {
+      final bangumi = await db.rawQuery(
+        '''
+        SELECT 1 WHERE
+          EXISTS (SELECT 1 FROM film_discovery_entities WHERE provider='bangumi')
+          OR EXISTS (SELECT 1 FROM film_discovery_jobs WHERE provider='bangumi')
+          OR EXISTS (SELECT 1 FROM catalog_preferences WHERE key IN (?,?))
+      ''',
+        [_discoveryProviderKey('bangumi'), _discoveryCooldownKey('bangumi')],
+      );
+      if (bangumi.isEmpty) return false;
+      await db.transaction((txn) async {
+        for (final table in _filmDiscoveryCacheTables) {
+          await txn.delete(table, where: 'provider=?', whereArgs: ['bangumi']);
+        }
+        await txn.delete(
+          'catalog_preferences',
+          where: 'key IN (?,?)',
+          whereArgs: [
+            _discoveryProviderKey('bangumi'),
+            _discoveryCooldownKey('bangumi'),
+          ],
+        );
+      });
+      await db.execute("VACUUM INTO '${path.replaceAll("'", "''")}'");
+      return true;
+    } finally {
+      await db.close();
+    }
+  }
+
   Future<void> restoreBackup(String path) async {
     await waitForExtraBackfill();
     // 先在副本上升级，原备份保持不变。
@@ -119,8 +167,13 @@ extension FilmCatalogPortability on FilmCatalogStore {
             await txn.delete(table);
           }
           for (final table in tables) {
+            final sourceFilter = _filmDiscoveryCacheTables.contains(table)
+                ? "WHERE provider<>'bangumi'"
+                : table == 'catalog_preferences'
+                ? "WHERE key NOT IN ('${_discoveryProviderKey('bangumi')}','${_discoveryCooldownKey('bangumi')}')"
+                : '';
             await txn.execute(
-              'INSERT INTO $table SELECT * FROM recovery.$table',
+              'INSERT INTO $table SELECT * FROM recovery.$table $sourceFilter',
             );
           }
         });
@@ -693,18 +746,29 @@ Future<void> _importPortableRelations(
           final work = row['identity'];
           final external = row['external_id'];
           final accepted = row['accepted'];
-          if (row['provider'] != 'wikidata' ||
+          final provider = row['provider'];
+          final scope = row['scope_key'] ?? 'wholeWork';
+          final validId = switch (provider) {
+            'wikidata' => RegExp(r'^Q[1-9][0-9]{0,14}$'),
+            'bangumi' => RegExp(r'^[1-9][0-9]{0,9}$'),
+            _ => null,
+          };
+          if (validId == null ||
               !await identity(work) ||
               external is! String ||
-              !RegExp(r'^Q[1-9][0-9]{0,14}$').hasMatch(external) ||
-              (accepted != 0 && accepted != 1)) {
+              !validId.hasMatch(external) ||
+              (accepted != 0 && accepted != 1) ||
+              scope is! String ||
+              parseFilmDiscoveryScope(scope)?.key != scope ||
+              (provider == 'wikidata' && scope != 'wholeWork')) {
             continue;
           }
           entry = {
-            'provider': 'wikidata',
+            'provider': provider,
             'identity': work,
             'external_id': external,
             'accepted': accepted,
+            'scope_key': scope,
           };
         default:
           throw StateError('Unknown portable relationship table');

@@ -1,5 +1,133 @@
 /// 影视库新增文案：繁体中文、日语、英语。
 const filmCatalogTranslations = <String, List<String>>{
+  "作品关联任务进度": ["作品關聯任務進度", "作品関連タスクの進捗", "Relationship task progress"],
+  "作品关联发现已暂停": ["作品關聯探索已暫停", "作品の関連検出を一時停止中", "Relationship discovery paused"],
+  "查询库内作品的公开关联资料。": [
+    "查詢資料庫中作品的公開關聯資料。",
+    "ライブラリ内の作品について公開されている関連情報を取得します。",
+    "Look up public relationship data for titles in the library.",
+  ],
+  "将下载约 {download} MiB 的季集映射，需预留 {disk} MiB。现有归档索引可继续使用。": [
+    "將下載約 {download} MiB 的季集對應資料，需預留 {disk} MiB。現有封存索引可繼續使用。",
+    "約 {download} MiB のシーズン・エピソード対応表をダウンロードします。空き容量は {disk} MiB 必要です。既存のアーカイブ索引は引き続き利用できます。",
+    "Download about {download} MiB of season and episode mappings. This requires {disk} MiB of free space and reuses the existing archive index.",
+  ],
+  "继续下载": ["繼續下載", "ダウンロードを再開", "Resume download"],
+  "暂停下载": ["暫停下載", "ダウンロードを一時停止", "Pause download"],
+  "删除相应的本地 Bangumi 数据和外部证据，保留人工关联、拒绝和排序。": [
+    "刪除相應的本機 Bangumi 資料和外部證據，保留手動關聯、拒絕和排序。",
+    "該当するローカルの Bangumi データと外部の根拠を削除します。手動の関連、拒否、並び順は保持します。",
+    "Remove the applicable local Bangumi data and external evidence. Keep manual relationships, dismissals, and custom order.",
+  ],
+  "删除 Bangumi 数据": ["刪除 Bangumi 資料", "Bangumi データを削除", "Remove Bangumi data"],
+  "更新 Bangumi 数据": ["更新 Bangumi 資料", "Bangumi データを更新", "Update Bangumi data"],
+  "无法获取 Bangumi 数据，请检查网络后重试。": [
+    "無法取得 Bangumi 資料，請檢查網路後重試。",
+    "Bangumi データを取得できません。ネットワークを確認して再試行してください。",
+    "Could not get Bangumi data. Check your connection and try again.",
+  ],
+  "无法读写 Bangumi 数据，请检查磁盘后重试。": [
+    "無法讀寫 Bangumi 資料，請檢查磁碟後重試。",
+    "Bangumi データを読み書きできません。ディスクを確認して再試行してください。",
+    "Could not read or write Bangumi data. Check the disk and try again.",
+  ],
+  "Bangumi 数据校验失败，请稍后重试。": [
+    "Bangumi 資料校驗失敗，請稍後重試。",
+    "Bangumi データの検証に失敗しました。しばらくしてから再試行してください。",
+    "Bangumi data validation failed. Try again later.",
+  ],
+  "磁盘空间不足，释放空间后可重试。": [
+    "磁碟空間不足，釋出空間後可重試。",
+    "ディスクの空き容量が不足しています。空き容量を確保して再試行してください。",
+    "Free up disk space and try again.",
+  ],
+  "Bangumi 下载 {percent}%": [
+    "Bangumi 下載 {percent}%",
+    "Bangumi ダウンロード {percent}%",
+    "Bangumi download {percent}%",
+  ],
+  "正在校验并构建 Bangumi 索引…": [
+    "正在校驗並建立 Bangumi 索引…",
+    "Bangumi データを検証してインデックスを作成中…",
+    "Verifying data and building the Bangumi index…",
+  ],
+  "正在检查 Bangumi 数据…": [
+    "正在檢查 Bangumi 資料…",
+    "Bangumi データを確認中…",
+    "Checking Bangumi data…",
+  ],
+  "已安装 {date} · {version}": [
+    "已安裝 {date} · {version}",
+    "インストール済み {date} · {version}",
+    "Installed {date} · {version}",
+  ],
+  "下载数据后可离线发现动漫关联，关系候选由人工确认。": [
+    "下載資料後可離線探索動漫關聯，關係候選由人工確認。",
+    "データのダウンロード後、アニメの関連候補をオフラインで検出し、手動で確認できます。",
+    "Download data to find anime relationship candidates offline for manual review.",
+  ],
+  "将从官方仓库下载约 {download} MiB 数据，安装需预留 {disk} MiB。首次安装后可离线发现待确认关联。": [
+    "將從官方儲存庫下載約 {download} MiB 資料，安裝需預留 {disk} MiB。首次安裝後可離線探索待確認關聯。",
+    "公式リポジトリから約 {download} MiB をダウンロードします。インストールには {disk} MiB の空き容量が必要です。インストール後はオフラインで関連候補を検出できます。",
+    "Download about {download} MiB from the official repositories. Installation requires {disk} MiB of free space. Once installed, relationship candidates can be found offline.",
+  ],
+  "下载 Bangumi 关系数据": [
+    "下載 Bangumi 關係資料",
+    "Bangumi 関連データをダウンロード",
+    "Download Bangumi relationship data",
+  ],
+  "Bangumi 数据已是最新版本": [
+    "Bangumi 資料已是最新版本",
+    "Bangumi データは最新版です",
+    "Bangumi data is up to date",
+  ],
+  "Bangumi 关联待人工确认": [
+    "Bangumi 關聯待人工確認",
+    "Bangumi の関連は確認が必要です",
+    "Bangumi relationship needs manual review",
+  ],
+  '作品关联数据源许可': ['作品關聯資料來源授權', '作品関連データのライセンス', 'Relationship data licenses'],
+  '数据源': ['資料來源', 'データソース', 'Data source'],
+  '补齐候选资料': ['補齊候選資料', '候補情報を補完', 'Fetch missing candidate information'],
+  "人工关联": ["手動關聯", "手動の関連", "Manual relationship"],
+  "撤销身份确认": ["撤銷身分確認", "作品の確認を取り消す", "Undo identity confirmation"],
+  "第 {season} 季 · 第 {first}–{last} 集": [
+    "第 {season} 季 · 第 {first}–{last} 集",
+    "シーズン {season} · 第 {first}～{last} 話",
+    "Season {season} · Episodes {first}–{last}",
+  ],
+  "范围待确认": ["範圍待確認", "対象範囲を確認してください", "Scope needs review"],
+  "作品级": ["作品層級", "作品単位", "Whole title"],
+  "关系类型待核对": ["關係類型待核對", "関連種別を確認してください", "Relationship type needs review"],
+  "已核实作品身份和关联依据": [
+    "已核實作品身分與關聯依據",
+    "作品の識別情報と関連の根拠を確認済み",
+    "Title identity and relationship evidence verified",
+  ],
+  "待确认原因": ["待確認原因", "確認が必要な理由", "Review reason"],
+  "待确认类型": ["待確認類型", "確認対象", "Review type"],
+  "当前版本未开放，仍需核实归档许可和作品映射样本。": [
+    "目前版本尚未開放，仍需核實封存資料授權和作品對應樣本。",
+    "現在のバージョンでは利用できません。アーカイブのライセンスと作品の対応関係を確認中です。",
+    "Unavailable in this version pending archive license and title mapping verification.",
+  ],
+  "清除本数据源缓存": ["清除此資料來源的快取", "このソースのキャッシュを消去", "Clear this source’s cache"],
+  "重试失败任务": ["重試失敗的任務", "失敗したタスクを再試行", "Retry failed tasks"],
+  "数据源任务共 {count} 项": [
+    "資料來源任務共 {count} 項",
+    "データソースのタスク {count} 件",
+    "{count} provider tasks",
+  ],
+  "已检查 {checked} 项 · 等待 {queued} 项 · 无证据 {empty} 项 · 失败 {failed} 项 · 跳过 {skipped} 项 · 取消 {cancelled} 项": [
+    "已檢查 {checked} 項 · 等待 {queued} 項 · 無證據 {empty} 項 · 失敗 {failed} 項 · 略過 {skipped} 項 · 取消 {cancelled} 項",
+    "確認済み {checked} 件 · 待機 {queued} 件 · 根拠なし {empty} 件 · 失敗 {failed} 件 · スキップ {skipped} 件 · 取消 {cancelled} 件",
+    "{checked} checked · {queued} queued · {empty} without evidence · {failed} failed · {skipped} skipped · {cancelled} cancelled",
+  ],
+  "在线查询会向服务方发送公开作品 ID 并暴露 IP，关闭后仍可查看本地结果。": [
+    "線上查詢會向服務方傳送公開作品 ID 並暴露 IP，關閉後仍可查看本機結果。",
+    "オンライン検索では公開作品 ID と IP アドレスがサービス側に伝わります。無効にしてもローカルの結果を表示できます。",
+    "Online queries share public title IDs and expose your IP to the provider. Saved results remain available offline.",
+  ],
   '正在发现关联…': ['正在探索關聯…', '関連を検出中…', 'Discovering relationships…'],
   "自动发现作品关联": [
     "自動探索作品關聯",

@@ -69,7 +69,7 @@ void main() {
       store = await FilmCatalogStore.open(path);
       expect(await store.preference('fixture'), isTrue);
       final db = await databaseFactoryFfi.openDatabase(path);
-      expect(await db.getVersion(), 17);
+      expect(await db.getVersion(), 18);
       expect(await db.query('film_resource_versions'), isEmpty);
       expect(
         dir.listSync().where((e) => e.path.contains('.before-v9-')),

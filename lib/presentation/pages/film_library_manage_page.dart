@@ -1425,21 +1425,302 @@ class _FilmDiscoverySettings extends StatefulWidget {
 
 class _FilmDiscoverySettingsState extends State<_FilmDiscoverySettings> {
   String? _source;
+  String? get _selectedSource =>
+      widget.catalog.sourceId ??
+      (widget.sources.containsKey(_source) ? _source : null);
+
+  Future<void> _sourceLicenses() => showGlassDialog<void>(
+    context: context,
+    builder: (context) => SPDialog(
+      title: const AppText('作品关联数据源许可'),
+      content: const Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Wikidata · CC0'),
+          SelectableText('https://www.wikidata.org/wiki/Wikidata:Licensing'),
+          SizedBox(height: 12),
+          Text('Bangumi · CC BY-SA'),
+          SelectableText('https://bgm.tv/about/copyright'),
+          SelectableText('https://github.com/bangumi/Archive'),
+          SizedBox(height: 12),
+          Text('open-ani/bangumi-tmdb · CC BY 4.0'),
+          SelectableText(
+            'https://github.com/open-ani/bangumi-tmdb/blob/main/NOTICE.md',
+          ),
+        ],
+      ),
+      actions: [
+        SPButton.dialog(
+          onPressed: () => Navigator.of(context).pop(),
+          label: const AppText('关闭'),
+        ),
+      ],
+    ),
+  );
 
   Future<void> _openReview() => showGlassDialog<void>(
     context: context,
     builder: (_) => _FilmDiscoveryReviewDialog(
       catalog: widget.catalog,
       discovery: widget.discovery,
+      sourceId: _selectedSource,
     ),
   );
 
-  Future<void> _clear() async {
+  Future<void> _installBangumi() async {
+    final discovery = widget.discovery;
+    final offer = await discovery.checkBangumiUpdate();
+    if (offer == null || !mounted) return;
+    if (offer.alreadyInstalled) {
+      await showGlassDialog<void>(
+        context: context,
+        builder: (context) => SPDialog(
+          title: const AppText('Bangumi 数据已是最新版本'),
+          actions: [
+            SPButton.dialog(
+              onPressed: () => Navigator.pop(context),
+              label: const AppText('关闭'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
     final confirmed = await showGlassDialog<bool>(
       context: context,
       builder: (context) => SPDialog(
-        title: const AppText('清除外部关联数据'),
-        content: const AppText('移除外部证据和待确认结果，保留人工关联、拒绝和排序。'),
+        title: const AppText('下载 Bangumi 关系数据'),
+        content: Text(
+          context.l10n.format(
+            offer.mappingOnly
+                ? '将下载约 {download} MiB 的季集映射，需预留 {disk} MiB。现有归档索引可继续使用。'
+                : '将从官方仓库下载约 {download} MiB 数据，安装需预留 {disk} MiB。首次安装后可离线发现待确认关联。',
+            {
+              'download': (offer.downloadBytes / (1024 * 1024)).ceil(),
+              'disk': (offer.diskBytes / (1024 * 1024)).ceil(),
+            },
+          ),
+        ),
+        actions: [
+          SPButton.dialog(
+            onPressed: () => Navigator.pop(context, false),
+            label: const AppText('取消'),
+          ),
+          SPButton.dialog(
+            kind: SPButtonKind.primary,
+            onPressed: () => Navigator.pop(context, true),
+            label: const AppText('下载 Bangumi 关系数据'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    await discovery.installBangumi(offer);
+  }
+
+  String _discoverySourceStats(
+    Map<FilmDiscoveryState, int>? states,
+  ) => context.l10n.format(
+    '已检查 {checked} 项 · 等待 {queued} 项 · 无证据 {empty} 项 · 失败 {failed} 项 · 跳过 {skipped} 项 · 取消 {cancelled} 项',
+    {
+      'checked': states?[FilmDiscoveryState.checked] ?? 0,
+      'queued': states?[FilmDiscoveryState.queued] ?? 0,
+      'empty': states?[FilmDiscoveryState.noEvidence] ?? 0,
+      'failed': states?[FilmDiscoveryState.failed] ?? 0,
+      'skipped': states?[FilmDiscoveryState.skipped] ?? 0,
+      'cancelled': states?[FilmDiscoveryState.cancelled] ?? 0,
+    },
+  );
+
+  Widget _providerTasks(
+    FilmRelationDiscovery discovery,
+    String provider,
+    bool disabled,
+  ) {
+    final states = discovery.progress.providerStates[provider];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 8,
+      children: [
+        Text(
+          filmDiscoveryProviderName(provider),
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+        if (states != null)
+          Text(
+            _discoverySourceStats(states),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        if (discovery.providerErrors.containsKey(provider))
+          const AppText('发现未完成，已保存的关系仍可使用。'),
+        if (states?.isNotEmpty == true)
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (discovery.enabled &&
+                  discovery.providerEnabled(provider) &&
+                  (states?[FilmDiscoveryState.failed] ?? 0) > 0)
+                SPButton(
+                  onPressed: disabled
+                      ? null
+                      : () => widget.onAction(
+                          () => discovery.discover(
+                            sourceId: _selectedSource,
+                            providerId: provider,
+                            onlyFailed: true,
+                          ),
+                        ),
+                  label: const AppText('重试失败任务'),
+                ),
+              if ((states?[FilmDiscoveryState.queued] ?? 0) > 0)
+                SPButton(
+                  onPressed: disabled
+                      ? null
+                      : () => widget.onAction(
+                          () => discovery.cancel(providerId: provider),
+                        ),
+                  label: const AppText('取消发现'),
+                ),
+              SPButton(
+                onPressed: disabled ? null : () => _clear(provider: provider),
+                label: const AppText('清除本数据源缓存'),
+              ),
+            ],
+          ),
+      ],
+    );
+  }
+
+  Widget _bangumiToggle(FilmRelationDiscovery discovery, bool disabled) {
+    final version = discovery.bangumiVersion;
+    return SPToggleTile(
+      title: const Text('Bangumi'),
+      subtitle: version == null
+          ? const AppText('下载数据后可离线发现动漫关联，关系候选由人工确认。')
+          : Text(
+              context.l10n.format('已安装 {date} · {version}', {
+                'date': DateTime.fromMillisecondsSinceEpoch(
+                  version.revision,
+                  isUtc: true,
+                ).toIso8601String().split('T').first,
+                'version': version.mapping.substring(0, 8),
+              }),
+            ),
+      value: version != null && discovery.providerEnabled('bangumi'),
+      onChanged: disabled || discovery.bangumiWorking || version == null
+          ? null
+          : (value) => widget.onAction(
+              () => discovery.setProviderEnabled('bangumi', value),
+            ),
+    );
+  }
+
+  Widget _bangumiTasks(FilmRelationDiscovery discovery, bool disabled) {
+    final version = discovery.bangumiVersion;
+    final progress = discovery.bangumiProgress;
+    final canInstall = !disabled && !discovery.bangumiWorking;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 8,
+      children: [
+        Text('Bangumi', style: Theme.of(context).textTheme.titleSmall),
+        if (discovery.progress.providerStates['bangumi'] case final states?)
+          Text(
+            _discoverySourceStats(states),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        if (discovery.bangumiWorking)
+          if (progress == null)
+            const AppText('正在检查 Bangumi 数据…')
+          else if (progress.indexing)
+            const AppText('正在校验并构建 Bangumi 索引…')
+          else
+            Text(
+              context.l10n.format('Bangumi 下载 {percent}%', {
+                'percent': (progress.received * 100 / progress.total).floor(),
+              }),
+            ),
+        if (progress != null && !progress.indexing && !discovery.bangumiPaused)
+          LinearProgressIndicator(value: progress.received / progress.total),
+        if (discovery.bangumiError case final error?)
+          AppText(switch (error) {
+            'bangumiDiskFull' => '磁盘空间不足，释放空间后可重试。',
+            'bangumiDataset' => 'Bangumi 数据校验失败，请稍后重试。',
+            'bangumiStorage' => '无法读写 Bangumi 数据，请检查磁盘后重试。',
+            _ => '无法获取 Bangumi 数据，请检查网络后重试。',
+          }),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            if (!discovery.bangumiWorking) ...[
+              SPButton(
+                onPressed: canInstall ? _installBangumi : null,
+                label: AppText(
+                  version == null ? '下载 Bangumi 关系数据' : '更新 Bangumi 数据',
+                ),
+              ),
+              if (version != null)
+                SPButton(
+                  onPressed: canInstall
+                      ? () => _clear(provider: 'bangumi')
+                      : null,
+                  label: const AppText('删除 Bangumi 数据'),
+                ),
+              if (discovery.enabled &&
+                  discovery.providerEnabled('bangumi') &&
+                  (discovery
+                              .progress
+                              .providerStates['bangumi']?[FilmDiscoveryState
+                              .failed] ??
+                          0) >
+                      0)
+                SPButton(
+                  onPressed: canInstall
+                      ? () => widget.onAction(
+                          () => discovery.discover(
+                            providerId: 'bangumi',
+                            sourceId: _selectedSource,
+                            onlyFailed: true,
+                          ),
+                        )
+                      : null,
+                  label: const AppText('重试失败任务'),
+                ),
+            ] else ...[
+              if (progress != null && !progress.indexing)
+                SPButton(
+                  onPressed: () =>
+                      discovery.pauseBangumiInstall(!discovery.bangumiPaused),
+                  label: AppText(discovery.bangumiPaused ? '继续下载' : '暂停下载'),
+                ),
+              SPButton(
+                onPressed: discovery.cancelBangumiInstall,
+                label: const AppText('取消'),
+              ),
+            ],
+          ],
+        ),
+      ],
+    );
+  }
+
+  Future<void> _clear({String? provider}) async {
+    final confirmed = await showGlassDialog<bool>(
+      context: context,
+      builder: (context) => SPDialog(
+        title: provider == null
+            ? const AppText('清除外部关联数据')
+            : Text(
+                '${filmDiscoveryProviderName(provider)} · ${context.l10n.text('清除外部关联数据')}',
+              ),
+        content: AppText(
+          provider == null || provider == 'bangumi'
+              ? '删除相应的本地 Bangumi 数据和外部证据，保留人工关联、拒绝和排序。'
+              : '移除外部证据和待确认结果，保留人工关联、拒绝和排序。',
+        ),
         actions: [
           SPButton.dialog(
             onPressed: () => Navigator.pop(context, false),
@@ -1454,7 +1735,7 @@ class _FilmDiscoverySettingsState extends State<_FilmDiscoverySettings> {
       ),
     );
     if (mounted && confirmed == true) {
-      await widget.onAction(widget.discovery.clear);
+      await widget.onAction(() => widget.discovery.clear(providerId: provider));
     }
   }
 
@@ -1471,138 +1752,224 @@ class _FilmDiscoverySettingsState extends State<_FilmDiscoverySettings> {
         final failed = status.count(FilmDiscoveryState.failed);
         final skipped = status.count(FilmDiscoveryState.skipped);
         final any =
-            status.states.isNotEmpty ||
+            status.taskCount > 0 ||
             status.relations > 0 ||
-            status.candidates > 0;
+            status.candidates > 0 ||
+            status.series > 0;
         final disabled = !discovery.ready || widget.saving;
-        final source =
-            widget.catalog.sourceId ??
-            (widget.sources.containsKey(_source) ? _source : null);
+        final source = _selectedSource;
+        final networkProviders = discovery.providerIds.where(
+          (provider) => provider != 'bangumi',
+        );
+        final providersWithTasks = networkProviders.where(
+          (provider) =>
+              status.providerStates[provider]?.isNotEmpty == true ||
+              discovery.providerErrors.containsKey(provider),
+        );
+        final theme = Theme.of(context);
+        final statusStyle = theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        );
         return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             SPToggleTile(
               key: const Key('film-relation-discovery-enabled'),
               title: const AppText('自动发现作品关联'),
-              subtitle: const AppText(
-                '向 Wikidata 查询公开作品 ID。关闭后停止联网，已发现的关系仍可离线查看。',
-              ),
+              subtitle: const AppText('在线查询会向服务方发送公开作品 ID 并暴露 IP，关闭后仍可查看本地结果。'),
               value: discovery.enabled,
               onChanged: disabled
                   ? null
                   : (value) =>
                         widget.onAction(() => discovery.setEnabled(value)),
             ),
-            if (discovery.enabled &&
-                widget.catalog.sourceId == null &&
-                widget.sources.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: SPDropdownButtonFormField<String>(
-                  key: ValueKey(source),
-                  initialValue: source ?? '',
-                  isExpanded: true,
-                  decoration: InputDecoration(
-                    labelText: context.l10n.text('发现范围'),
-                  ),
-                  items: [
-                    DropdownMenuItem(value: '', child: const AppText('全部影视库')),
-                    for (final entry in widget.sources.entries)
-                      DropdownMenuItem(
-                        value: entry.key,
-                        child: Text(
-                          entry.value,
-                          overflow: TextOverflow.ellipsis,
+            for (final provider in networkProviders)
+              SPToggleTile(
+                title: Text(filmDiscoveryProviderName(provider)),
+                subtitle: const AppText('查询库内作品的公开关联资料。'),
+                value: discovery.providerEnabled(provider),
+                onChanged: disabled
+                    ? null
+                    : (value) => widget.onAction(
+                        () => discovery.setProviderEnabled(provider, value),
+                      ),
+              ),
+            if (discovery.canInstallBangumi)
+              _bangumiToggle(discovery, disabled),
+            const SizedBox(height: 12),
+            SettingsProgressPanel(
+              key: const Key('film-relation-task-progress-panel'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 10,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        SPIcons.diagnostic,
+                        color: theme.colorScheme.primary,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: AppText(
+                          '作品关联任务进度',
+                          style: theme.textTheme.titleSmall,
                         ),
                       ),
-                  ],
-                  onChanged: disabled
-                      ? null
-                      : (value) => setState(() => _source = value),
-                ),
-              ),
-            if (discovery.enabled &&
-                (queued > 0 || checked + empty + skipped + failed > 0)) ...[
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Text(
-                  context.l10n.format(
-                    '已检查 {checked} 部 · 等待 {queued} 部 · 无证据 {empty} 部 · 跳过 {skipped} 部 · 失败 {failed} 部',
-                    {
-                      'checked': checked + empty,
-                      'queued': queued,
-                      'empty': empty,
-                      'skipped': skipped,
-                      'failed': failed,
-                    },
+                    ],
                   ),
-                ),
-              ),
-              Text(
-                context.l10n.format(
-                  '自动关系 {relations} 条 · 待确认 {candidates} 条 · 系列 {series} 个',
-                  {
-                    'relations': status.relations,
-                    'candidates': status.candidates,
-                    'series': status.series,
-                  },
-                ),
-              ),
-            ],
-            if (discovery.running) const AppText('正在发现关联…'),
-            if (discovery.enabled && discovery.lastError != null)
-              const AppText('发现未完成，已保存的关系仍可使用。'),
-            if (discovery.enabled || any)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    if (discovery.enabled)
-                      SPButton(
-                        key: const Key('film-relation-discover'),
-                        onPressed: disabled
-                            ? null
-                            : () => widget.onAction(
-                                () => discovery.discover(
-                                  sourceId: source,
-                                  refresh: failed > 0,
+                  if (discovery.enabled && discovery.paused)
+                    AppText('作品关联发现已暂停', style: statusStyle)
+                  else if (discovery.running)
+                    AppText('正在发现关联…', style: statusStyle)
+                  else if ((!discovery.enabled || queued == 0) &&
+                      !discovery.bangumiWorking &&
+                      !any)
+                    AppText('空闲', style: statusStyle),
+                  if (discovery.running && status.taskCount > 0)
+                    LinearProgressIndicator(
+                      value:
+                          1 -
+                          status.providerStates.values.fold<int>(
+                                0,
+                                (count, states) =>
+                                    count +
+                                    (states[FilmDiscoveryState.queued] ?? 0),
+                              ) /
+                              status.taskCount,
+                    ),
+                  if (any)
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: 4,
+                      children: [
+                        if (status.states.isNotEmpty)
+                          Text(
+                            context.l10n.format(
+                              '已检查 {checked} 部 · 等待 {queued} 部 · 无证据 {empty} 部 · 跳过 {skipped} 部 · 失败 {failed} 部',
+                              {
+                                'checked': checked + empty,
+                                'queued': queued,
+                                'empty': empty,
+                                'skipped': skipped,
+                                'failed': failed,
+                              },
+                            ),
+                            style: statusStyle,
+                          ),
+                        if (status.taskCount > 0)
+                          Text(
+                            context.l10n.format('数据源任务共 {count} 项', {
+                              'count': status.taskCount,
+                            }),
+                            style: statusStyle,
+                          ),
+                        Text(
+                          context.l10n.format(
+                            '自动关系 {relations} 条 · 待确认 {candidates} 条 · 系列 {series} 个',
+                            {
+                              'relations': status.relations,
+                              'candidates': status.candidates,
+                              'series': status.series,
+                            },
+                          ),
+                          style: statusStyle,
+                        ),
+                      ],
+                    ),
+                  if (discovery.enabled &&
+                      discovery.lastError != null &&
+                      discovery.providerErrors.isEmpty)
+                    const AppText('发现未完成，已保存的关系仍可使用。'),
+                  if (discovery.enabled &&
+                      widget.catalog.sourceId == null &&
+                      widget.sources.isNotEmpty)
+                    SPDropdownButtonFormField<String>(
+                      key: ValueKey(source),
+                      initialValue: source ?? '',
+                      isExpanded: true,
+                      menuIcon: SPIcons.library,
+                      decoration: InputDecoration(
+                        labelText: context.l10n.text('发现范围'),
+                        prefixIcon: const Icon(SPIcons.library),
+                      ),
+                      items: [
+                        DropdownMenuItem(
+                          value: '',
+                          child: const AppText('全部影视库'),
+                        ),
+                        for (final entry in widget.sources.entries)
+                          DropdownMenuItem(
+                            value: entry.key,
+                            child: Text(
+                              entry.value,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged: disabled
+                          ? null
+                          : (value) => setState(() => _source = value),
+                    ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      if (discovery.enabled)
+                        SPButton(
+                          key: const Key('film-relation-discover'),
+                          onPressed: disabled
+                              ? null
+                              : () => widget.onAction(
+                                  () => discovery.discover(sourceId: source),
                                 ),
-                              ),
-                        label: AppText(failed > 0 ? '刷新关联' : '发现关联'),
-                      ),
-                    if (discovery.enabled &&
-                        (queued > 0 || discovery.paused)) ...[
-                      SPButton(
-                        onPressed: disabled
-                            ? null
-                            : () => widget.onAction(
-                                () => discovery.setPaused(!discovery.paused),
-                              ),
-                        label: AppText(discovery.paused ? '继续发现' : '暂停发现'),
-                      ),
-                      if (queued > 0)
+                          label: const AppText('发现关联'),
+                        ),
+                      if (discovery.enabled &&
+                          (queued > 0 || discovery.paused)) ...[
                         SPButton(
                           onPressed: disabled
                               ? null
-                              : () => widget.onAction(discovery.cancel),
-                          label: const AppText('取消发现'),
+                              : () => widget.onAction(
+                                  () => discovery.setPaused(!discovery.paused),
+                                ),
+                          label: AppText(discovery.paused ? '继续发现' : '暂停发现'),
+                        ),
+                        if (queued > 0)
+                          SPButton(
+                            onPressed: disabled
+                                ? null
+                                : () => widget.onAction(discovery.cancel),
+                            label: const AppText('取消发现'),
+                          ),
+                      ],
+                      SPButton(
+                        key: const Key('film-relation-review'),
+                        onPressed: disabled ? null : _openReview,
+                        label: const AppText('查看待确认'),
+                      ),
+                      SPButton(
+                        onPressed: _sourceLicenses,
+                        label: const AppText('作品关联数据源许可'),
+                      ),
+                      if (any)
+                        SPButton(
+                          onPressed: disabled ? null : _clear,
+                          label: const AppText('清除外部关联数据'),
                         ),
                     ],
-                    SPButton(
-                      key: const Key('film-relation-review'),
-                      onPressed: disabled ? null : _openReview,
-                      label: const AppText('查看待确认'),
-                    ),
-                    if (any)
-                      SPButton(
-                        onPressed: disabled ? null : _clear,
-                        label: const AppText('清除外部关联数据'),
-                      ),
-                  ],
-                ),
+                  ),
+                  if (providersWithTasks.isNotEmpty ||
+                      discovery.canInstallBangumi)
+                    const Divider(height: 1),
+                  for (final provider in providersWithTasks)
+                    _providerTasks(discovery, provider, disabled),
+                  if (discovery.canInstallBangumi)
+                    _bangumiTasks(discovery, disabled),
+                ],
               ),
+            ),
           ],
         );
       },
@@ -1614,10 +1981,12 @@ class _FilmDiscoveryReviewDialog extends StatefulWidget {
   const _FilmDiscoveryReviewDialog({
     required this.catalog,
     required this.discovery,
+    required this.sourceId,
   });
 
   final FilmCatalogController catalog;
   final FilmRelationDiscovery discovery;
+  final String? sourceId;
 
   @override
   State<_FilmDiscoveryReviewDialog> createState() =>
@@ -1630,6 +1999,9 @@ class _FilmDiscoveryReviewDialogState
   final _scroll = SmoothWheelScrollController();
   late Future<List<FilmDiscoveryReviewItem>> _items;
   int _offset = 0;
+  String _provider = '';
+  String _kind = '';
+  String _reason = '';
   bool _opening = false;
 
   @override
@@ -1640,8 +2012,13 @@ class _FilmDiscoveryReviewDialogState
 
   Future<List<FilmDiscoveryReviewItem>> _read() =>
       widget.catalog.store.filmDiscoveryReview(
-        sourceId: widget.catalog.sourceId,
+        sourceId: widget.sourceId,
         sourceIds: widget.discovery.activeSources(),
+        provider: _provider.isEmpty ? null : _provider,
+        identityOnly: _kind.isEmpty ? null : _kind == 'identity',
+        reason: _reason.isEmpty
+            ? null
+            : FilmDiscoveryDecision.values.byName(_reason),
         limit: _pageSize + 1,
         offset: _offset,
       );
@@ -1675,6 +2052,31 @@ class _FilmDiscoveryReviewDialogState
 
   String _title(String title, int? year) =>
       year == null ? title : '$title ($year)';
+
+  Widget _filter(
+    String label,
+    String value,
+    Map<String, String> choices,
+    ValueChanged<String> update,
+  ) => SizedBox(
+    width: 190,
+    child: SPDropdownButtonFormField<String>(
+      key: ValueKey((label, value)),
+      initialValue: value,
+      isExpanded: true,
+      decoration: InputDecoration(labelText: context.l10n.text(label)),
+      items: [
+        const DropdownMenuItem(value: '', child: AppText('全部')),
+        for (final entry in choices.entries)
+          DropdownMenuItem(value: entry.key, child: AppText(entry.value)),
+      ],
+      onChanged: (next) {
+        if (next == null) return;
+        update(next);
+        _page(0);
+      },
+    ),
+  );
 
   @override
   Widget build(BuildContext context) => SPDialog(
@@ -1714,6 +2116,33 @@ class _FilmDiscoveryReviewDialogState
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (items.isNotEmpty ||
+                  _provider.isNotEmpty ||
+                  _kind.isNotEmpty ||
+                  _reason.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _filter('待确认类型', _kind, {
+                        'identity': '作品身份待确认',
+                        'relation': '待确认关联',
+                      }, (value) => _kind = value),
+                      _filter('数据源', _provider, {
+                        for (final id in widget.discovery.providerIds)
+                          id: filmDiscoveryProviderName(id),
+                      }, (value) => _provider = value),
+                      _filter('待确认原因', _reason, {
+                        for (final reason in FilmDiscoveryDecision.values)
+                          if (reason != FilmDiscoveryDecision.automatic &&
+                              reason != FilmDiscoveryDecision.scoped)
+                            reason.name: filmDiscoveryReasonLabel(reason),
+                      }, (value) => _reason = value),
+                    ],
+                  ),
+                ),
               Flexible(
                 child: DirectoryScrollView(
                   controller: _scroll,

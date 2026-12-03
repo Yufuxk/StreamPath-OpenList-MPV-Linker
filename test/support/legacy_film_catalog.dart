@@ -80,3 +80,33 @@ Future<void> restoreVersion6Fixture(Database db) async {
   await db.execute('CREATE INDEX works_title ON works(title)');
   await db.execute('PRAGMA foreign_keys=ON');
 }
+
+Future<void> restoreVersion17Fixture(Database db) async {
+  await db.execute(
+    "DELETE FROM catalog_preferences WHERE key LIKE '%discovery_due:%'",
+  );
+  await db.execute(
+    'ALTER TABLE film_discovery_jobs RENAME TO film_discovery_jobs_v18',
+  );
+  await db.execute('DROP INDEX film_discovery_jobs_due');
+  await db.execute('''CREATE TABLE film_discovery_jobs (
+    identity TEXT PRIMARY KEY, state TEXT NOT NULL, attempts INTEGER NOT NULL,
+    due_at INTEGER NOT NULL, priority INTEGER NOT NULL, generation INTEGER NOT NULL,
+    error TEXT)''');
+  await db.execute('''INSERT INTO film_discovery_jobs
+    SELECT identity,state,attempts,due_at,priority,generation,error
+    FROM film_discovery_jobs_v18 WHERE provider='wikidata' ''');
+  await db.execute('DROP TABLE film_discovery_jobs_v18');
+  await db.execute(
+    'CREATE INDEX film_discovery_jobs_due ON film_discovery_jobs(state,due_at,priority)',
+  );
+  await db.execute('DROP INDEX film_discovery_choice_identity');
+  await db.execute('ALTER TABLE film_discovery_choices DROP COLUMN scope_key');
+  await db.execute(
+    'CREATE UNIQUE INDEX film_discovery_choice_identity ON film_discovery_choices(provider,identity) WHERE accepted=1',
+  );
+  await db.execute('ALTER TABLE film_discovery_mappings DROP COLUMN scope_key');
+  await db.execute(
+    'ALTER TABLE film_discovery_mappings DROP COLUMN mapping_version',
+  );
+}

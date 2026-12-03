@@ -23,6 +23,7 @@ import 'package:streampath/data/models/media_source.dart';
 import 'package:streampath/data/models/media_library_item.dart';
 import 'package:streampath/data/models/stream_path_config.dart';
 import 'package:streampath/presentation/localization/app_localizations.dart';
+import 'package:streampath/domain/services/bangumi_relation_provider.dart';
 import 'package:streampath/domain/services/film_catalog_image_cache.dart';
 import 'package:streampath/domain/services/film_relation_discovery.dart';
 import 'package:streampath/domain/services/film_relation_provider.dart';
@@ -35,6 +36,7 @@ import 'package:streampath/presentation/pages/film_featured_page.dart';
 import 'package:streampath/presentation/state/app_state.dart';
 import 'package:streampath/presentation/theme/app_theme.dart';
 import 'package:streampath/presentation/widgets/cinematic_states.dart';
+import 'package:streampath/presentation/widgets/settings_group_card.dart';
 import 'package:streampath/presentation/widgets/directory_scroll_view.dart';
 import 'package:streampath/presentation/widgets/adaptive_film_backdrop.dart';
 import 'package:streampath/presentation/widgets/film_artwork.dart';
@@ -65,6 +67,88 @@ void main() {
         expect(text(entry.key), entry.value[language.index]);
       }
     }
+  });
+
+  testWidgets('主库设置提供 Bangumi 下载入口，安装前来源保持关闭', (tester) async {
+    final fixture = await _fixture(tester);
+    final catalog = (await tester.runAsync(fixture.app.getFilmCatalog))!;
+    final discovery = FilmRelationDiscovery(
+      store: catalog.store,
+      providers: [
+        BangumiFilmRelationProvider.managed(
+          Directory(
+            p.join(catalog.images.directory.path, 'bangumi-test-index'),
+          ),
+        ),
+      ],
+      isBusy: () async => false,
+      activeSources: () => {'local:series'},
+    );
+    final settingsCatalog = FilmCatalogController(
+      store: catalog.store,
+      tmdb: catalog.tmdb,
+      images: catalog.images,
+      sourceFor: catalog.sourceFor,
+      ownedRelationDiscovery: discovery,
+      ownsResources: false,
+    );
+    addTearDown(settingsCatalog.close);
+    await tester.runAsync(discovery.start);
+    expect(discovery.canInstallBangumi, isTrue);
+    expect(discovery.providerEnabled('bangumi'), isFalse);
+    expect(discovery.bangumiVersion, isNull);
+    await tester.pumpWidget(
+      ChangeNotifierProvider<AppState>.value(
+        value: fixture.app,
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: FilmLibraryManagePage(
+                catalog: settingsCatalog,
+                embedded: true,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final download = find.text('下载 Bangumi 关系数据');
+    await pumpUntil(
+      tester,
+      () => download.evaluate().isNotEmpty,
+      reason: '主库创建的发现服务接入 Bangumi 的真实设置入口',
+    );
+    await tester.ensureVisible(download);
+    await tester.pumpAndSettle();
+    expect(download.hitTestable(), findsOneWidget);
+    final panel = find.byKey(const Key('film-relation-task-progress-panel'));
+    expect(tester.widget(panel), isA<SettingsProgressPanel>());
+    expect(
+      find.ancestor(
+        of: panel,
+        matching: find.widgetWithText(SettingsGroupCard, '作品关联'),
+      ),
+      findsOneWidget,
+    );
+    for (final label in ['作品关联任务进度', '下载 Bangumi 关系数据', '查看待确认', '作品关联数据源许可']) {
+      expect(
+        find.descendant(of: panel, matching: find.text(label)),
+        findsOneWidget,
+      );
+    }
+    expect(
+      find.descendant(of: panel, matching: find.byType(SwitchListTile)),
+      findsNothing,
+    );
+    final source = find.ancestor(
+      of: find.text('Bangumi'),
+      matching: find.byWidgetPredicate((widget) => widget is SwitchListTile),
+    );
+    final toggle = tester.widget<SwitchListTile>(source);
+    expect(toggle.value, isFalse);
+    expect(toggle.onChanged, isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('已有合集、直接关联和设置待确认入口可打开', (tester) async {
@@ -224,7 +308,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     final discovery = FilmRelationDiscovery(
       store: store,
-      provider: WikidataFilmRelationProvider(version: 'test'),
+      providers: [WikidataFilmRelationProvider(version: 'test')],
       isBusy: () async => false,
       activeSources: () => {'local:series'},
     );
@@ -328,7 +412,7 @@ void main() {
     final lookup = (type: work.type, id: work.tmdbId);
     final discovery = FilmRelationDiscovery(
       store: store,
-      provider: WikidataFilmRelationProvider(version: 'test'),
+      providers: [WikidataFilmRelationProvider(version: 'test')],
       isBusy: () async => false,
       activeSources: () => {'local:series'},
     );
@@ -411,6 +495,14 @@ void main() {
       ),
     );
     await tester.tap(find.text('Open identities'));
+    final refresh = find.text('补齐候选资料');
+    await pumpUntil(
+      tester,
+      () => refresh.hitTestable().evaluate().isNotEmpty,
+      reason: '候选弹窗提供手动补齐入口',
+    );
+    expect(find.text('2008 · Wikidata · Q2'), findsNothing);
+    await tester.tap(refresh);
     await pumpUntil(
       tester,
       () => find.text('2008 · Wikidata · Q2').evaluate().isNotEmpty,

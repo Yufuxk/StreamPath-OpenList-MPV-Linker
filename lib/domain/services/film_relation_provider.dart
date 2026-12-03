@@ -17,43 +17,75 @@ abstract interface class FilmRelationProvider {
   void close();
 }
 
+abstract interface class FilmRelationLabelProvider
+    implements FilmRelationProvider {
+  Future<Map<String, Map<String, String>>> identityLabels(
+    Set<String> ids,
+    CancelToken cancellation,
+  );
+}
+
+abstract interface class FilmRelationScopedProvider
+    implements FilmRelationProvider {
+  Set<FilmMediaType> get mediaTypes;
+}
+
 class FilmDiscoveryRequestException implements Exception {
   const FilmDiscoveryRequestException(
     this.code, {
     this.retryAfter,
     this.retryable = false,
+    this.isolateItems = false,
   });
 
   final String code;
   final Duration? retryAfter;
   final bool retryable;
+  final bool isolateItems;
 
   @override
   String toString() => 'FilmDiscoveryRequestException($code)';
 }
 
-class WikidataFilmRelationProvider implements FilmRelationProvider {
-  WikidataFilmRelationProvider({required String version, Dio? client})
-    : _client =
-          client ??
-          Dio(
-            BaseOptions(
-              connectTimeout: const Duration(seconds: 15),
-              receiveTimeout: const Duration(seconds: 15),
-              responseType: ResponseType.stream,
-              followRedirects: false,
-              validateStatus: (_) => true,
-              headers: {
-                'User-Agent':
-                    'StreamPath/$version (https://github.com/Yufuxk/StreamPath-OpenList-MPV-Linker/issues)',
-              },
-            ),
-          );
+class WikidataFilmRelationProvider implements FilmRelationLabelProvider {
+  WikidataFilmRelationProvider({
+    required String version,
+    Dio? client,
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now,
+       _client =
+           client ??
+           Dio(
+             BaseOptions(
+               connectTimeout: const Duration(seconds: 15),
+               receiveTimeout: const Duration(seconds: 15),
+               responseType: ResponseType.stream,
+               followRedirects: false,
+               validateStatus: (_) => true,
+               headers: {
+                 'User-Agent':
+                     'StreamPath/$version (https://github.com/Yufuxk/StreamPath-OpenList-MPV-Linker/issues)',
+               },
+             ),
+           );
 
   final Dio _client;
+  final DateTime Function() _clock;
+  DateTime? _queryLagRetryAt;
+  DateTime? _linkedDataUntil;
+  int _queryLagRejections = 0;
+  bool get _useBatchEntities =>
+      _supportsBatchEntities && !(_linkedDataUntil?.isAfter(_clock()) ?? false);
   int _requestCount = 0;
   int get requestCount => _requestCount;
   static const _wdqs = 'https://query.wikidata.org/sparql';
+  int _cacheHits = 0;
+  int get cacheHits => _cacheHits;
+  final _entityCache =
+      <String, ({Map<String, dynamic> data, DateTime expires})>{};
+  static const _actionApi = 'https://www.wikidata.org/w/api.php';
+  static const _entityBatchSize = 10;
+  bool _supportsBatchEntities = true;
   static const _entities = 'https://www.wikidata.org/wiki/Special:EntityData';
   static final _qid = RegExp(r'^Q[1-9][0-9]{0,14}$');
   static final _id = RegExp(r'^[1-9][0-9]{0,9}$');
@@ -84,10 +116,14 @@ class WikidataFilmRelationProvider implements FilmRelationProvider {
     CancelToken cancellation, {
     Set<String> previousOwners = const {},
   }) async {
+    _checkQueryLagCooldown();
     final direct = await _lookup(lookups, cancellation);
     final roots = direct.values.expand((items) => items).toSet();
     if (roots.length > _maxNeighbors) {
-      throw const FilmDiscoveryRequestException('tooManyMappings');
+      throw const FilmDiscoveryRequestException(
+        'tooManyMappings',
+        isolateItems: true,
+      );
     }
     final raw = <String, Map<String, dynamic>>{};
     await _load(roots, raw, cancellation);
@@ -110,7 +146,10 @@ class WikidataFilmRelationProvider implements FilmRelationProvider {
       for (final claim in rootClaims) claim.target,
     };
     if (additional.length > _maxNeighbors) {
-      throw const FilmDiscoveryRequestException('tooManyNeighbors');
+      throw const FilmDiscoveryRequestException(
+        'tooManyNeighbors',
+        isolateItems: true,
+      );
     }
     await _load(additional, raw, cancellation);
     // 只取已发现所有者声明中的端点，不沿关系图递归搜索。
@@ -177,6 +216,8 @@ class WikidataFilmRelationProvider implements FilmRelationProvider {
     final authoritative = owners.intersection(raw.keys.toSet());
     return FilmDiscoveryResult(
       mappings: mappings,
+      entityRevisions: raw.map((id, entity) => MapEntry(id, _revision(entity))),
+      metadataOnlyEntities: referencedGroups.difference(authoritative),
       entities: [
         for (final entity in evidence)
           if (authoritative.contains(entity.id) ||
@@ -220,7 +261,10 @@ class WikidataFilmRelationProvider implements FilmRelationProvider {
         } LIMIT 101
       ''', cancellation);
       if (rows.length > _maxNeighbors) {
-        throw const FilmDiscoveryRequestException('tooManyMappings');
+        throw const FilmDiscoveryRequestException(
+          'tooManyMappings',
+          isolateItems: true,
+        );
       }
       for (final row in rows) {
         final qid = _resultId(row, 'work');
@@ -253,7 +297,10 @@ class WikidataFilmRelationProvider implements FilmRelationProvider {
       } LIMIT 101
     ''', cancellation);
     if (rows.length > _maxNeighbors) {
-      throw const FilmDiscoveryRequestException('tooManyNeighbors');
+      throw const FilmDiscoveryRequestException(
+        'tooManyNeighbors',
+        isolateItems: true,
+      );
     }
     return {
       for (final row in rows)
@@ -262,12 +309,30 @@ class WikidataFilmRelationProvider implements FilmRelationProvider {
     };
   }
 
+  @override
   Future<Map<String, Map<String, String>>> identityLabels(
     Set<String> ids,
     CancelToken cancellation,
   ) async {
+    _checkQueryLagCooldown();
+    final knownIds = ids.where(_qid.hasMatch).take(_maxNeighbors).toSet();
     final entities = <String, Map<String, dynamic>>{};
-    await _load(ids.where(_qid.hasMatch).toSet(), entities, cancellation);
+    if (!_useBatchEntities) {
+      await _loadLegacy(knownIds, entities, cancellation);
+    } else {
+      try {
+        await _batchEntities(
+          knownIds,
+          entities,
+          cancellation,
+          labelsOnly: true,
+        );
+      } on FilmDiscoveryRequestException catch (error) {
+        if (error.code != 'unsupportedEntityBatch') rethrow;
+        _supportsBatchEntities = false;
+        await _loadLegacy(knownIds, entities, cancellation);
+      }
+    }
     return entities.map((id, entity) => MapEntry(id, _labels(entity)));
   }
 
@@ -278,25 +343,122 @@ class WikidataFilmRelationProvider implements FilmRelationProvider {
   ) async {
     final pending = ids.difference(output.keys.toSet());
     if (output.length + pending.length > _maxNeighbors) {
-      throw const FilmDiscoveryRequestException('tooManyNeighbors');
+      throw const FilmDiscoveryRequestException(
+        'tooManyNeighbors',
+        isolateItems: true,
+      );
     }
-    for (final key in pending) {
+    final now = DateTime.now();
+    for (final key in pending.toList()) {
+      if (_entityCache[key] case final cached?
+          when cached.expires.isAfter(now)) {
+        output[key] = cached.data;
+        pending.remove(key);
+        ++_cacheHits;
+      }
+    }
+    if (pending.isEmpty) return;
+    final loaded = <String, Map<String, dynamic>>{};
+    if (_useBatchEntities) {
+      try {
+        await _batchEntities(pending, loaded, cancellation);
+      } on FilmDiscoveryRequestException catch (error) {
+        if (error.code != 'unsupportedEntityBatch') rethrow;
+        _supportsBatchEntities = false;
+      }
+    }
+    if (!_useBatchEntities) {
+      await _loadLegacy(
+        pending.difference(loaded.keys.toSet()),
+        loaded,
+        cancellation,
+      );
+    }
+    output.addAll(loaded);
+    for (final entry in loaded.entries) {
+      _entityCache.remove(entry.key);
+      _entityCache[entry.key] = (
+        data: entry.value,
+        expires: now.add(const Duration(minutes: 3)),
+      );
+      if (_entityCache.length > _maxNeighbors) {
+        _entityCache.remove(_entityCache.keys.first);
+      }
+    }
+  }
+
+  Future<void> _batchEntities(
+    Set<String> ids,
+    Map<String, Map<String, dynamic>> output,
+    CancelToken cancellation, {
+    bool labelsOnly = false,
+  }) async {
+    final keys = ids.toList();
+    for (var offset = 0; offset < keys.length; offset += _entityBatchSize) {
+      if (cancellation.isCancelled) throw cancellation.cancelError!;
+      final batch = keys.skip(offset).take(_entityBatchSize).toList();
+      final document = await _get(_actionApi, {
+        'action': 'wbgetentities',
+        'format': 'json',
+        'ids': batch.join('|'),
+        'props': labelsOnly ? 'info|labels' : 'info|claims|labels',
+        'languages': 'zh|zh-hans|zh-hant|zh-cn|zh-tw|en|ja',
+        'maxlag': '5',
+      }, cancellation);
+      final redirects = document['redirects'];
+      if (redirects is List && redirects.isNotEmpty) {
+        throw const FilmDiscoveryRequestException(
+          'redirectedEntity',
+          isolateItems: true,
+        );
+      }
+      _readEntities(document, batch, output, labelsOnly: labelsOnly);
+    }
+  }
+
+  Future<void> _loadLegacy(
+    Set<String> ids,
+    Map<String, Map<String, dynamic>> output,
+    CancelToken cancellation,
+  ) async {
+    for (final key in ids) {
       if (cancellation.isCancelled) throw cancellation.cancelError!;
       final document = await _get(
         '$_entities/$key.json',
         const {},
         cancellation,
       );
-      final entities = document['entities'];
+      _readEntities(document, [key], output);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+    }
+  }
+
+  void _readEntities(
+    Map<String, dynamic> document,
+    List<String> ids,
+    Map<String, Map<String, dynamic>> output, {
+    bool labelsOnly = false,
+  }) {
+    final entities = document['entities'];
+    for (final key in ids) {
       final entity = entities is Map<String, dynamic> ? entities[key] : null;
+      if (entity is Map && entity.containsKey('missing')) {
+        throw const FilmDiscoveryRequestException(
+          'missingEntity',
+          isolateItems: true,
+        );
+      }
       if (entity is! Map<String, dynamic> ||
           entity['id'] != key ||
-          entity['lastrevid'] is! int ||
-          entity['claims'] is! Map) {
-        throw const FilmDiscoveryRequestException('invalidEntity');
+          entity['type'] != 'item' ||
+          (!labelsOnly &&
+              (entity['lastrevid'] is! int || entity['claims'] is! Map))) {
+        throw const FilmDiscoveryRequestException(
+          'invalidEntity',
+          isolateItems: true,
+        );
       }
       output[key] = entity;
-      await Future<void>.delayed(const Duration(milliseconds: 150));
     }
   }
 
@@ -310,6 +472,17 @@ class WikidataFilmRelationProvider implements FilmRelationProvider {
       throw const FilmDiscoveryRequestException('invalidResponse');
     }
     return results['bindings'] as List;
+  }
+
+  void _checkQueryLagCooldown() {
+    final now = _clock();
+    if (_queryLagRetryAt case final due? when due.isAfter(now)) {
+      throw FilmDiscoveryRequestException(
+        'maxlag',
+        retryAfter: due.difference(now),
+        retryable: true,
+      );
+    }
   }
 
   Future<Map<String, dynamic>> _get(
@@ -360,7 +533,10 @@ class WikidataFilmRelationProvider implements FilmRelationProvider {
       const Duration(seconds: 15),
     )) {
       if (bytes.length + data.length > 8 * 1024 * 1024) {
-        throw const FilmDiscoveryRequestException('responseTooLarge');
+        throw const FilmDiscoveryRequestException(
+          'responseTooLarge',
+          isolateItems: true,
+        );
       }
       bytes.add(data);
     }
@@ -369,13 +545,37 @@ class WikidataFilmRelationProvider implements FilmRelationProvider {
       throw const FilmDiscoveryRequestException('invalidResponse');
     }
     if (result['error'] case final Map error) {
-      final lag = error['code'] == 'maxlag';
-      throw FilmDiscoveryRequestException(
-        lag ? 'maxlag' : 'apiError',
-        retryAfter: retryAfter,
-        retryable: lag,
-      );
+      final code = error['code'];
+      if (url == _actionApi &&
+          (code == 'unknown_action' || code == 'nosuchmodule')) {
+        throw const FilmDiscoveryRequestException('unsupportedEntityBatch');
+      }
+      final lag = code == 'maxlag';
+      if (lag) {
+        const minimum = Duration(seconds: 5);
+        final delay = retryAfter != null && retryAfter > minimum
+            ? retryAfter
+            : minimum;
+        final now = _clock();
+        _queryLagRetryAt = now.add(delay);
+        // 查询服务持续延迟时，冷却结束后用现有的官方实体接口。
+        if (url == _actionApi && error['type'] == 'wikibase-queryservice') {
+          if (++_queryLagRejections >= 2) {
+            _linkedDataUntil = now.add(const Duration(hours: 1));
+            _queryLagRejections = 0;
+          }
+        } else {
+          _queryLagRejections = 0;
+        }
+        throw FilmDiscoveryRequestException(
+          'maxlag',
+          retryAfter: delay,
+          retryable: true,
+        );
+      }
+      throw FilmDiscoveryRequestException('apiError', retryAfter: retryAfter);
     }
+    if (url == _actionApi) _queryLagRejections = 0;
     return result;
   }
 

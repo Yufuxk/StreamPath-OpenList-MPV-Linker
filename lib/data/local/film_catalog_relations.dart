@@ -103,26 +103,10 @@ extension FilmCatalogRelations on FilmCatalogStore {
           )
           .map((edge) => edge.type)
           .toSet();
-      final conflict = strong.length > 1;
-      final supporting = [
-        for (final edge in entry.value)
-          if (conflict &&
-              edge.evidence.decision == FilmDiscoveryDecision.automatic)
-            (
-              provider: edge.evidence.provider,
-              statement: edge.evidence.statement,
-              owner: edge.evidence.owner,
-              externalTarget: edge.evidence.externalTarget,
-              property: edge.evidence.property,
-              rank: edge.evidence.rank,
-              reference: edge.evidence.reference,
-              revision: edge.evidence.revision,
-              checkedAt: edge.evidence.checkedAt,
-              decision: FilmDiscoveryDecision.conflict,
-            )
-          else
-            edge.evidence,
-      ];
+      final supporting = [for (final edge in entry.value) edge.evidence];
+      final conflict = supporting.any(
+        (row) => row.decision == FilmDiscoveryDecision.conflict,
+      );
       evidence[entry.key] = supporting;
       if (manualTargets.contains(entry.key) || refused.contains(entry.key)) {
         continue;

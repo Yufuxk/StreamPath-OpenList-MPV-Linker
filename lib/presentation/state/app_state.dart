@@ -38,6 +38,7 @@ import '../../data/models/film_catalog_item.dart';
 import '../../data/models/playback_media_info.dart';
 import '../../data/models/media_source.dart';
 import '../../domain/services/film_catalog_image_cache.dart';
+import '../../domain/services/bangumi_relation_provider.dart';
 import '../../domain/services/film_relation_discovery.dart';
 import '../../domain/services/film_relation_provider.dart';
 import '../../domain/services/tmdb_metadata_service.dart';
@@ -1724,12 +1725,17 @@ class AppState extends ChangeNotifier {
     final tmdb = TmdbMetadataService();
     final discovery = FilmRelationDiscovery(
       store: store,
-      provider: WikidataFilmRelationProvider(
-        version: const String.fromEnvironment(
-          'STREAMPATH_VERSION',
-          defaultValue: '1.0.0-dev',
+      providers: [
+        BangumiFilmRelationProvider.managed(
+          Directory(p.join(cache.path, 'bangumi_relationships')),
         ),
-      ),
+        WikidataFilmRelationProvider(
+          version: const String.fromEnvironment(
+            'STREAMPATH_VERSION',
+            defaultValue: '1.0.0-dev',
+          ),
+        ),
+      ],
       isBusy: () => anyPlaybackActive(catalog: _filmCatalogValue),
       activeSources: () => {
         ...configStore.current.mountedProfileIds,

@@ -11,6 +11,7 @@ import 'package:streampath/data/models/film_catalog_item.dart';
 import 'package:streampath/data/models/film_relation.dart';
 import 'package:streampath/data/models/film_relation_discovery.dart';
 import 'package:streampath/data/models/media_source.dart';
+import 'package:streampath/domain/services/bangumi_relation_provider.dart';
 import 'package:streampath/domain/services/film_relation_discovery.dart';
 import 'package:streampath/domain/services/film_relation_provider.dart';
 
@@ -42,6 +43,7 @@ FilmDiscoveryClaim _claim(
     FilmDiscoveryFact.spinOff => 'P2512',
     FilmDiscoveryFact.membership => 'P179',
     FilmDiscoveryFact.sequence => 'P155',
+    _ => fact.name,
   },
   rank: 'normal',
   reference: null,
@@ -380,6 +382,149 @@ Future<void> main() async {
     expect((await store.filmDiscoveryProgress()).candidates, 0);
   });
 
+  test('启动时离线更新旧版 Bangumi 身份，保留季级关系审核与人工决定', () async {
+    await add(_a);
+    await add(_b);
+    const revision = 1796159071000;
+    const version = '0123456789012345678901234567890123456789';
+    final folder = await Directory.systemTemp.createTemp('sp-bangumi-old-');
+    addTearDown(() => folder.delete(recursive: true));
+    await File(
+      p.join(folder.path, 'index-$revision-1796159071000000-$version.json'),
+    ).writeAsString(
+      jsonEncode({
+        'schema': 1,
+        'revision': revision,
+        'version': version,
+        'subjects': [
+          [
+            11,
+            2019,
+            {},
+            [
+              ['tv', _a.id, 'season:1'],
+            ],
+          ],
+          [
+            12,
+            2020,
+            {},
+            [
+              ['tv', _a.id, 'season:2'],
+            ],
+          ],
+          [
+            13,
+            2021,
+            {},
+            [
+              ['tv', _a.id, 'unknown'],
+            ],
+          ],
+          [
+            21,
+            2020,
+            {},
+            [
+              ['movie', _b.id, 'wholeWork'],
+            ],
+          ],
+        ],
+        'claims': [
+          [12, 21, 4],
+        ],
+      }),
+    );
+    final now = DateTime.now();
+    await store.enqueueFilmDiscovery(
+      provider: 'bangumi',
+      identities: {_a.identity},
+      now: now,
+    );
+    final job = (await store.dueFilmDiscovery(now, provider: 'bangumi')).single;
+    await store.commitFilmDiscovery(
+      provider: 'bangumi',
+      jobs: {job: _a},
+      result: FilmDiscoveryResult(
+        mappings: {
+          _a: [
+            for (final id in ['11', '12', '13']) _map(_a, id, verified: false),
+          ],
+          _b: [_map(_b, '21')],
+        },
+        scopes: {
+          (lookup: _a, externalId: '11'): parseFilmDiscoveryScope('season:1')!,
+          (lookup: _a, externalId: '12'): parseFilmDiscoveryScope('season:2')!,
+          (lookup: _a, externalId: '13'): unknownFilmDiscoveryScope,
+        },
+        entities: [
+          for (final id in ['11', '13', '21'])
+            _entity(id, [], revision: revision),
+          _entity('12', [_claim('12', '21')], revision: revision),
+        ],
+        mappingVersion: version,
+        reviewOnly: true,
+        hits: {_a},
+      ),
+      now: now,
+      cancelled: () => false,
+    );
+    expect(
+      (await store.filmRelations(
+        _a.identity,
+        forManagement: true,
+      )).identityCandidates,
+      hasLength(3),
+    );
+    Future<void> choose(bool? accepted) => store.saveFilmRelations(
+      _a.identity,
+      edges: [],
+      members: [],
+      identityDecisions: [
+        (provider: 'bangumi', externalId: '11', accept: accepted),
+      ],
+    );
+    await choose(true);
+    final discovery = FilmRelationDiscovery(
+      store: store,
+      providers: [BangumiFilmRelationProvider.managed(folder)],
+      isBusy: () async => false,
+      activeSources: () => null,
+    );
+    addTearDown(discovery.close);
+    await discovery.start();
+    expect(discovery.enabled, isFalse);
+    final snapshot = await store.filmRelations(
+      _a.identity,
+      forManagement: true,
+    );
+    expect(
+      {
+        for (final item in snapshot.identityCandidates)
+          item.externalId: item.selected,
+      },
+      {'11': true, '13': false},
+    );
+    expect(snapshot.relations, isEmpty);
+    expect(
+      snapshot.candidates.single.evidence.single.decision,
+      FilmDiscoveryDecision.scoped,
+    );
+    expect(discovery.progress.candidates, 2);
+    expect(
+      discovery.progress.providerStates['bangumi']![FilmDiscoveryState.checked],
+      1,
+    );
+    await choose(null);
+    expect(
+      (await store.filmRelations(
+        _a.identity,
+        forManagement: true,
+      )).identityCandidates.single.externalId,
+      '13',
+    );
+  });
+
   test('v16 作品身份候选升级后保留并可独立补齐名称', () async {
     await add(_a);
     await record(
@@ -393,6 +538,7 @@ Future<void> main() async {
     );
     await store.close();
     final old = await databaseFactoryFfi.openDatabase(path);
+    await restoreVersion17Fixture(old);
     await old.execute(
       'ALTER TABLE film_discovery_entities DROP COLUMN labels_json',
     );
@@ -419,6 +565,403 @@ Future<void> main() async {
       temp.listSync().any((file) => file.path.contains('before-v17')),
       isTrue,
     );
+  });
+
+  test('v17 带错误和冷却的任务迁入 Wikidata，各源独立失败、取消与重试', () async {
+    await add(_a);
+    final now = DateTime(2026, 12, 3);
+    await store.enqueueFilmDiscovery(
+      identities: {_a.identity},
+      now: now,
+      priority: true,
+    );
+    await store.close();
+    final db = await databaseFactoryFfi.openDatabase(path);
+    await restoreVersion17Fixture(db);
+    final due = now.add(const Duration(hours: 1));
+    await db.update('film_discovery_jobs', {
+      'attempts': 2,
+      'generation': 4,
+      'due_at': due.millisecondsSinceEpoch,
+      'error': 'network',
+    });
+    await db.insert('catalog_preferences', {
+      'key': 'film_relation_discovery_provider_due',
+      'value_json': '${due.millisecondsSinceEpoch}',
+    });
+    await db.setVersion(17);
+    await db.close();
+    store = await FilmCatalogStore.open(path);
+    expect(await store.filmDiscoveryCooldown('wikidata'), due);
+    expect(await store.filmDiscoveryCooldown('bangumi'), isNull);
+    expect(await store.dueFilmDiscovery(now), isEmpty);
+    final wiki = (await store.dueFilmDiscovery(due)).single;
+    expect(wiki, (
+      provider: 'wikidata',
+      identity: _a.identity,
+      generation: 4,
+      attempts: 2,
+    ));
+    await store.enqueueFilmDiscovery(provider: 'bangumi', now: now);
+    final bangumi = (await store.dueFilmDiscovery(
+      now,
+      provider: 'bangumi',
+    )).single;
+    await store.finishFilmDiscoveryJob(
+      bangumi,
+      FilmDiscoveryState.failed,
+      due,
+      error: 'offline',
+    );
+    final progress = await store.filmDiscoveryProgress();
+    expect(progress.taskCount, 2);
+    expect(progress.count(FilmDiscoveryState.queued), 1);
+    expect(progress.providerStates['bangumi']?[FilmDiscoveryState.failed], 1);
+    await store.enqueueFilmDiscovery(
+      provider: 'bangumi',
+      now: now,
+      force: true,
+      onlyFailed: true,
+    );
+    await store.cancelFilmDiscovery(provider: 'wikidata');
+    expect(await store.dueFilmDiscovery(due), isEmpty);
+    expect(
+      await store.dueFilmDiscovery(now, provider: 'bangumi'),
+      hasLength(1),
+    );
+    await store.clearFilmDiscovery(provider: 'wikidata');
+    expect((await store.filmDiscoveryProgress()).taskCount, 1);
+  });
+
+  test('多源证据去重、冲突和季级关系共享审核口径', () async {
+    await add(_a);
+    await add(_b);
+    await add(_c);
+    await record(_facts());
+    Future<void> bangumi({required bool reversed, bool scoped = false}) async {
+      final now = DateTime.now();
+      await store.enqueueFilmDiscovery(
+        provider: 'bangumi',
+        identities: {_a.identity},
+        now: now,
+        force: true,
+      );
+      final job = (await store.dueFilmDiscovery(
+        now,
+        provider: 'bangumi',
+      )).single;
+      await store.commitFilmDiscovery(
+        provider: 'bangumi',
+        jobs: {job: _a},
+        now: now,
+        cancelled: () => false,
+        result: FilmDiscoveryResult(
+          mappings: {
+            _a: [_map(_a, '11')],
+            _b: [_map(_b, '12')],
+            _c: [_map(_c, '13')],
+          },
+          entities: [
+            _entity('11', [
+              if (!reversed) _claim('11', '12'),
+              if (scoped) _claim('11', '13', fact: FilmDiscoveryFact.sequel),
+            ]),
+            _entity('12', [if (reversed) _claim('12', '11')]),
+          ],
+          hits: {_a},
+          scopes: {
+            if (scoped)
+              (lookup: _a, externalId: '11'): (
+                season: 2,
+                firstEpisode: null,
+                lastEpisode: null,
+                wholeWork: false,
+              ),
+          },
+        ),
+      );
+    }
+
+    await bangumi(reversed: false);
+    var snapshot = await store.filmRelations(_a.identity, forManagement: true);
+    expect(snapshot.relations, hasLength(1));
+    expect(snapshot.evidence[_b.identity], hasLength(2));
+    await bangumi(reversed: true);
+    snapshot = await store.filmRelations(_a.identity, forManagement: true);
+    expect(snapshot.relations, isEmpty);
+    expect(
+      snapshot.candidates.single.evidence.map((e) => e.decision),
+      everyElement(FilmDiscoveryDecision.conflict),
+    );
+    expect((await store.filmDiscoveryProgress()).candidates, 1);
+    expect(await store.filmDiscoveryReview(), hasLength(1));
+    await bangumi(reversed: true, scoped: true);
+    snapshot = await store.filmRelations(_a.identity, forManagement: true);
+    expect(snapshot.relations.single.target.identity, _b.identity);
+    expect(snapshot.candidates.single.target.identity, _c.identity);
+    expect(snapshot.candidates.single.evidence.single.ownerScope.season, 2);
+    expect(await store.filmDiscoveryReview(), hasLength(1));
+    await store.clearFilmDiscovery(provider: 'bangumi');
+    expect((await store.filmRelations(_a.identity)).relations, hasLength(1));
+  });
+
+  test('SQLite 备份保留 Wikidata 并排除 Bangumi 任务、证据与启用偏好', () async {
+    await add(_a);
+    await add(_b);
+    await record(_facts());
+    final now = DateTime.now();
+    await store.setFilmDiscoveryProviderEnabled('bangumi', true);
+    await store.saveFilmDiscoveryCooldown(
+      'bangumi',
+      now.millisecondsSinceEpoch,
+    );
+    await store.enqueueFilmDiscovery(
+      provider: 'bangumi',
+      identities: {_a.identity},
+      now: now,
+    );
+    final job = (await store.dueFilmDiscovery(now, provider: 'bangumi')).single;
+    await store.commitFilmDiscovery(
+      provider: 'bangumi',
+      jobs: {job: _a},
+      now: now,
+      cancelled: () => false,
+      result: FilmDiscoveryResult(
+        mappings: {
+          _a: [_map(_a, '10')],
+          _b: [_map(_b, '11')],
+        },
+        entities: [
+          _entity('10', [_claim('10', '11')]),
+        ],
+        hits: {_a},
+      ),
+    );
+    final original = await store.filmRelations(_a.identity);
+    expect(original.evidence[_b.identity], hasLength(2));
+    final path = p.join(temp.path, 'user-copy.db');
+    await store.backupTo(path);
+    final backup = await FilmCatalogStore.open(path);
+    try {
+      final snapshot = await backup.filmRelations(_a.identity);
+      expect(snapshot.evidence[_b.identity]!.single.provider, 'wikidata');
+      expect((await backup.filmDiscoveryProgress()).taskCount, 1);
+      expect(await backup.filmDiscoveryProviderEnabled('bangumi'), isFalse);
+      expect(await backup.filmDiscoveryCooldown('bangumi'), isNull);
+    } finally {
+      await backup.close();
+    }
+    expect(
+      (await store.filmRelations(_a.identity)).evidence[_b.identity],
+      hasLength(2),
+    );
+  });
+
+  test('已安装 Bangumi 的精确电影证据进入审核', () async {
+    await add(_b);
+    await add(_c);
+    final now = DateTime.now();
+    await store.enqueueFilmDiscovery(
+      provider: 'bangumi',
+      identities: {_b.identity},
+      now: now,
+    );
+    final job = (await store.dueFilmDiscovery(now, provider: 'bangumi')).single;
+    await store.commitFilmDiscovery(
+      provider: 'bangumi',
+      jobs: {job: _b},
+      now: now,
+      cancelled: () => false,
+      result: FilmDiscoveryResult(
+        mappings: {
+          _b: [_map(_b, '10')],
+          _c: [_map(_c, '11')],
+        },
+        entities: [
+          _entity('10', [
+            _claim('10', '11', fact: FilmDiscoveryFact.alternative),
+          ]),
+        ],
+        hits: {_b},
+        reviewOnly: true,
+      ),
+    );
+    final snapshot = await store.filmRelations(
+      _b.identity,
+      forManagement: true,
+    );
+    expect(snapshot.relations, isEmpty);
+    expect(
+      snapshot.candidates.single.suggestedType,
+      FilmRelationType.alternative,
+    );
+    expect(
+      snapshot.candidates.single.evidence.single.decision,
+      FilmDiscoveryDecision.reviewOnly,
+    );
+    final reviews = await store.filmDiscoveryReview(
+      provider: 'bangumi',
+      reason: FilmDiscoveryDecision.reviewOnly,
+    );
+    expect(reviews, hasLength(1));
+  });
+
+  test('有问题的根拆分为独立失败，另一数据源完成同一作品', () async {
+    await add(_a);
+    await add(_b);
+    await store.setFilmDiscoveryEnabled(true);
+    await store.setFilmDiscoveryProviderEnabled('bangumi', true);
+    final wiki = _FixtureProvider('wikidata', (keys) {
+      if (keys.contains(_a)) {
+        throw const FilmDiscoveryRequestException(
+          'missingEntity',
+          isolateItems: true,
+        );
+      }
+      return const FilmDiscoveryResult(mappings: {}, entities: [], hits: {});
+    });
+    final anime = _FixtureProvider(
+      'bangumi',
+      (keys) => const FilmDiscoveryResult(mappings: {}, entities: [], hits: {}),
+    );
+    final service = FilmRelationDiscovery(
+      store: store,
+      providers: [wiki, anime],
+      isBusy: () async => false,
+      activeSources: () => {'local:a'},
+    );
+    addTearDown(service.close);
+    final complete = Completer<void>();
+    service.addListener(() {
+      final state = service.progress.providerStates;
+      if (state['bangumi']?[FilmDiscoveryState.noEvidence] == 2 &&
+          state['wikidata']?[FilmDiscoveryState.failed] == 1 &&
+          !complete.isCompleted) {
+        complete.complete();
+      }
+    });
+    await service.start();
+    await service.discover();
+    await complete.future.timeout(const Duration(seconds: 8));
+    expect(wiki.calls.map((batch) => batch.length), [2, 1, 1]);
+    expect(anime.calls.single, unorderedEquals([_a, _b]));
+    expect(
+      service.progress.providerStates['wikidata']?[FilmDiscoveryState
+          .noEvidence],
+      1,
+    );
+    await service.setProviderEnabled('bangumi', false);
+    expect(service.providerEnabled('bangumi'), isFalse);
+    expect(service.providerEnabled('wikidata'), isTrue);
+    await service.close();
+  });
+
+  test('Wikidata 批量与兼容接口投影一致，冷缓存请求减半且热读复用实体', () async {
+    final works = [
+      for (var i = 1; i <= 10; i++) (type: _movie, id: 140000 + i),
+    ];
+    final legacyClient = _wikidataFixture(works, legacy: true);
+    final batchClient = _wikidataFixture(works);
+    final legacy = WikidataFilmRelationProvider(
+      version: 'test',
+      client: legacyClient,
+    );
+    final batch = WikidataFilmRelationProvider(
+      version: 'test',
+      client: batchClient,
+    );
+    addTearDown(legacy.close);
+    addTearDown(batch.close);
+    final oldClock = Stopwatch()..start();
+    final original = await legacy.discover(works, CancelToken());
+    final legacyMs = oldClock.elapsedMilliseconds;
+    final batchClock = Stopwatch()..start();
+    final result = await batch.discover(works, CancelToken());
+    final batchMs = batchClock.elapsedMilliseconds;
+    expect(result.mappings, original.mappings);
+    expect(result.entityRevisions, original.entityRevisions);
+    expect(
+      result.entities.map((entity) => entity.id),
+      original.entities.map((entity) => entity.id),
+    );
+    final oldRequests = legacy.requestCount - 1;
+    final coldRequests = batch.requestCount;
+    expect(oldRequests, 12);
+    expect(coldRequests, 3);
+    final warmClock = Stopwatch()..start();
+    await batch.discover(works, CancelToken());
+    final warmRequests = batch.requestCount - coldRequests;
+    expect(warmRequests, 2);
+    expect(batch.cacheHits, 10);
+    stdout.writeln(
+      'Wikidata fixture: compatibility $oldRequests requests / ${legacyMs}ms, '
+      'batch $coldRequests requests / ${batchMs}ms, '
+      'warm $warmRequests requests / ${warmClock.elapsedMilliseconds}ms.',
+    );
+  });
+
+  test('Action API maxlag 遵守冷却，缺失实体可独立隔离', () async {
+    final limited = WikidataFilmRelationProvider(
+      version: 'test',
+      client: _wikidataFixture([_b], actionError: 'maxlag'),
+    );
+    addTearDown(limited.close);
+    await expectLater(
+      limited.discover([_b], CancelToken()),
+      throwsA(
+        isA<FilmDiscoveryRequestException>()
+            .having((error) => error.code, 'code', 'maxlag')
+            .having(
+              (error) => error.retryAfter,
+              'retryAfter',
+              const Duration(seconds: 30),
+            )
+            .having((error) => error.isolateItems, 'isolateItems', false),
+      ),
+    );
+    expect(limited.requestCount, 2);
+    final missing = WikidataFilmRelationProvider(
+      version: 'test',
+      client: _wikidataFixture([_b], actionError: 'missing'),
+    );
+    addTearDown(missing.close);
+    await expectLater(
+      missing.discover([_b], CancelToken()),
+      throwsA(
+        isA<FilmDiscoveryRequestException>()
+            .having((error) => error.code, 'code', 'missingEntity')
+            .having((error) => error.isolateItems, 'isolateItems', true),
+      ),
+    );
+    expect(missing.requestCount, 2);
+  });
+
+  test('查询服务持续延迟后等待完整冷却才使用官方实体兼容读取', () async {
+    var now = DateTime(2026, 12, 3);
+    final provider = WikidataFilmRelationProvider(
+      version: 'test',
+      clock: () => now,
+      client: _wikidataFixture([_b], actionError: 'queryServiceLag'),
+    );
+    addTearDown(provider.close);
+    final lag = throwsA(
+      isA<FilmDiscoveryRequestException>().having(
+        (error) => error.code,
+        'code',
+        'maxlag',
+      ),
+    );
+    await expectLater(provider.discover([_b], CancelToken()), lag);
+    await expectLater(provider.discover([_b], CancelToken()), lag);
+    expect(provider.requestCount, 2);
+    now = now.add(const Duration(seconds: 30));
+    await expectLater(provider.discover([_b], CancelToken()), lag);
+    await expectLater(provider.discover([_b], CancelToken()), lag);
+    expect(provider.requestCount, 4);
+    now = now.add(const Duration(seconds: 30));
+    final result = await provider.discover([_b], CancelToken());
+    expect(result.mappings[_b]!.single.verified, isTrue);
+    expect(provider.requestCount, 7);
   });
 
   test('外部系列与 V1 独立，后台新增成员时保留这次拖动顺序', () async {
@@ -535,7 +1078,7 @@ Future<void> main() async {
     final provider = _PendingProvider();
     final service = FilmRelationDiscovery(
       store: store,
-      provider: provider,
+      providers: [provider],
       isBusy: () async => false,
       activeSources: () => null,
     );
@@ -564,7 +1107,7 @@ Future<void> main() async {
     final provider = _PendingProvider();
     final service = FilmRelationDiscovery(
       store: store,
-      provider: provider,
+      providers: [provider],
       isBusy: () async => false,
       activeSources: () => null,
       clock: () => now,
@@ -619,21 +1162,11 @@ Future<void> main() async {
       }
       final live = WikidataFilmRelationProvider(version: '2.0-smoke');
       addTearDown(live.close);
-      FilmDiscoveryResult? result;
-      for (var attempt = 0; attempt < 3; attempt++) {
-        try {
-          result = await HttpOverrides.runWithHttpOverrides(
-            () => live.discover([original, spinoff, film], CancelToken()),
-            _SmokeHttpOverrides(),
-          );
-          break;
-        } on FilmDiscoveryRequestException catch (error) {
-          if (!error.retryable || attempt == 2) rethrow;
-          final delay = error.retryAfter ?? const Duration(seconds: 6);
-          if (delay > const Duration(seconds: 30)) rethrow;
-          await Future<void>.delayed(delay);
-        }
-      }
+      final result = await _runPublicWikidataSmoke(live, [
+        original,
+        spinoff,
+        film,
+      ]);
       final now = DateTime.now();
       await store.enqueueFilmDiscovery(
         identities: {
@@ -652,7 +1185,7 @@ Future<void> main() async {
       await store.commitFilmDiscovery(
         provider: live.id,
         jobs: requested,
-        result: result!,
+        result: result,
         now: now,
         cancelled: () => false,
       );
@@ -681,10 +1214,7 @@ Future<void> main() async {
       await add(second);
       final live = WikidataFilmRelationProvider(version: '2.0-series-smoke');
       addTearDown(live.close);
-      final result = await HttpOverrides.runWithHttpOverrides(
-        () => live.discover([first, second], CancelToken()),
-        _SmokeHttpOverrides(),
-      );
+      final result = await _runPublicWikidataSmoke(live, [first, second]);
       final now = DateTime.now();
       await store.enqueueFilmDiscovery(
         identities: {first.identity, second.identity},
@@ -878,6 +1408,28 @@ Future<void> main() async {
   );
 }
 
+class _FixtureProvider implements FilmRelationProvider {
+  _FixtureProvider(this.id, this.answer);
+
+  @override
+  final String id;
+  final FilmDiscoveryResult Function(List<FilmDiscoveryLookup>) answer;
+  final calls = <List<FilmDiscoveryLookup>>[];
+
+  @override
+  Future<FilmDiscoveryResult> discover(
+    List<FilmDiscoveryLookup> lookups,
+    CancelToken cancellation, {
+    Set<String> previousOwners = const {},
+  }) async {
+    calls.add(lookups);
+    return answer(lookups);
+  }
+
+  @override
+  void close() {}
+}
+
 class _PendingProvider implements FilmRelationProvider {
   final started = Completer<void>();
   final result = Completer<FilmDiscoveryResult>();
@@ -899,4 +1451,116 @@ class _PendingProvider implements FilmRelationProvider {
   void close() {}
 }
 
+Future<FilmDiscoveryResult> _runPublicWikidataSmoke(
+  WikidataFilmRelationProvider provider,
+  List<FilmDiscoveryLookup> works,
+) async {
+  for (var attempt = 1; ; attempt++) {
+    try {
+      return await HttpOverrides.runWithHttpOverrides(
+        () => provider.discover(works, CancelToken()),
+        _SmokeHttpOverrides(),
+      );
+    } on FilmDiscoveryRequestException catch (error) {
+      if (!error.retryable || attempt == 3) rethrow;
+      final delay = error.retryAfter ?? const Duration(seconds: 6);
+      if (delay > const Duration(seconds: 30)) rethrow;
+      await Future<void>.delayed(delay);
+    }
+  }
+}
+
 class _SmokeHttpOverrides extends HttpOverrides {}
+
+Dio _wikidataFixture(
+  List<FilmDiscoveryLookup> works, {
+  bool legacy = false,
+  String? actionError,
+}) {
+  final dio = Dio();
+  Map<String, Object> snak(Object value) => {
+    'rank': 'normal',
+    'mainsnak': {
+      'snaktype': 'value',
+      'datavalue': {'value': value},
+    },
+  };
+  final entities = {
+    for (var i = 0; i < works.length; i++)
+      'Q${i + 1}': {
+        'id': 'Q${i + 1}',
+        'type': 'item',
+        'lastrevid': i + 1,
+        'claims': {
+          'P31': [
+            snak({'id': 'Q11424'}),
+          ],
+          'P4947': [snak('${works[i].id}')],
+        },
+      },
+  };
+  dio.interceptors.add(
+    InterceptorsWrapper(
+      onRequest: (request, handler) {
+        final query = request.queryParameters['query'] as String?;
+        final body = <String, Object>{};
+        if (query != null) {
+          body['results'] = {
+            'bindings': [
+              if (query.contains('VALUES (?property ?value ?kind ?id)'))
+                for (var i = 0; i < works.length; i++)
+                  if (query.contains('"${works[i].id}"'))
+                    {
+                      'work': {
+                        'value': 'http://www.wikidata.org/entity/Q${i + 1}',
+                      },
+                      'kind': {'value': 'movie'},
+                      'id': {'value': '${works[i].id}'},
+                    },
+            ],
+          };
+        } else if (request.queryParameters['action'] == 'wbgetentities') {
+          expect(request.queryParameters['maxlag'], '5');
+          final ids = (request.queryParameters['ids'] as String).split('|');
+          expect(ids.length, lessThanOrEqualTo(10));
+          if (legacy ||
+              actionError == 'maxlag' ||
+              actionError == 'queryServiceLag') {
+            body['error'] = {
+              'code': legacy ? 'nosuchmodule' : 'maxlag',
+              if (actionError == 'queryServiceLag')
+                'type': 'wikibase-queryservice',
+            };
+          } else {
+            body['entities'] = {
+              for (final id in ids)
+                id: actionError == 'missing'
+                    ? {'id': id, 'missing': ''}
+                    : entities[id],
+            };
+          }
+        } else {
+          final id = request.uri.pathSegments.last.split('.').first;
+          body['entities'] = {id: entities[id]};
+        }
+        const headers = {
+          'content-type': ['application/json'],
+          'retry-after': ['30'],
+        };
+        handler.resolve(
+          Response<ResponseBody>(
+            requestOptions: request,
+            statusCode: 200,
+            headers: Headers.fromMap(headers),
+            data: ResponseBody.fromString(
+              jsonEncode(body),
+              200,
+              headers: headers,
+            ),
+          ),
+        );
+      },
+    ),
+  );
+  return dio;
+}

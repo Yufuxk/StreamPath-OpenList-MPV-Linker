@@ -75,8 +75,8 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
   final _identityDecisions = <(String, String), FilmIdentityDecision>{};
   final _evidenceBefore = <String, List<FilmRelationEvidence>>{};
   FilmRelationSnapshot? _snapshot;
-  Map<String, ({int? year, String? poster})> _identityArtwork = {};
-  bool _requestedIdentityArtwork = false, _requestedIdentityLabels = false;
+  Map<(String, String), ({int? year, String? poster})> _identityArtwork = {};
+  bool _requestedIdentityArtwork = false, _loadingIdentityPresentation = false;
   String? _identityLoadError;
   FilmWork? _target;
   FilmRelationType _type = FilmRelationType.sequel;
@@ -161,13 +161,13 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
   }
 
   Future<void> _loadIdentityPresentation(
-    List<FilmIdentityCandidate> candidates,
-  ) async {
+    List<FilmIdentityCandidate> candidates, {
+    bool online = false,
+  }) async {
     final discovery = _catalog.relationDiscovery;
-    if (!_requestedIdentityLabels &&
+    if (online &&
         discovery?.enabled == true &&
         candidates.any((row) => row.labels == null)) {
-      _requestedIdentityLabels = true;
       try {
         var changed = false;
         await _catalog.run(() async {
@@ -176,7 +176,8 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
         if (!mounted) return;
         if (changed) {
           await _loadGroup();
-          return;
+          if (!mounted) return;
+          candidates = _snapshot?.identityCandidates ?? candidates;
         }
       } on FilmDiscoveryRequestException {
         _setIdentityLoadError();
@@ -185,25 +186,27 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
       }
     }
 
-    if (!mounted || _requestedIdentityArtwork) return;
+    if (!mounted || (_requestedIdentityArtwork && !online)) return;
     final work = widget.work;
     final names = {
       for (final row in candidates)
-        row.externalId: {
+        (row.provider, row.externalId): {
           for (final name in row.labels?.values ?? const <String>[])
             _identityTitleKey(name),
         },
     };
     if (names.values.every((names) => names.isEmpty)) return;
     _requestedIdentityArtwork = true;
-    final artwork = <String, ({int? year, String? poster})>{};
+    final artwork = <(String, String), ({int? year, String? poster})>{};
     final localKey = _identityTitleKey(work.originalTitle);
     final matchingWork = names.entries
         .where((entry) => entry.value.contains(localKey))
         .singleOrNull;
     if (matchingWork != null) {
       final year = candidates
-          .firstWhere((row) => row.externalId == matchingWork.key)
+          .firstWhere(
+            (row) => (row.provider, row.externalId) == matchingWork.key,
+          )
           .year;
       if (year != null && year == work.year) {
         artwork[matchingWork.key] = (year: year, poster: work.posterPath);
@@ -224,6 +227,7 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
         ];
         _matchIdentitySeasons(names, seasons, artwork);
         if (artwork.length == names.length ||
+            !online ||
             !mounted ||
             discovery?.enabled != true ||
             !await _catalog.tmdb.hasToken()) {
@@ -242,6 +246,20 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
     if (mounted) setState(() => _identityArtwork = artwork);
   }
 
+  Future<void> _refreshIdentityPresentation(
+    List<FilmIdentityCandidate> candidates,
+  ) async {
+    setState(() {
+      _loadingIdentityPresentation = true;
+      _identityLoadError = null;
+    });
+    try {
+      await _loadIdentityPresentation(candidates, online: true);
+    } finally {
+      if (mounted) setState(() => _loadingIdentityPresentation = false);
+    }
+  }
+
   void _setIdentityLoadError() {
     if (mounted) setState(() => _identityLoadError = '无法读取候选资料');
   }
@@ -250,9 +268,9 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
       name.toLowerCase().replaceAll(RegExp(r'[\p{P}\s]+', unicode: true), '');
 
   void _matchIdentitySeasons(
-    Map<String, Set<String>> names,
+    Map<(String, String), Set<String>> names,
     List<TmdbIdentitySeason> seasons,
-    Map<String, ({int? year, String? poster})> artwork, {
+    Map<(String, String), ({int? year, String? poster})> artwork, {
     Map<int, Map<String, dynamic>> local = const {},
   }) {
     for (final entry in names.entries) {
@@ -803,8 +821,13 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
       subtitle: Text(
         [
           _details(work, label: label, release: relation?.target.releaseLabel),
-          if (_snapshot?.automaticRelations.contains(identity) == true)
-            'Wikidata',
+          if (_snapshot?.automaticRelations.contains(identity) == true) ...{
+            for (final row
+                in _snapshot!.evidence[identity] ??
+                    const <FilmRelationEvidence>[])
+              filmDiscoveryProviderName(row.provider),
+          } else
+            context.l10n.text('人工关联'),
           if (draft != null) context.l10n.text('待保存'),
         ].join(' · '),
       ),
@@ -863,13 +886,19 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
     if (evidence != null) _evidenceBefore[identity] = evidence;
   }
 
-  String _decisionLabel(FilmDiscoveryDecision decision) => switch (decision) {
-    FilmDiscoveryDecision.automatic => '已核实作品身份和衍生关系',
-    FilmDiscoveryDecision.sequence => '公开声明只说明先后顺序',
-    FilmDiscoveryDecision.qualified => '声明含季集或范围限定',
-    FilmDiscoveryDecision.ambiguous => '作品身份或粒度待核对',
-    FilmDiscoveryDecision.conflict => '来源声明互相冲突',
-  };
+  String _scopeLabel(BuildContext context, FilmDiscoveryScope scope) {
+    final season = scope.season;
+    if (scope.wholeWork) return context.l10n.text('作品级');
+    if (season == null) return context.l10n.text('范围待确认');
+    if (scope.firstEpisode case final first?) {
+      return context.l10n.format('第 {season} 季 · 第 {first}–{last} 集', {
+        'season': season,
+        'first': first,
+        'last': scope.lastEpisode ?? first,
+      });
+    }
+    return context.l10n.format('第 {season} 季', {'season': season});
+  }
 
   Future<void> _showEvidence(
     List<FilmRelationEvidence> evidence,
@@ -883,18 +912,24 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             for (final row in evidence) ...[
-              Text('Wikidata · ${row.property} · ${row.rank}'),
+              Text(
+                '${filmDiscoveryProviderName(row.provider)} · ${row.property} · ${row.rank}',
+              ),
               Text('${row.owner} → ${row.externalTarget} · r${row.revision}'),
-              AppText(_decisionLabel(row.decision)),
+              AppText(filmDiscoveryReasonLabel(row.decision)),
+              Text(
+                '${_scopeLabel(context, row.ownerScope)} → ${_scopeLabel(context, row.targetScope)}',
+              ),
+              if (row.mappingVersion case final version?) Text(version),
               Text(
                 MaterialLocalizations.of(context).formatShortDate(
                   DateTime.fromMillisecondsSinceEpoch(row.checkedAt),
                 ),
               ),
-              SelectableText(
-                row.reference ??
-                    'https://www.wikidata.org/wiki/${row.owner}#${row.property}',
-              ),
+              if ((row.reference ??
+                      filmDiscoveryEntityUrl(row.provider, row.owner))
+                  case final reference?)
+                SelectableText(reference),
               const SizedBox(height: 8),
             ],
           ],
@@ -919,13 +954,31 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
           child: _heading('作品身份待确认', count: snapshot.identityCandidates.length),
         ),
         if (_identityLoadError case final error?) AppText(error),
+        if (_catalog.relationDiscovery?.enabled == true &&
+            _catalog.relationDiscovery?.providerEnabled('wikidata') == true &&
+            snapshot.identityCandidates.any(
+              (row) => row.provider == 'wikidata',
+            ))
+          SPButton(
+            onPressed: _loadingIdentityPresentation
+                ? null
+                : () =>
+                      _refreshIdentityPresentation(snapshot.identityCandidates),
+            label: const AppText('补齐候选资料'),
+          ),
         for (final row in snapshot.identityCandidates)
           ListTile(
-            key: ValueKey(('identity-candidate', row.externalId)),
+            key: row.provider == 'wikidata'
+                ? ValueKey(('identity-candidate', row.externalId))
+                : ValueKey((
+                    'identity-candidate',
+                    row.provider,
+                    row.externalId,
+                  )),
             contentPadding: EdgeInsets.zero,
             leading: FilmArtwork(
               cache: _catalog.images,
-              path: _identityArtwork[row.externalId]?.poster,
+              path: _identityArtwork[(row.provider, row.externalId)]?.poster,
               width: 34,
               height: 51,
               borderRadius: 8,
@@ -933,10 +986,13 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
             title: Text(_identityName(row) ?? context.l10n.text('候选名称暂不可用')),
             subtitle: Text(
               [
-                if ((_identityArtwork[row.externalId]?.year ?? row.year)
+                if ((_identityArtwork[(row.provider, row.externalId)]?.year ??
+                        row.year)
                     case final year?)
                   '$year',
-                'Wikidata · ${row.externalId}',
+                '${filmDiscoveryProviderName(row.provider)} · ${row.externalId}',
+                if (row.provider != 'wikidata' || !row.scope.wholeWork)
+                  _scopeLabel(context, row.scope),
                 if (_identityDecisions.containsKey((
                   row.provider,
                   row.externalId,
@@ -946,17 +1002,26 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
                   context.l10n.text('已确认作品身份'),
               ].join(' · '),
             ),
-            trailing: SPPopupMenuButton<bool>(
+            trailing: SPPopupMenuButton<String>(
               itemBuilder: (_) => [
-                PopupMenuItem(value: true, child: const AppText('确认作品身份')),
-                PopupMenuItem(value: false, child: const AppText('忽略候选')),
+                const PopupMenuItem(value: 'accept', child: AppText('确认作品身份')),
+                const PopupMenuItem(value: 'reject', child: AppText('忽略候选')),
+                if (row.selected)
+                  const PopupMenuItem(value: 'undo', child: AppText('撤销身份确认')),
               ],
-              onSelected: (value) => setState(() {
+              onSelected: (action) => setState(() {
+                final value = action == 'undo' ? null : action == 'accept';
                 _identityDecisions.removeWhere(
                   (key, decision) =>
                       decision.provider == row.provider &&
-                      decision.accept &&
-                      value,
+                      decision.accept == true &&
+                      value == true &&
+                      snapshot.identityCandidates.any(
+                        (candidate) =>
+                            candidate.provider == row.provider &&
+                            candidate.externalId == decision.externalId &&
+                            candidate.scope == row.scope,
+                      ),
                 );
                 _identityDecisions[(row.provider, row.externalId)] = (
                   provider: row.provider,
@@ -984,7 +1049,7 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
                   _details(work),
                   for (final reason
                       in candidate.evidence.map((row) => row.decision).toSet())
-                    context.l10n.text(_decisionLabel(reason)),
+                    context.l10n.text(filmDiscoveryReasonLabel(reason)),
                   if (_pairDecisions.containsKey(work.identity) ||
                       _edges.containsKey(work.identity))
                     context.l10n.text('待保存'),
@@ -1207,15 +1272,17 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
                     children: [
                       Text(series.name),
                       if (member.automatic)
-                        AppText(
-                          series.id.startsWith('auto:wikidata:')
-                              ? 'Wikidata'
-                              : 'TMDB 电影合集',
-                        ),
-                      if (series.id.startsWith('auto:wikidata:'))
-                        SelectableText(
-                          'https://www.wikidata.org/wiki/${series.id.split(':').last}',
-                        ),
+                        if (series.id.split(':') case [
+                          'auto',
+                          final provider,
+                          final external,
+                        ]) ...[
+                          Text(filmDiscoveryProviderName(provider)),
+                          if (filmDiscoveryEntityUrl(provider, external)
+                              case final reference?)
+                            SelectableText(reference),
+                        ] else
+                          const AppText('TMDB 电影合集'),
                       if (member.manual) const AppText('手动加入系列'),
                     ],
                   ),

@@ -564,11 +564,11 @@ class FilmCatalogStore extends ChangeNotifier {
     final db = await (factory ?? (Platform.isWindows ? databaseFactoryFfi : databaseFactory)).openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 17,
+        version: 18,
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
           final version = await db.getVersion();
-          if (version > 0 && version < 17 && path != inMemoryDatabasePath) {
+          if (version > 0 && version < 18 && path != inMemoryDatabasePath) {
             final backup =
                 '$path.before-v${version + 1}-${DateTime.now().microsecondsSinceEpoch}.bak';
             await db.execute("VACUUM INTO '${backup.replaceAll("'", "''")}'");
@@ -598,6 +598,7 @@ class FilmCatalogStore extends ChangeNotifier {
             ..._relationSchema,
             ..._filmDiscoverySchema,
             _filmDiscoveryLabelsColumn,
+            ..._filmDiscoveryV18,
           ]) {
             await db.execute(statement);
           }
@@ -749,6 +750,11 @@ class FilmCatalogStore extends ChangeNotifier {
             }
           }
           if (oldVersion < 17) await db.execute(_filmDiscoveryLabelsColumn);
+          if (oldVersion < 18) {
+            for (final statement in _filmDiscoveryV18) {
+              await db.execute(statement);
+            }
+          }
         },
         onOpen: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');

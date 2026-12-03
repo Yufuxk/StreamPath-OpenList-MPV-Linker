@@ -392,7 +392,7 @@ void main() {
         path,
         options: OpenDatabaseOptions(singleInstance: false),
       );
-      expect(await verify.getVersion(), 17);
+      expect(await verify.getVersion(), 18);
       expect((await verify.query('resources')), hasLength(2));
       await verify.close();
     });
