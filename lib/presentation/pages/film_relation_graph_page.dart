@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -35,7 +36,6 @@ import '../widgets/film_relation_data.dart';
 import '../widgets/film_relation_dialog.dart';
 import '../widgets/film_watch_overlay.dart';
 import '../widgets/film_work_menu.dart';
-import '../widgets/sp_controls.dart';
 import '../widgets/sp_icons.dart';
 import '../widgets/sp_menu.dart';
 import '../widgets/sp_notice.dart';
@@ -85,7 +85,7 @@ class _FilmRelationGraphPageState extends State<FilmRelationGraphPage> {
   static const _focusLimit = 112;
   static const _edgeLimit = 512;
   static const _wallBatch = 48;
-  static const _tileExtent = 1664.0;
+  static const _tileExtent = 1800.0;
   final _tiles =
       <
         int,
@@ -1108,17 +1108,17 @@ class _FilmRelationGraphPageState extends State<FilmRelationGraphPage> {
         ),
       );
 
+  // 与右上角悬浮按钮一致：常态灰色，悬停、按下和聚焦时提亮。
   Widget _viewButton(IconData icon, String label, VoidCallback? onPressed) =>
       Tooltip(
         message: context.l10n.text(label),
-        child: SizedBox(
-          width: 34,
-          child: SPButton(
-            kind: SPButtonKind.subtle,
-            minimumHeight: 32,
-            padding: EdgeInsets.zero,
-            onPressed: onPressed,
-            label: Icon(icon, size: 15),
+        child: IconButton(
+          icon: Icon(icon, size: 15),
+          onPressed: onPressed,
+          constraints: const BoxConstraints.tightFor(width: 34, height: 32),
+          style: const ButtonStyle(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            padding: WidgetStatePropertyAll(EdgeInsets.zero),
           ),
         ),
       );
@@ -1231,13 +1231,15 @@ class _FilmRelationGraphPageState extends State<FilmRelationGraphPage> {
                   '适应全图',
                   _busy ? null : () => _canvasKey.currentState?.fit(),
                 ),
-                _viewButton(
-                  SPIcons.location,
-                  '定位所选作品',
-                  _busy || _selected == null
-                      ? null
-                      : () => _canvasKey.currentState?.center(_selected!),
-                ),
+                // 定位只对已选作品有效，未选中时不保留常灰按钮。
+                if (_selected != null)
+                  _viewButton(
+                    SPIcons.location,
+                    '定位所选作品',
+                    _busy
+                        ? null
+                        : () => _canvasKey.currentState?.center(_selected!),
+                  ),
               ],
             ),
           ),

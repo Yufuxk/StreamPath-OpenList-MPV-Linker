@@ -5,10 +5,18 @@ import 'package:flutter/widgets.dart';
 import '../../data/models/film_relation.dart';
 import '../../data/models/film_relation_graph.dart';
 
-const filmGraphPosterSize = Size(136, 204);
+const filmGraphPosterSize = Size(144, 216);
 const filmGraphFolderHeader = 38.0;
 const _folderInset = 20.0;
-const _cell = Offset(172, 240);
+
+/// 合集框内沿用原封面间距，整块框视为一个主体。
+const _insideStep = Offset(180, 252);
+
+/// 独立封面之间加大间距，便于画布拖动。
+const _looseStep = Offset(192, 264);
+
+/// 独立封面与合集框之间的留白。
+const _subjectGap = 48.0;
 
 Rect filmGraphPosterRect(Offset center) => Rect.fromCenter(
   center: center,
@@ -112,7 +120,9 @@ FilmGraphLayout layoutFilmGraph(
 
   final positions = <String, Offset>{};
   final folders = <FilmGraphFolder>[];
-  final targetWidth = wallWidth ?? math.sqrt(ids.length * 184 * 246) * 1.16;
+  final targetWidth =
+      wallWidth ??
+      math.sqrt(ids.length * _looseStep.dx * _looseStep.dy) * 1.2;
   final occupied = <Rect>[];
   for (final block in blocks) {
     final n = block.members.length;
@@ -121,23 +131,27 @@ FilmGraphLayout layoutFilmGraph(
     final rows = (n / columns).ceil();
     final inset = frame == null ? 0.0 : _folderInset;
     final header = frame == null ? 0.0 : filmGraphFolderHeader;
+    final step = frame == null ? _looseStep : _insideStep;
     final width =
-        filmGraphPosterSize.width + (columns - 1) * _cell.dx + inset * 2;
+        filmGraphPosterSize.width + (columns - 1) * step.dx + inset * 2;
     final height =
-        filmGraphPosterSize.height + (rows - 1) * _cell.dy + inset * 2 + header;
+        filmGraphPosterSize.height + (rows - 1) * step.dy + inset * 2 + header;
     final right = math.max(width, targetWidth);
     final rowsToTry = <double>{
       0,
-      for (final rect in occupied) rect.bottom + 32,
+      for (final rect in occupied) rect.bottom + _subjectGap,
     };
     var x = 0.0, y = 0.0;
     for (final row in rowsToTry.toList()..sort()) {
       x = 0;
       y = row;
       for (final rect in occupied) {
-        if (rect.bottom + 32 <= row || rect.top >= row + height + 32) continue;
-        if (x + width + 32 <= rect.left) break;
-        x = math.max(x, rect.right + 32);
+        if (rect.bottom + _subjectGap <= row ||
+            rect.top >= row + height + _subjectGap) {
+          continue;
+        }
+        if (x + width + _subjectGap <= rect.left) break;
+        x = math.max(x, rect.right + _subjectGap);
       }
       if (x + width <= right) break;
     }
@@ -146,12 +160,12 @@ FilmGraphLayout layoutFilmGraph(
     occupied.sort((a, b) => a.left.compareTo(b.left));
     for (var i = 0; i < n; i++) {
       positions[block.members[i]] = Offset(
-        x + inset + filmGraphPosterSize.width / 2 + (i % columns) * _cell.dx,
+        x + inset + filmGraphPosterSize.width / 2 + (i % columns) * step.dx,
         y +
             inset +
             header +
             filmGraphPosterSize.height / 2 +
-            (i ~/ columns) * _cell.dy,
+            (i ~/ columns) * step.dy,
       );
     }
     if (frame != null) {

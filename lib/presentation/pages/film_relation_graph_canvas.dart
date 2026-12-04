@@ -376,9 +376,17 @@ class _GraphCanvasState extends State<_GraphCanvas>
     );
   }
 
+  /// 镜头平移时暂停毛玻璃取样：面板每帧随镜头移动，模糊会被重算一次，
+  /// 去掉后视觉差别极小，却能把平移期间的最大开销让出来。
+  bool get _cameraPanning =>
+      _cameraSpring != null ||
+      _trackpad != null ||
+      (_pointer != null && _pressed == null);
+
   Widget _folder(FilmGraphFolder folder, ThemeData theme) {
     final box = _folderScreenRect(folder);
     final title = folder.series.name;
+    final blur = !_cameraPanning;
     return Positioned.fromRect(
       key: ValueKey((
         'film-graph-folder',
@@ -388,11 +396,11 @@ class _GraphCanvasState extends State<_GraphCanvas>
       child: IgnorePointer(
         child: GlassSurface(
           level: GlassSurfaceLevel.raised,
-          color: Colors.white.withValues(alpha: .035),
+          color: Colors.white.withValues(alpha: blur ? .035 : .05),
           borderRadius: BorderRadius.circular(20 * _scale),
           border: Border.all(color: Colors.white.withValues(alpha: .08)),
           showShadow: false,
-          blur: true,
+          blur: blur,
           groupBackdrop: true,
           blurSigma: 14,
           child: Align(
@@ -932,6 +940,69 @@ class _GraphCanvasState extends State<_GraphCanvas>
         ? Duration.zero
         : const Duration(milliseconds: 155);
     final year = node.work?.year;
+    // 悬停与选中只缩放封面，标题、角标和边框保持静止。
+    final cover = ValueListenableBuilder(
+      valueListenable: _hovered,
+      builder: (_, hovered, child) => AnimatedScale(
+        scale: (selected || hovered == node.identity) && !_reduced ? 1.05 : 1,
+        duration: duration,
+        curve: Curves.easeOutCubic,
+        child: child,
+      ),
+      child: ValueListenableBuilder(
+        valueListenable: _watch,
+        builder: (context, states, child) {
+          final watch = available ? states[node.work?.id] : null;
+          return FilmPosterWatchDecoration(
+            leadingCorner: true,
+            progressInset: 5,
+            unwatched: watch?.status == FilmWatchStatus.unwatched,
+            fraction: watch?.status == FilmWatchStatus.inProgress
+                ? watch?.fraction
+                : null,
+            child: child!,
+          );
+        },
+        child: Stack(
+          fit: StackFit.expand,
+          clipBehavior: Clip.none,
+          children: [
+            ValueListenableBuilder(
+              valueListenable: _artwork.putIfAbsent(
+                node.identity,
+                () => ValueNotifier(false),
+              ),
+              builder: (_, admitted, _) => FilmArtwork(
+                key: ValueKey(node.work?.posterPath),
+                cache: widget.catalog.images,
+                path: admitted ? node.work?.posterPath : null,
+                width: filmGraphPosterSize.width,
+                height: filmGraphPosterSize.height,
+                borderRadius: 0,
+                clipBehavior: Clip.none,
+                showCachedImmediately: true,
+              ),
+            ),
+            const Positioned(
+              left: -2,
+              right: -2,
+              top: 0,
+              bottom: -2,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Colors.transparent, Color(0xEB080A0F)],
+                    stops: [.55, .98],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
     return Focus(
       onFocusChange: (focused) {
         if (focused) widget.onSelected(node.identity);
@@ -941,187 +1012,113 @@ class _GraphCanvasState extends State<_GraphCanvas>
         selected: widget.selected == node.identity,
         label: title,
         onTap: available ? () => widget.onOpen(node.identity) : null,
-        child: ValueListenableBuilder(
-          valueListenable: _hovered,
-          builder: (_, hovered, content) => AnimatedScale(
-            scale: (selected || hovered == node.identity) && !_reduced
-                ? 1.05
-                : 1,
-            duration: duration,
-            curve: Curves.easeOutCubic,
-            child: content,
-          ),
-          child: RepaintBoundary(
-            child: Stack(
-              fit: StackFit.expand,
-              clipBehavior: Clip.none,
-              children: [
-                if (_posterShadow case final shadow?)
-                  Positioned(
-                    left: -_shadowPadding,
-                    right: -_shadowPadding,
-                    top: -_shadowPadding,
-                    bottom: -_shadowPadding,
-                    child: RawImage(
-                      image: shadow,
-                      fit: BoxFit.fill,
-                      filterQuality: FilterQuality.low,
+        child: Stack(
+          fit: StackFit.expand,
+          clipBehavior: Clip.none,
+          children: [
+            if (_posterShadow case final shadow?)
+              Positioned(
+                left: -_shadowPadding,
+                right: -_shadowPadding,
+                top: -_shadowPadding,
+                bottom: -_shadowPadding,
+                child: RawImage(
+                  image: shadow,
+                  fit: BoxFit.fill,
+                  filterQuality: FilterQuality.low,
+                ),
+              ),
+            AnimatedContainer(
+              duration: duration,
+              decoration: BoxDecoration(
+                borderRadius: border,
+                boxShadow: [
+                  if (_posterShadow == null) ..._posterShadows,
+                  if (selected)
+                    BoxShadow(
+                      color: glow.withValues(alpha: .25),
+                      blurRadius: 14,
                     ),
-                  ),
-                AnimatedContainer(
-                  duration: duration,
-                  decoration: BoxDecoration(
-                    borderRadius: border,
-                    boxShadow: [
-                      if (_posterShadow == null) ..._posterShadows,
-                      if (selected)
-                        BoxShadow(
-                          color: glow.withValues(alpha: .25),
-                          blurRadius: 14,
-                        ),
-                    ],
-                  ),
-                  child: ClipRRect(
-                    borderRadius: border,
-                    clipBehavior: Clip.antiAliasWithSaveLayer,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        ValueListenableBuilder(
-                          valueListenable: _watch,
-                          builder: (context, states, child) {
-                            final watch = available
-                                ? states[node.work?.id]
-                                : null;
-                            return FilmPosterWatchDecoration(
-                              leadingCorner: true,
-                              progressInset: 5,
-                              unwatched:
-                                  watch?.status == FilmWatchStatus.unwatched,
-                              fraction:
-                                  watch?.status == FilmWatchStatus.inProgress
-                                  ? watch?.fraction
-                                  : null,
-                              child: child!,
-                            );
-                          },
-                          child: Stack(
-                            fit: StackFit.expand,
-                            clipBehavior: Clip.none,
-                            children: [
-                              ValueListenableBuilder(
-                                valueListenable: _artwork.putIfAbsent(
-                                  node.identity,
-                                  () => ValueNotifier(false),
-                                ),
-                                builder: (_, admitted, _) => FilmArtwork(
-                                  key: ValueKey(node.work?.posterPath),
-                                  cache: widget.catalog.images,
-                                  path: admitted ? node.work?.posterPath : null,
-                                  width: filmGraphPosterSize.width,
-                                  height: filmGraphPosterSize.height,
-                                  borderRadius: 0,
-                                  clipBehavior: Clip.none,
-                                  showCachedImmediately: true,
-                                ),
-                              ),
-                              const Positioned(
-                                left: -2,
-                                right: -2,
-                                top: 0,
-                                bottom: -2,
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    gradient: LinearGradient(
-                                      begin: Alignment.topCenter,
-                                      end: Alignment.bottomCenter,
-                                      colors: [
-                                        Colors.transparent,
-                                        Color(0xEB080A0F),
-                                      ],
-                                      stops: [.55, .98],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Positioned(
-                          left: 9,
-                          right: 9,
-                          bottom: 12,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                title,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.titleSmall?.copyWith(
-                                  color: Colors.white.withValues(alpha: .92),
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              if (year != null)
-                                Text(
-                                  '$year',
-                                  maxLines: 1,
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    color: Colors.white.withValues(alpha: .65),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                        if (node.identity == widget.anchor || !available)
-                          Positioned(
-                            left: 8,
-                            right: 8,
-                            top: 8,
-                            child: Align(
-                              alignment: Alignment.topLeft,
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: const Color(0xCF16161B),
-                                  borderRadius: BorderRadius.circular(5),
-                                ),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 3,
-                                  ),
-                                  child: AppText(
-                                    available ? '当前作品' : '当前来源不可用',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.labelSmall?.copyWith(
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                ),
-                              ),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: border,
+                clipBehavior: Clip.antiAliasWithSaveLayer,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    cover,
+                    Positioned(
+                      left: 9,
+                      right: 9,
+                      bottom: 12,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              color: Colors.white.withValues(alpha: .92),
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
-                        AnimatedContainer(
-                          duration: duration,
-                          decoration: BoxDecoration(
-                            border: Border.all(
-                              color: selected
-                                  ? glow
-                                  : Colors.white.withValues(alpha: .12),
+                          if (year != null)
+                            Text(
+                              '$year',
+                              maxLines: 1,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: Colors.white.withValues(alpha: .65),
+                              ),
                             ),
-                            borderRadius: border,
-                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (node.identity == widget.anchor || !available)
+              Positioned(
+                left: 8,
+                right: 8,
+                top: 8,
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: const Color(0xCF16161B),
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 3,
+                      ),
+                      child: AppText(
+                        available ? '当前作品' : '当前来源不可用',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: Colors.white,
                         ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
-              ],
+              ),
+            AnimatedContainer(
+              duration: duration,
+              decoration: BoxDecoration(
+                border: Border.all(
+                  color: selected ? glow : Colors.white.withValues(alpha: .12),
+                ),
+                borderRadius: border,
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );
@@ -1311,7 +1308,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
                                           origin.dy,
                                       width: filmGraphPosterSize.width,
                                       height: filmGraphPosterSize.height,
-                                      child: AnimatedOpacity(
+                                      child: _GraphCardFade(
                                         opacity: id == widget.flying
                                             ? 0
                                             : related.isEmpty ||
@@ -1322,7 +1319,6 @@ class _GraphCanvasState extends State<_GraphCanvas>
                                             id == widget.flying || _reduced
                                             ? Duration.zero
                                             : const Duration(milliseconds: 180),
-                                        curve: Curves.easeOut,
                                         child: faces.putIfAbsent(
                                           id,
                                           () => _face(widget.nodes[id]!, theme),
@@ -1349,6 +1345,64 @@ class _GraphCanvasState extends State<_GraphCanvas>
 
 class _GraphMotion extends ChangeNotifier {
   void changed() => notifyListeners();
+}
+
+/// 卡片渐隐；全显后不再保留合成层，镜头变换保持亚像素精度。
+class _GraphCardFade extends ImplicitlyAnimatedWidget {
+  const _GraphCardFade({
+    required this.opacity,
+    required this.child,
+    required super.duration,
+  }) : super(curve: Curves.easeOut);
+
+  final double opacity;
+  final Widget child;
+
+  @override
+  AnimatedWidgetBaseState<_GraphCardFade> createState() =>
+      _GraphCardFadeState();
+}
+
+class _GraphCardFadeState extends AnimatedWidgetBaseState<_GraphCardFade> {
+  Tween<double>? _opacity;
+
+  @override
+  void forEachTween(TweenVisitor<dynamic> visitor) {
+    _opacity =
+        visitor(
+              _opacity,
+              widget.opacity,
+              (dynamic value) => Tween<double>(begin: value as double),
+            )
+            as Tween<double>?;
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: animation,
+    child: widget.child,
+    builder: (_, child) => _CardOpacity(
+      opacity: _opacity!.evaluate(animation).clamp(0.0, 1.0),
+      child: child!,
+    ),
+  );
+}
+
+class _CardOpacity extends Opacity {
+  const _CardOpacity({required super.opacity, super.child});
+
+  @override
+  RenderOpacity createRenderObject(BuildContext context) =>
+      _RenderCardOpacity(opacity: opacity);
+}
+
+class _RenderCardOpacity extends RenderOpacity {
+  _RenderCardOpacity({required super.opacity});
+
+  // 全显时由父层直接绘制，避免卡片进入按整数像素对齐的合成路径。
+  @override
+  bool get alwaysNeedsCompositing =>
+      opacity < 1 && super.alwaysNeedsCompositing;
 }
 
 class _GraphPainter extends CustomPainter {

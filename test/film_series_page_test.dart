@@ -44,6 +44,7 @@ import 'package:streampath/presentation/widgets/adaptive_film_backdrop.dart';
 import 'package:streampath/presentation/widgets/film_artwork.dart';
 import 'package:streampath/presentation/widgets/film_detail_backdrop.dart';
 import 'package:streampath/presentation/widgets/film_featured_showcase.dart';
+import 'package:streampath/presentation/widgets/film_graph_layout.dart';
 import 'package:streampath/presentation/widgets/film_relation_dialog.dart';
 import 'package:streampath/presentation/widgets/film_shelf.dart';
 import 'package:streampath/presentation/widgets/skeleton_scope.dart';
@@ -777,7 +778,32 @@ void main() {
       () => landing.evaluate().isEmpty,
       reason: '目标海报就位后完成缩入过渡',
     );
-    expect(tester.getRect(poster(a)).width, greaterThan(136 * 1.15));
+    expect(
+      tester.getRect(poster(a)).width,
+      greaterThan(filmGraphPosterSize.width * 1.15),
+    );
+    // 卡片不保留合成层：封面按当前变换直接绘制，文字只在悬停时保持静止。
+    await tester.pump(const Duration(milliseconds: 400));
+    final card = find.byKey(ValueKey(a.identity));
+    var cardLayers = 0;
+    void visitCard(RenderObject node) {
+      if (node is RenderRepaintBoundary ||
+          node is RenderOpacity && node.alwaysNeedsCompositing) {
+        cardLayers++;
+      }
+      node.visitChildren(visitCard);
+    }
+
+    visitCard(tester.element(card).renderObject!);
+    expect(cardLayers, 0, reason: '海报卡片不保留独立合成层');
+    expect(
+      find.ancestor(
+        of: find.descendant(of: card, matching: find.text(a.title)),
+        matching: find.byType(AnimatedScale),
+      ),
+      findsNothing,
+      reason: '悬停缩放只作用于封面，标题保持静止',
+    );
     expect(find.byTooltip('下一段海报墙'), findsNothing);
     final graphBackdrop = find.descendant(
       of: page,
@@ -859,7 +885,13 @@ void main() {
       }
       await tester.pump(const Duration(milliseconds: 180));
       final width = tester.getRect(poster(a)).width;
-      expect(width, inInclusiveRange(136 * .76 - .01, 136 * 1.75 * 1.05 + .01));
+      expect(
+        width,
+        inInclusiveRange(
+          filmGraphPosterSize.width * .76 - .01,
+          filmGraphPosterSize.width * 1.75 * 1.05 + .01,
+        ),
+      );
       await tester.tap(zoom);
       await tester.pump();
       expect(tester.getRect(poster(a)).width, closeTo(width, .01));
