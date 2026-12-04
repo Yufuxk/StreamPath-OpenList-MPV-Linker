@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -32,6 +33,7 @@ import 'package:streampath/presentation/controllers/film_catalog_controller.dart
 import 'package:streampath/presentation/pages/film_library_manage_page.dart';
 import 'package:streampath/presentation/pages/film_detail_page.dart';
 import 'package:streampath/presentation/pages/film_series_page.dart';
+import 'package:streampath/presentation/pages/film_relation_graph_page.dart';
 import 'package:streampath/presentation/pages/film_featured_page.dart';
 import 'package:streampath/presentation/state/app_state.dart';
 import 'package:streampath/presentation/theme/app_theme.dart';
@@ -45,12 +47,99 @@ import 'package:streampath/presentation/widgets/film_featured_showcase.dart';
 import 'package:streampath/presentation/widgets/film_relation_dialog.dart';
 import 'package:streampath/presentation/widgets/film_shelf.dart';
 import 'package:streampath/presentation/widgets/skeleton_scope.dart';
+import 'package:streampath/presentation/widgets/sp_reorderable.dart';
 
 import 'helpers/pump_until.dart';
 import 'helpers/shell_test_app_state.dart';
 
 void main() {
   setUpAll(sqfliteFfiInit);
+
+  testWidgets('大库平移到远处时自动加载同一墙面的海报', (tester) async {
+    final fixture = await _fixture(tester);
+    final catalog = (await tester.runAsync(fixture.app.getFilmCatalog))!;
+    await tester.runAsync(() async {
+      final dir = p.dirname(fixture.app.configStore.configFilePath);
+      final db = await databaseFactoryFfi.openDatabase(
+        p.join(dir, 'test_catalog.db'),
+        options: OpenDatabaseOptions(singleInstance: false),
+      );
+      try {
+        await db.transaction((txn) async {
+          await txn.execute("""WITH RECURSIVE sequence(n) AS (
+            VALUES(1) UNION ALL SELECT n+1 FROM sequence WHERE n<180
+          )
+          INSERT INTO works(id,media_type,tmdb_id,identity_key,title,
+            original_title,overview,metadata_json,metadata_language,metadata_fetched_at)
+          SELECT 10000+n, CASE WHEN n%5=0 THEN 'tv' ELSE 'movie' END, 10000+n,
+            'tmdb:'||(CASE WHEN n%5=0 THEN 'tv:' ELSE 'movie:' END)||(10000+n),
+            'Wall title '||n, '', '', '{}', 'en', 0 FROM sequence""");
+          await txn.execute(
+            """INSERT INTO resources(root_id,relative_path,path_key,
+            parent_path,name,media_kind,last_seen_generation,work_id,binding_origin,created_at)
+          SELECT (SELECT min(id) FROM catalog_roots),identity_key,identity_key,
+            '',title,'video',1,id,'manual',0 FROM works WHERE id>10000""",
+          );
+        });
+      } finally {
+        await db.close();
+      }
+    });
+    await tester.pumpWidget(
+      ChangeNotifierProvider<AppState>.value(
+        value: fixture.app,
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: FilmRelationGraphPage(
+            catalog: catalog,
+            onOpenItem: (_) async {},
+          ),
+        ),
+      ),
+    );
+    final artwork = find.byType(FilmArtwork);
+    await pumpUntil(
+      tester,
+      () => artwork.evaluate().isNotEmpty,
+      reason: '首屏读取到作品',
+    );
+    expect(find.byTooltip('下一段海报墙'), findsNothing);
+    final lateWorks = find.textContaining(
+      RegExp(r'^Wall title (16[5-9]|17\d|180)$'),
+    );
+    expect(lateWorks, findsNothing);
+
+    final pan = await tester.startGesture(
+      const Offset(620, 430),
+      kind: ui.PointerDeviceKind.mouse,
+      buttons: kMiddleMouseButton,
+    );
+    await pan.moveBy(const Offset(-6900, -6500));
+    await tester.pump();
+    await pan.up();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    await pumpUntil(
+      tester,
+      () => lateWorks.evaluate().isNotEmpty,
+      reason: '远端画布自动载入末尾作品',
+    );
+    expect(artwork.evaluate().length, lessThan(80));
+    await tester.pumpAndSettle();
+    final title = tester.widget<Text>(lateWorks.first).data!;
+    final retained = find.text(title);
+    final element = tester.element(retained);
+    catalog.store.notifyListeners();
+    for (var frame = 0; frame < 30; frame++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 8)),
+      );
+      await tester.pump(const Duration(milliseconds: 12));
+      expect(retained, findsOneWidget, reason: '刷新当前区域时保留已显示的海报');
+      expect(tester.element(retained), same(element));
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   test('系列入口、排序及管理操作提供四语文案', () {
     const labels = {
@@ -538,7 +627,12 @@ void main() {
         value: fixture.app,
         child: MaterialApp(
           theme: AppTheme.dark(),
-          builder: (_, child) => RepaintBoundary(key: capture, child: child),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(padding: const EdgeInsets.only(top: 40)),
+            child: RepaintBoundary(key: capture, child: child),
+          ),
           home: FilmDetailPage(
             catalog: catalog!,
             workId: a.id,
@@ -629,11 +723,6 @@ void main() {
       matching: find.byType(AdaptiveFilmBackdrop),
     );
     final backdropState = tester.state(adaptiveBackdrop);
-    final originalImage = tester
-        .widget<RawImage>(
-          find.descendant(of: backdrop, matching: find.byType(RawImage)),
-        )
-        .image!;
     Future<List<int>> backdropPixels() async =>
         (await tester.runAsync(() async {
           final boundary =
@@ -654,388 +743,347 @@ void main() {
     PaintingBinding.instance.imageCache.clearLiveImages();
     await tester.tap(browse);
     await tester.pump();
-    final page = find.byType(FilmSeriesPage);
-    final manage = find.descendant(of: page, matching: find.text('管理作品关联'));
+    final page = find.byType(FilmRelationGraphPage);
     expect(page, findsNothing);
     await pumpUntil(
       tester,
       () => page.evaluate().isNotEmpty,
-      reason: '切页结束后关联橱窗挂载',
-      frameDuration: const Duration(milliseconds: 16),
+      reason: '轻壳结束后进入图谱',
     );
-    expect(manage, findsNothing);
-    final rail = find.descendant(
-      of: page,
-      matching: find.byKey(const Key('featured-poster-rail')),
-    );
-    final railArtwork = find.descendant(
-      of: rail,
-      matching: find.byType(FilmArtwork),
-    );
-    expect(railArtwork, findsNothing);
-    await pumpUntil(
-      tester,
-      () => railArtwork.evaluate().length == 5,
-      reason: '系列页面读到合集',
-      frameDuration: const Duration(milliseconds: 16),
-    );
-    for (final type in [SkeletonScope, SkeletonRegion]) {
-      expect(
-        find.descendant(of: page, matching: find.byType(type)),
-        findsNothing,
-      );
-    }
-    expect(manage, findsNothing);
-    await pumpUntil(
-      tester,
-      () => find
-          .descendant(of: rail, matching: find.byType(RawImage))
-          .evaluate()
-          .isNotEmpty,
-      reason: '等候夹具的真实海报解码',
-    );
-    await tester.pumpAndSettle();
-    expect(page, findsOneWidget);
-    expect(ModalRoute.of(tester.element(page)), isA<MaterialPageRoute<void>>());
+    expect(find.byType(FilmSeriesPage), findsNothing);
     expect(find.byType(FilmFeaturedPage), findsNothing);
-    final showcase = find.byType(FilmFeaturedShowcase);
-    expect(showcase, findsOneWidget);
-    expect(tester.getRect(showcase), const Rect.fromLTWH(0, 0, 1280, 850));
-    final showcaseBackdrop = find.byKey(
-      const Key('featured-fullscreen-backdrop'),
-    );
-    final showcaseArtwork = find.descendant(
-      of: showcaseBackdrop,
-      matching: find.byKey(const Key('adaptive-backdrop-sharp')),
-    );
-    FilmDetailBackdrop selectedBackdrop() =>
-        tester.widget<FilmDetailBackdrop>(showcaseBackdrop);
-    expect(selectedBackdrop().style, FilmBackdropStyle.showcase);
-    expect(selectedBackdrop().path, a.backdropPath);
-    await pumpUntil(
-      tester,
-      () => showcaseArtwork.evaluate().length == 1,
-      reason: '橱窗背景显示初始选中的当前作品',
-    );
-    await tester.pumpAndSettle();
-    final firstShowcaseImage = tester.widget<RawImage>(showcaseArtwork).image!;
-    expect(firstShowcaseImage.isCloneOf(originalImage), isTrue);
-    final firstShowcasePixels = await backdropPixels();
-    expect(firstShowcasePixels, isNot(before));
-    expect(find.byKey(const Key('featured-information')), findsOneWidget);
-    for (final label in ['发行顺序', '自定义顺序', '作品关系']) {
-      expect(find.text(label), findsNothing);
-    }
-    expect(find.byType(LinearProgressIndicator), findsNothing);
-    expect(find.byType(SliverGrid), findsNothing);
+    expect(find.byType(FilmFeaturedShowcase), findsNothing);
+    expect(tester.getRect(page), const Rect.fromLTWH(0, 0, 1280, 850));
 
     Finder poster(FilmWork work) => find.descendant(
-      of: rail,
-      matching: find.byKey(
-        ValueKey<Object>(('featured-poster', work.identity)),
+      of: find.descendant(
+        of: page,
+        matching: find.byKey(ValueKey(work.identity)),
       ),
-    );
-    expect(poster(a), findsOneWidget);
-    expect(find.text('5 部作品 · 2010–2014'), findsOneWidget);
-    expect(
-      tester.getSize(poster(fixture.second)).width,
-      FilmShelf.defaultItemWidth,
-    );
-    Finder card(FilmWork work) =>
-        find.byKey(ValueKey<Object>(('featured-poster', work.identity)));
-    final dragArtwork = find.descendant(
-      of: card(c),
       matching: find.byType(FilmArtwork),
-    );
-    final caption = find.descendant(of: card(c), matching: find.text(c.title));
-    final metadata = find.descendant(
-      of: card(c),
-      matching: find.text('2014 · 同系列'),
-    );
-    final title = tester.widget<Text>(find.text('Test Collection'));
-    expect(title.style?.fontSize, greaterThanOrEqualTo(20));
-    expect(title.style?.color, isNot(Colors.white));
-    final mouse = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
-    final imageFinder = find.descendant(
-      of: dragArtwork,
-      matching: find.byType(RawImage),
     );
     await pumpUntil(
       tester,
-      () => imageFinder.evaluate().isNotEmpty,
-      reason: '开始拖动前封面已解码',
+      () => poster(a).evaluate().isNotEmpty,
+      reason: '图谱首帧中包含入口影片',
     );
-    final originalPosterImage = tester.widget<RawImage>(imageFinder).image!;
-    final start = tester.getCenter(dragArtwork);
-    final firstSlot = tester.getCenter(card(a));
-    final firstSlotX = tester.getTopLeft(card(a)).dx;
-    await mouse.addPointer(location: start);
-    await tester.pump(const Duration(milliseconds: 240));
-    final artworkState = tester.state(dragArtwork);
-    final titleDelta =
-        tester.getTopLeft(caption) - tester.getTopLeft(dragArtwork);
-    final metadataDelta =
-        tester.getTopLeft(metadata) - tester.getTopLeft(dragArtwork);
-    final cardWidth = tester.getSize(card(c)).width;
-    final restingCaptionY = tester.getTopLeft(caption).dy;
-    var largestDrift = 0.0;
-    var frames = 0;
-    void checkCard() {
-      expect(card(c), findsOneWidget);
-      expect(tester.state(dragArtwork), same(artworkState));
-      expect(
-        tester
-            .widget<RawImage>(imageFinder)
-            .image!
-            .isCloneOf(originalPosterImage),
-        isTrue,
-      );
-      expect(tester.getSize(card(c)).width, cardWidth);
-      final image = tester.getTopLeft(dragArtwork);
-      frames++;
-      for (final delta in [
-        tester.getTopLeft(caption) - image - titleDelta,
-        tester.getTopLeft(metadata) - image - metadataDelta,
-      ]) {
-        if (delta.distance > largestDrift) largestDrift = delta.distance;
-      }
-      expect(
-        (tester.getTopLeft(caption) - image - titleDelta).distance,
-        lessThan(.5),
-      );
-      expect(
-        (tester.getTopLeft(metadata) - image - metadataDelta).distance,
-        lessThan(.5),
-      );
-      expect(selectedBackdrop().path, a.backdropPath);
-      expect(played, isNull);
-    }
-
-    await mouse.down(start);
-    await mouse.moveBy(const Offset(-24, 0));
-    await tester.pump();
-    checkCard();
-    final neighbor = card(fixture.second);
-    final neighborStart = tester.getTopLeft(neighbor).dx;
-    final neighborMoves = <double>[];
-    for (final fraction in [.35, .75, .5, 1.0]) {
-      await mouse.moveTo(
-        Offset(start.dx + (firstSlot.dx - 200 - start.dx) * fraction, start.dy),
-      );
-      await tester.pump(const Duration(milliseconds: 65));
-      await tester.pump(const Duration(milliseconds: 32));
-      checkCard();
-      neighborMoves.add(tester.getTopLeft(neighbor).dx - neighborStart);
-    }
-    expect(tester.getTopLeft(caption).dy, lessThan(restingCaptionY - 20));
+    final start = tester.getCenter(poster(a));
+    expect(start.dx, inInclusiveRange(320, 960));
+    expect(start.dy, inInclusiveRange(180, 650));
+    final landing = find.byKey(const Key('film-graph-landing'));
+    expect(landing, findsOneWidget);
+    await pumpUntil(
+      tester,
+      () => landing.evaluate().isEmpty,
+      reason: '目标海报就位后完成缩入过渡',
+    );
+    expect(tester.getRect(poster(a)).width, greaterThan(136 * 1.15));
+    expect(find.byTooltip('下一段海报墙'), findsNothing);
+    final graphBackdrop = find.descendant(
+      of: page,
+      matching: find.byType(FilmDetailBackdrop),
+    );
     expect(
-      neighborMoves.any(
-        (distance) => distance > 1 && distance < cardWidth + 15,
+      tester.widget<FilmDetailBackdrop>(graphBackdrop).path,
+      a.backdropPath,
+    );
+    expect(
+      tester.widget<FilmDetailBackdrop>(graphBackdrop).initialFrame,
+      isNotNull,
+    );
+    expect(find.byTooltip('搜索库内作品'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.byTooltip('搜索库内作品')).dy,
+      greaterThanOrEqualTo(40),
+    );
+    expect(find.text('Test Collection'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: page,
+        matching: find.byKey(const Key('film-detail-back')),
       ),
+      findsOneWidget,
+    );
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.byTooltip('搜索库内作品'));
+    await tester.pump();
+    expect(find.byType(TextField), findsOneWidget);
+    await tester.tap(find.byTooltip('搜索库内作品'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('适应全图'));
+    await tester.pump();
+    expect(poster(c), findsOneWidget);
+    expect(poster(fixture.television), findsOneWidget);
+    final folderLabel = find.text('Test Collection');
+    final folder = find.ancestor(
+      of: folderLabel,
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget.key is ValueKey<(String, String)> &&
+            (widget.key! as ValueKey<(String, String)>).value.$1 ==
+                'film-graph-folder',
+      ),
+    );
+    expect(
+      tester.getRect(folder).contains(tester.getCenter(poster(a))),
       isTrue,
     );
-    final releaseX = tester.getTopLeft(card(c)).dx;
-    await mouse.up();
+    expect(
+      tester
+          .getRect(folder)
+          .contains(tester.getCenter(poster(fixture.television))),
+      isFalse,
+    );
+    final canvasPan = await tester.startGesture(
+      tester.getCenter(poster(a)),
+      kind: ui.PointerDeviceKind.mouse,
+      buttons: kMiddleMouseButton,
+    );
+    await canvasPan.moveBy(const Offset(0, 2100));
     await tester.pump();
-    expect(tester.getTopLeft(card(c)).dx, closeTo(releaseX, 1));
-    final dropX = <double>[releaseX];
-    for (var frame = 0; frame < 13; frame++) {
-      await tester.pump(const Duration(milliseconds: 16));
-      checkCard();
-      dropX.add(tester.getTopLeft(card(c)).dx);
+    final overshoot = tester.getCenter(poster(a));
+    await canvasPan.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 110));
+    final recovering = tester.getCenter(poster(a));
+    expect(recovering.dy, lessThan(overshoot.dy));
+    await tester.pump(const Duration(milliseconds: 320));
+    expect(tester.getRect(page).overlaps(tester.getRect(poster(a))), isTrue);
+    await tester.tap(find.byTooltip('定位所选作品'));
+    await tester.pump();
+    for (final label in ['缩小', '放大']) {
+      final zoom = find.byTooltip(label);
+      for (var press = 0; press < 13; press++) {
+        await tester.tap(zoom);
+        await tester.pump();
+      }
+      await tester.pump(const Duration(milliseconds: 180));
+      final width = tester.getRect(poster(a)).width;
+      expect(width, inInclusiveRange(136 * .76 - .01, 136 * 1.75 * 1.05 + .01));
+      await tester.tap(zoom);
+      await tester.pump();
+      expect(tester.getRect(poster(a)).width, closeTo(width, .01));
     }
-    final beforeCommit = await tester.runAsync(
-      () => catalog.store.filmRelations(a.identity),
+    await tester.tap(find.byTooltip('适应全图'));
+    await tester.pump();
+    final tv = fixture.television;
+    final artworkState = tester.state(poster(tv));
+    final caption = find.descendant(
+      of: find.descendant(
+        of: page,
+        matching: find.byKey(ValueKey(tv.identity)),
+      ),
+      matching: find.text(tv.title),
     );
-    expect(beforeCommit!.savedOrder, isEmpty);
-    final overshoot = dropX.reduce((a, b) => a > b ? a : b) - firstSlotX;
-    debugPrint(
-      'Poster spring: 16 ms samples $dropX, target $firstSlotX, overshoot $overshoot logical px.',
+    final delta = tester.getTopLeft(caption) - tester.getTopLeft(poster(tv));
+    final anchor = tester.getCenter(poster(tv));
+    final drag = await tester.startGesture(
+      anchor,
+      kind: ui.PointerDeviceKind.mouse,
     );
-    expect(overshoot, inInclusiveRange(.7, 8.5));
-    expect((dropX.last - firstSlotX).abs(), lessThan(overshoot));
-    expect(dropX[3] - dropX[2], greaterThan(dropX[1] - dropX[0]));
-    debugPrint(
-      'Poster reorder: $frames frames, maximum caption drift $largestDrift logical px.',
-    );
-    await tester.pumpAndSettle();
+    for (final offset in [
+      const Offset(0, -22),
+      const Offset(-45, -62),
+      const Offset(36, -78),
+      const Offset(-72, 32),
+    ]) {
+      await drag.moveTo(anchor + offset);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(
+        (tester.getCenter(poster(tv)) - anchor - offset).distance,
+        lessThan(.1),
+      );
+      expect(tester.state(poster(tv)), same(artworkState));
+      expect(
+        (tester.getTopLeft(caption) - tester.getTopLeft(poster(tv)) - delta)
+            .distance,
+        lessThan(.5),
+      );
+    }
+    await drag.up();
+    await tester.pump();
+    final release = tester.getCenter(poster(tv));
+    expect((release - anchor - const Offset(-72, 32)).distance, lessThan(1));
+    for (var frame = 0; frame < 20; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.state(poster(tv)), same(artworkState));
+    }
     Future<List<String>> savedOrder() async => (await tester.runAsync(
       () => catalog.store.filmRelations(a.identity),
     ))!.savedOrder;
+    expect(await savedOrder(), isEmpty);
 
-    final expectedOrder = [
-      c.identity,
-      a.identity,
-      fixture.second.identity,
-      fixture.third.identity,
-      fixture.extra.first.identity,
-    ];
-    expect(await savedOrder(), expectedOrder);
-    expect(
-      tester.getTopLeft(card(c)).dx,
-      lessThan(tester.getTopLeft(card(a)).dx),
-    );
-    expect(tester.state(dragArtwork), same(artworkState));
-
-    await pumpUntil(
-      tester,
-      () => tester.widget<FilmFeaturedShowcase>(showcase).onReorder != null,
-      reason: '下一次拖动可用',
-    );
-    final quick = await tester.startGesture(
-      tester.getCenter(dragArtwork),
+    await tester.tapAt(
+      tester.getCenter(poster(fixture.second)),
       kind: ui.PointerDeviceKind.mouse,
     );
-    await quick.moveBy(const Offset(24, 0));
     await tester.pump();
-    await quick.moveBy(const Offset(16, 0));
-    await tester.pump(const Duration(milliseconds: 32));
-    final beforeQuickRelease = tester.getTopLeft(card(c)).dx;
-    await quick.up();
-    await tester.pump();
-    final quickReleaseJump =
-        (tester.getTopLeft(card(c)).dx - beforeQuickRelease).abs();
-    expect(quickReleaseJump, lessThanOrEqualTo(1));
-    debugPrint(
-      'Poster quick release: first-frame jump $quickReleaseJump logical px.',
-    );
-    await tester.pumpAndSettle();
-    expect(await savedOrder(), expectedOrder);
-
-    final cancelled = await tester.startGesture(
-      tester.getCenter(dragArtwork),
-      kind: ui.PointerDeviceKind.mouse,
-    );
-    await cancelled.moveBy(const Offset(440, 0));
-    await tester.pump(const Duration(milliseconds: 30));
-    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await cancelled.up();
-    await tester.pumpAndSettle();
-    expect(await savedOrder(), expectedOrder);
-    expect(
-      tester.getTopLeft(card(c)).dx,
-      lessThan(tester.getTopLeft(card(a)).dx),
-    );
-
-    final lastSlot = tester.getCenter(card(fixture.extra.first));
-    final reverseStart = tester.getCenter(dragArtwork);
-    final reverse = await tester.startGesture(
-      reverseStart,
-      kind: ui.PointerDeviceKind.mouse,
-    );
-    await reverse.moveBy(const Offset(24, 0));
-    await tester.pump();
-    for (final x in [lastSlot.dx - 300, lastSlot.dx - 110, lastSlot.dx + 220]) {
-      await reverse.moveTo(Offset(x, reverseStart.dy));
-      await tester.pump(const Duration(milliseconds: 105));
+    Future<void> openGraphAction(String label) async {
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pump();
+      await pumpUntil(
+        tester,
+        () => find.text(label).hitTestable().evaluate().isNotEmpty,
+        reason: '悬浮菜单提供 $label',
+      );
+      await tester.tap(find.text(label));
     }
-    await reverse.up();
-    await tester.pumpAndSettle();
-    await pumpUntil(
-      tester,
-      () => tester.widget<FilmFeaturedShowcase>(showcase).onReorder != null,
-      reason: '向右重排完成',
-    );
-    expect(await savedOrder(), [...expectedOrder.skip(1), c.identity]);
-    expect(
-      tester.getTopLeft(card(c)).dx,
-      greaterThan(tester.getTopLeft(card(fixture.extra.first)).dx),
-    );
 
-    await tester.tap(poster(fixture.third));
-    await tester.pumpAndSettle();
-    expect(selectedBackdrop().path, isNull);
-    expect(showcaseArtwork, findsNothing);
-    expect(poster(a), findsOneWidget);
-    expect(find.textContaining('· 同系列 ·'), findsNothing);
-    expect(find.text('TMDB 电影合集'), findsNothing);
-    await mouse.removePointer();
-    final menuMouse = await tester.createGesture(
-      kind: ui.PointerDeviceKind.mouse,
-    );
-    await menuMouse.addPointer(
-      location: tester.getCenter(poster(fixture.second)),
-    );
-    await tester.pumpAndSettle();
-    expect(find.byTooltip('TMDB 电影合集'), findsNWidgets(4));
-    await tester.pump(const Duration(seconds: 1));
-    expect(find.text('TMDB 电影合集'), findsOneWidget);
-    await tester.tap(poster(fixture.second));
-    await tester.pump();
-    expect(selectedBackdrop().path, fixture.second.backdropPath);
-    await pumpUntil(
-      tester,
-      () => showcaseArtwork.evaluate().isNotEmpty,
-      reason: '橱窗背景切换到第二部作品',
-    );
-    await tester.pumpAndSettle();
-    expect(await backdropPixels(), isNot(firstShowcasePixels));
-    await tester.tap(find.byKey(const ValueKey('featured-play')));
-    await pumpUntil(tester, () => played != null, reason: '从关联橱窗播放选中的影片');
+    await openGraphAction('播放');
+    await pumpUntil(tester, () => played != null, reason: '图谱复用原播放入口');
     expect(played!.name, 'Second Feature.mkv');
-    await tester.tap(
-      poster(a),
+
+    final target = tester.getCenter(poster(fixture.second));
+    await tester.tapAt(
+      target,
       kind: ui.PointerDeviceKind.mouse,
       buttons: kSecondaryMouseButton,
     );
     await pumpUntil(
       tester,
-      () => find.text('管理作品关联').hitTestable().evaluate().isNotEmpty,
-      reason: '通过封面右键进入关联管理',
+      () => find.text('查看详情').evaluate().isNotEmpty,
+      reason: '原作品菜单增加查看详情',
     );
-    await tester.tap(find.text('管理作品关联'));
+    expect(find.text('编辑元数据…'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 360));
+    await tester.tap(find.text('查看详情'));
+    await pumpUntil(
+      tester,
+      () => find
+          .byType(FilmDetailPage)
+          .evaluate()
+          .any(
+            (element) =>
+                (element.widget as FilmDetailPage).workId == fixture.second.id,
+          ),
+      reason: '通过黑场挂载目标详情',
+    );
+    await tester.pump(const Duration(milliseconds: 360));
+    final targetContext = tester.element(find.byType(FilmDetailPage));
+    unawaited(Navigator.of(targetContext).maybePop());
+    await pumpUntil(
+      tester,
+      () => landing.evaluate().isNotEmpty,
+      reason: '返回先显示过渡覆盖层',
+    );
+    expect(find.byType(FilmDetailPage), findsOneWidget);
+    await pumpUntil(
+      tester,
+      () => page.evaluate().isNotEmpty && landing.evaluate().isNotEmpty,
+      reason: '海报墙在覆盖层下恢复',
+    );
+    await tester.pump();
+    await pumpUntil(
+      tester,
+      () => find.byTooltip('更多操作').hitTestable().evaluate().isNotEmpty,
+      reason: '详情返回后图谱恢复操作',
+    );
+    expect(page, findsOneWidget);
+    expect(
+      (tester.getCenter(poster(fixture.second)) - target).distance,
+      lessThan(.01),
+    );
+
+    await tester.tapAt(
+      tester.getCenter(poster(a)),
+      kind: ui.PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await openGraphAction('管理作品关联');
+    await pumpUntil(
+      tester,
+      () => find.text('编辑观看顺序').evaluate().isNotEmpty,
+      reason: '管理弹窗提供独立观看顺序',
+    );
+    await tester.tap(find.text('编辑观看顺序'));
+    await tester.pump(const Duration(milliseconds: 360));
+    final ordering = find.widgetWithText(AlertDialog, '编辑观看顺序');
+    final handles = find.descendant(
+      of: ordering,
+      matching: find.byType(SPReorderHandle),
+    );
+    expect(handles, findsNWidgets(5));
+    await pumpUntil(
+      tester,
+      () => handles.last.hitTestable().evaluate().isNotEmpty,
+      reason: '观看顺序弹窗的拖动手柄已可操作',
+    );
+    final orderStart = tester.getCenter(handles.last);
+    final orderEnd = tester.getCenter(handles.first) - const Offset(0, 22);
+    final orderDrag = await tester.startGesture(
+      orderStart,
+      kind: ui.PointerDeviceKind.mouse,
+    );
+    for (var step = 1; step <= 10; step++) {
+      await orderDrag.moveTo(Offset.lerp(orderStart, orderEnd, step / 10)!);
+      await tester.pump(const Duration(milliseconds: 32));
+    }
+    await tester.pump(const Duration(milliseconds: 140));
+    await orderDrag.up();
+    await tester.pump();
+    final saveOrder = find.descendant(
+      of: ordering,
+      matching: find.widgetWithText(FilledButton, '保存'),
+    );
+    await pumpUntil(
+      tester,
+      () => tester.widget<FilledButton>(saveOrder).onPressed != null,
+      reason: '拖动落位后可保存顺序',
+    );
+    await tester.tap(saveOrder);
     await pumpUntil(
       tester,
       () => find.text('恢复发行顺序').evaluate().isNotEmpty,
-      reason: '在管理内提供恢复发行顺序',
+      reason: '独立保存完整观看顺序',
     );
-    expect(
-      tester.getTopLeft(find.text('系列成员')).dy,
-      closeTo(tester.getTopLeft(find.text('添加关联')).dy, .5),
-    );
+    expect((await savedOrder()).first, c.identity);
+
     final memberMenu = find.byKey(
       ValueKey(('member-menu', fixture.second.identity)),
     );
     await tester.ensureVisible(memberMenu);
     await tester.tap(memberMenu);
-    await tester.pumpAndSettle();
+    await pumpUntil(
+      tester,
+      () => find.text('查看关联来源').hitTestable().evaluate().isNotEmpty,
+      reason: '系列成员菜单可操作',
+    );
     await tester.tap(find.text('查看关联来源'));
-    await tester.pumpAndSettle();
-    expect(find.text('查看关联来源'), findsOneWidget);
     final sourceDialog = find.widgetWithText(AlertDialog, '查看关联来源');
+    await pumpUntil(
+      tester,
+      () => sourceDialog.evaluate().isNotEmpty,
+      reason: '来源弹窗已显示',
+    );
     expect(
       find.descendant(of: sourceDialog, matching: find.text('TMDB 电影合集')),
       findsOneWidget,
     );
     await tester.tap(find.text('关闭'));
-    await tester.pumpAndSettle();
-
-    await tester.tap(memberMenu);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('从系列排除'));
-    await tester.pumpAndSettle();
-    final saveRelations = find.widgetWithText(FilledButton, '保存关联');
-    expect(tester.widget<FilledButton>(saveRelations).onPressed, isNotNull);
-    await tester.tap(memberMenu);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('撤销'));
-    await tester.pumpAndSettle();
-    expect(tester.widget<FilledButton>(saveRelations).onPressed, isNull);
+    await tester.pump(const Duration(milliseconds: 360));
     await tester.tap(find.text('恢复发行顺序'));
     await pumpUntil(
       tester,
       () => find.text('恢复发行顺序').evaluate().isEmpty,
-      reason: '清除自定义顺序',
+      reason: '恢复发行顺序',
     );
     expect(await savedOrder(), isEmpty);
     await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
-    final back = find.descendant(of: page, matching: find.byTooltip('返回'));
-    await menuMouse.moveTo(tester.getCenter(back));
-    await tester.pumpAndSettle();
-    await tester.tap(back);
-    await menuMouse.removePointer();
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 360));
+    final first = tester.getCenter(poster(a));
+    await tester.tapAt(first, kind: ui.PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 35));
+    await tester.tapAt(first, kind: ui.PointerDeviceKind.mouse);
+    await pumpUntil(
+      tester,
+      () => page.evaluate().isEmpty,
+      reason: '从入口海报揭回原详情',
+    );
+    await pumpUntil(
+      tester,
+      () => find.byKey(const Key('film-graph-flight')).evaluate().isEmpty,
+      reason: '原详情黑场淡出结束',
+    );
     expect(tester.state(find.byType(FilmDetailPage)), same(oldDetail));
     expect(tester.state(adaptiveBackdrop), same(backdropState));
     expect(viewport.position.pixels, closeTo(offset, .5));
@@ -1072,7 +1120,12 @@ void main() {
           value: fixture.app,
           child: MaterialApp(
             theme: AppTheme.dark(fontFamily: font),
-            builder: (_, child) => RepaintBoundary(key: capture, child: child),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(padding: const EdgeInsets.only(top: 40)),
+              child: RepaintBoundary(key: capture, child: child),
+            ),
             home: FilmSeriesPage(
               key: ValueKey(name),
               catalog: catalog,

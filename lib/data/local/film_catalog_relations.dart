@@ -580,6 +580,8 @@ extension FilmCatalogRelations on FilmCatalogStore {
     Set<String>? sourceIds,
     required bool preview,
     required String anchor,
+    String? afterIdentity,
+    int? pageSize,
   }) async {
     final rows = await (db ?? _db).rawQuery(
       '''WITH automatic AS (
@@ -608,8 +610,15 @@ extension FilmCatalogRelations on FilmCatalogStore {
         LEFT JOIN film_series_members o ON o.series_id=? AND o.work_identity=k.identity_key
       )
       SELECT * FROM contents
-      ${preview ? '''WHERE relation_excluded=0 AND member_identity<>? ${_filmRelationsAvailableOnly ? 'AND relation_available=1' : ''}
-      ORDER BY YEAR IS NULL, YEAR, member_identity LIMIT 15''' : ''}''',
+      ${preview
+          ? '''WHERE relation_excluded=0 AND member_identity<>? ${_filmRelationsAvailableOnly ? 'AND relation_available=1' : ''}
+      ORDER BY YEAR IS NULL, YEAR, member_identity LIMIT 15'''
+          : pageSize == null
+          ? ''
+          : '''
+      WHERE relation_excluded=0 AND member_identity>? AND member_identity<>?
+      ${_filmRelationsAvailableOnly ? 'AND relation_available=1' : ''}
+      ORDER BY member_identity LIMIT ?'''}''',
       [
         seriesId,
         seriesId,
@@ -618,6 +627,7 @@ extension FilmCatalogRelations on FilmCatalogStore {
         ..._relationScopeArgs(sourceId, sourceIds),
         seriesId,
         if (preview) anchor,
+        if (pageSize != null) ...[afterIdentity ?? '', anchor, pageSize],
       ],
     );
     final members = [
@@ -629,6 +639,7 @@ extension FilmCatalogRelations on FilmCatalogStore {
           excluded: row['relation_excluded'] == 1,
         ),
     ];
+    if (pageSize != null) return members;
     members.sort((a, b) => FilmRelationWork.compareRelease(a.target, b.target));
     return members;
   }

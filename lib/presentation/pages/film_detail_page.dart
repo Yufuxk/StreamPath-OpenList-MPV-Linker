@@ -1,5 +1,6 @@
 import '../widgets/transition_content.dart';
 import '../widgets/film_connected_transition.dart';
+import '../widgets/film_graph_flight.dart';
 import '../widgets/skeleton_scope.dart';
 import '../../data/models/film_playlist.dart';
 import '../../data/models/film_relation.dart';
@@ -10,6 +11,7 @@ import '../widgets/film_continue_card.dart';
 import '../widgets/film_card_glass.dart';
 import 'film_related_page.dart';
 import 'film_series_page.dart';
+import 'film_relation_graph_page.dart';
 import '../controllers/smooth_wheel_scroll_controller.dart';
 import '../widgets/directory_scroll_view.dart';
 import '../widgets/film_watch_overlay.dart';
@@ -141,12 +143,16 @@ class FilmDetailPage extends StatefulWidget {
     required this.workId,
     required this.onOpenItem,
     this.initialWork,
+    this.onShowRelationGraph,
+    this.onGraphDetailReady,
     this.onContinueSelected,
     this.onContinueMenu,
   });
   final FilmCatalogController catalog;
   final int workId;
   final FilmWork? initialWork;
+  final void Function(FilmWork, FilmSeries?)? onShowRelationGraph;
+  final VoidCallback? onGraphDetailReady;
   final Future<void> Function(MediaLibraryItem) onOpenItem;
   final ValueChanged<MediaLibraryRecord>? onContinueSelected;
   final void Function(MediaLibraryRecord, Offset)? onContinueMenu;
@@ -157,6 +163,7 @@ class FilmDetailPage extends StatefulWidget {
 class _FilmDetailPageState extends State<FilmDetailPage>
     with StreamPathTransitionState {
   PageRoute<void>? _relatedRoute;
+  final _graphSource = GlobalKey();
   final _backdropKey = GlobalKey<AdaptiveFilmBackdropState>();
   final _scroll = SmoothWheelScrollController();
   final _textColors = FilmBackdropTextController();
@@ -259,6 +266,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
   bool _backdropChecked = false;
   int _generation = 0;
   bool _initialLoadStarted = false;
+  bool _graphReadyReported = false;
   @override
   void initState() {
     super.initState();
@@ -832,42 +840,54 @@ class _FilmDetailPageState extends State<FilmDetailPage>
   }
 
   Future<void> _openSeries(FilmWork work, FilmSeries? series) async {
+    final onShow = widget.onShowRelationGraph;
+    if (onShow != null) {
+      onShow(work, series);
+      return;
+    }
     if (_relatedRoute != null) return;
     final chrome = context.read<ValueNotifier<double?>?>();
     final previous = chrome?.value;
     chrome?.value = 0;
     final backdrop = _backdropKey.currentState?.capture();
-    final route = MaterialPageRoute<void>(
-      builder: (_) => StreamPathTransitionContent(
-        shellBuilder: (_) => backdrop == null
-            ? const StreamPathPageShell()
-            : Scaffold(
-                body: SizedBox.expand(
-                  child: FilmDetailBackdrop(
-                    catalog: widget.catalog,
-                    workId: work.id,
-                    path: work.backdropPath,
-                    style: FilmBackdropStyle.showcase,
-                    initialFrame: backdrop,
-                  ),
-                ),
-              ),
-        contentBuilder: (_) => FilmSeriesPage(
-          catalog: widget.catalog,
-          work: work,
-          initialSeries: series,
-          directOnly: series == null,
-          initialBackdrop: backdrop,
-          onOpenItem: widget.onOpenItem,
-          onContinueSelected: widget.onContinueSelected,
-          onContinueMenu: widget.onContinueMenu,
-        ),
+    final navigator = Navigator.of(context);
+    final destination = Completer<Rect?>();
+    final route = PageRouteBuilder<void>(
+      transitionDuration: Duration.zero,
+      reverseTransitionDuration: const Duration(milliseconds: 140),
+      transitionsBuilder: (_, animation, _, child) =>
+          FadeTransition(opacity: animation, child: child),
+      pageBuilder: (_, _, _) => FilmRelationGraphPage(
+        catalog: widget.catalog,
+        anchor: work,
+        initialSeries: series,
+        initialBackdrop: backdrop,
+        onAnchorReady: (rect) {
+          if (!destination.isCompleted) destination.complete(rect);
+        },
+        onOpenItem: widget.onOpenItem,
+        onContinueSelected: widget.onContinueSelected,
+        onContinueMenu: widget.onContinueMenu,
       ),
     );
     _relatedRoute = route;
     try {
-      await Navigator.of(context).push(route);
-      await route.completed;
+      Future<void>? popped;
+      await landFilmGraph(
+        context,
+        boundary: _graphSource,
+        revealGraph: () {
+          popped = navigator.push(route);
+          return Future.any([
+            destination.future,
+            popped!.then<Rect?>((_) => null),
+          ]);
+        },
+      );
+      if (popped != null) {
+        await popped;
+        await route.completed;
+      }
     } finally {
       backdrop?.dispose();
       if (mounted && _relatedRoute == route) {
@@ -1611,11 +1631,21 @@ class _FilmDetailPageState extends State<FilmDetailPage>
   }
 
   @override
-  Widget build(BuildContext context) => FilmSpoilerScope(
-    key: ValueKey(widget.workId),
-    child: Builder(builder: _buildPage),
+  Widget build(BuildContext context) => RepaintBoundary(
+    key: _graphSource,
+    child: FilmSpoilerScope(
+      key: ValueKey(widget.workId),
+      child: Builder(builder: _buildPage),
+    ),
   );
   Widget _buildPage(BuildContext context) {
+    final graphReady = widget.onGraphDetailReady;
+    if (!_loading && !_graphReadyReported && graphReady != null) {
+      _graphReadyReported = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) graphReady();
+      });
+    }
     final c = widget.catalog;
     final app = context.read<AppState>();
     context.select<AppState, List<String>>(

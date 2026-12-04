@@ -13,6 +13,7 @@ class SPSearchField extends StatelessWidget {
     required this.onSearch,
     this.onChanged,
     this.readOnly = false,
+    this.autofocus = false,
     this.trailingButton = false,
     this.buttonTooltip,
     this.buttonKey,
@@ -22,7 +23,7 @@ class SPSearchField extends StatelessWidget {
   final TextEditingController controller;
   final String hintText;
   final ValueChanged<String>? onSearch, onChanged;
-  final bool readOnly, trailingButton;
+  final bool readOnly, autofocus, trailingButton;
   final String? buttonTooltip;
   final Key? buttonKey;
   final TextInputType keyboardType;
@@ -50,6 +51,7 @@ class SPSearchField extends StatelessWidget {
       inputFormatters: [FilteringTextInputFormatter.singleLineFormatter],
       controller: controller,
       readOnly: readOnly,
+      autofocus: autofocus,
       onChanged: onChanged,
       decoration: InputDecoration(
         hintText: hintText,

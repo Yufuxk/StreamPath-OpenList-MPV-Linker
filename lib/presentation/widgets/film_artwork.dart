@@ -323,6 +323,7 @@ class FilmArtwork extends StatefulWidget {
     this.height,
     this.aspectRatio,
     this.borderRadius = 8,
+    this.clipBehavior,
     this.placeholder,
     this.transparent = false,
     this.alignment,
@@ -345,6 +346,7 @@ class FilmArtwork extends StatefulWidget {
   final double? height;
   final double? aspectRatio;
   final double borderRadius;
+  final Clip? clipBehavior;
   final Widget? placeholder;
   final bool transparent;
 
@@ -458,7 +460,9 @@ class _FilmArtworkState extends State<FilmArtwork> {
           );
     final artwork = ClipRRect(
       borderRadius: BorderRadius.circular(widget.borderRadius),
-      clipBehavior: widget.borderRadius == 0 ? Clip.hardEdge : Clip.antiAlias,
+      clipBehavior:
+          widget.clipBehavior ??
+          (widget.borderRadius == 0 ? Clip.hardEdge : Clip.antiAlias),
       child: ColoredBox(
         color: widget.transparent
             ? Colors.transparent

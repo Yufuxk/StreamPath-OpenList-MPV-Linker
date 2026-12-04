@@ -18,6 +18,7 @@ import 'sp_notice.dart';
 import 'film_match_dialog.dart';
 
 enum _WorkAction {
+  details,
   metadata,
   cache,
   watched,
@@ -40,6 +41,7 @@ Future<void> showFilmWorkMenu(
   required Offset position,
   bool refreshing = false,
   String? relationSeriesId,
+  Future<void> Function()? onViewDetails,
   Future<void> Function()? onRefresh,
   Future<void> Function()? onRemove,
 }) async {
@@ -83,6 +85,11 @@ Future<void> showFilmWorkMenu(
       Offset.zero & overlay.size,
     ),
     items: [
+      if (onViewDetails != null)
+        const PopupMenuItem(
+          value: _WorkAction.details,
+          child: SPMenuItemContent(icon: SPIcons.view, child: AppText('查看详情')),
+        ),
       const PopupMenuItem(
         value: _WorkAction.metadata,
         child: SPMenuItemContent(
@@ -176,6 +183,10 @@ Future<void> showFilmWorkMenu(
     ],
   );
   if (!context.mounted || action == null) return;
+  if (action == _WorkAction.details) {
+    await onViewDetails!();
+    return;
+  }
   if (action == _WorkAction.metadata) {
     await showFilmMetadataEditor(
       context,

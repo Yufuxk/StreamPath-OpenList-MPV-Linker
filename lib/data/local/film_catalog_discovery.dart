@@ -852,7 +852,9 @@ String _discoveryChoiceAllowed(String mapping) =>
     ))
 ''';
 
-final _discoverySeriesMembers =
+final _discoverySeriesMembers = _discoverySeriesMembersSql();
+
+String _discoverySeriesMembersSql([String restriction = '']) =>
     '''
   SELECT DISTINCT ('auto:' || c.provider || ':' || c.target) AS series_id,
     c.provider, e.series_label AS name, m.identity AS work_identity
@@ -863,10 +865,11 @@ final _discoverySeriesMembers =
   WHERE c.fact='membership' AND c.qualified=0 AND e.series_label IS NOT NULL
     AND m.scope_key='wholeWork'
     AND (mw.year IS NULL OR m.year IS NULL OR ABS(mw.year-m.year)<=1)
-    AND ${_discoveryChoiceAllowed('m')}
+    AND ${_discoveryChoiceAllowed('m')} $restriction
 ''';
 
 typedef _DiscoveredEdge = ({
+  String anchor,
   FilmRelationWork target,
   FilmRelationType type,
   FilmRelationEvidence evidence,
@@ -876,8 +879,13 @@ Future<List<_DiscoveredEdge>> _discoveredEdges(
   DatabaseExecutor db,
   String anchor,
   String? sourceId,
-  Set<String>? sourceIds,
-) async {
+  Set<String>? sourceIds, {
+  Set<String>? anchors,
+  Set<String>? targets,
+}) async {
+  final identities = anchors ?? {anchor};
+  final anchorSlots = List.filled(identities.length, '?').join(',');
+  final targetSlots = List.filled(targets?.length ?? 0, '?').join(',');
   final rows = await db.rawQuery(
     '''
     WITH pairs AS (
@@ -888,14 +896,18 @@ Future<List<_DiscoveredEdge>> _discoveredEdges(
       FROM film_discovery_mappings a
       JOIN film_discovery_claims c ON c.provider=a.provider AND c.owner=a.external_id
       JOIN film_discovery_mappings b ON b.provider=c.provider AND b.external_id=c.target
-      WHERE a.identity=? AND ${_discoveryChoiceAllowed('a')} AND ${_discoveryChoiceAllowed('b')}
+      WHERE a.identity IN ($anchorSlots)
+      ${targets == null ? '' : 'AND b.identity IN ($targetSlots)'}
+      AND ${_discoveryChoiceAllowed('a')} AND ${_discoveryChoiceAllowed('b')}
       UNION ALL
       SELECT c.*, b.identity,a.identity,b.year,a.year,b.verified,a.verified,
         b.scope_key,a.scope_key,COALESCE(a.mapping_version,b.mapping_version),0
       FROM film_discovery_mappings b
       JOIN film_discovery_claims c ON c.provider=b.provider AND c.target=b.external_id
       JOIN film_discovery_mappings a ON a.provider=c.provider AND a.external_id=c.owner
-      WHERE b.identity=? AND ${_discoveryChoiceAllowed('a')} AND ${_discoveryChoiceAllowed('b')}
+      WHERE b.identity IN ($anchorSlots)
+      ${targets == null ? '' : 'AND a.identity IN ($targetSlots)'}
+      AND ${_discoveryChoiceAllowed('a')} AND ${_discoveryChoiceAllowed('b')}
     ), projected AS (
       SELECT p.*, e.revision,e.checked_at,w.*,
         ${_relationAvailability(sourceId, sourceIds, verified: true)} AS relation_available,
@@ -910,17 +922,19 @@ Future<List<_DiscoveredEdge>> _discoveredEdges(
         AND ${_relationAvailability(null, null, verified: true)}
         AND ${_relationAvailability(sourceId, sourceIds, verified: true, workAlias: 'aw')}
     ), grouped AS (
-      SELECT other_identity, ${_discoveryStrongCount('reason', 'directed')} AS types
-      FROM projected GROUP BY other_identity
+      SELECT anchor_identity, other_identity, ${_discoveryStrongCount('reason', 'directed')} AS types
+      FROM projected GROUP BY anchor_identity, other_identity
     )
     SELECT p.*, CASE WHEN g.types>1 AND p.reason='automatic' THEN 'conflict'
       ELSE p.reason END AS decision
-    FROM projected p JOIN grouped g USING (other_identity)
+    FROM projected p JOIN grouped g USING (anchor_identity, other_identity)
     ORDER BY p.title COLLATE NOCASE, p.other_identity, p.provider,p.owner,p.statement
   ''',
     [
-      anchor,
-      anchor,
+      ...identities,
+      ...?targets,
+      ...identities,
+      ...?targets,
       ..._relationScopeArgs(sourceId, sourceIds),
       ..._relationScopeArgs(sourceId, sourceIds),
     ],
@@ -928,6 +942,7 @@ Future<List<_DiscoveredEdge>> _discoveredEdges(
   return [
     for (final row in rows)
       (
+        anchor: row['anchor_identity'] as String,
         target: _relationWork(row, row['other_identity'] as String),
         type: FilmRelationType.values.byName(row['directed'] as String),
         evidence: (

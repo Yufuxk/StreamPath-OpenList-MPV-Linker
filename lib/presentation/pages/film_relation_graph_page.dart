@@ -1,0 +1,1364 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' as ui show Image, PictureRecorder;
+import 'dart:ui' show ViewFocusEvent, ViewFocusState;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
+
+import '../../data/local/film_catalog_store.dart';
+import '../../data/models/film_catalog_item.dart';
+import '../../data/models/film_relation.dart';
+import '../../data/models/film_relation_graph.dart';
+import '../../data/models/film_watch_state.dart';
+import '../../data/models/media_library_item.dart';
+import '../controllers/film_catalog_controller.dart';
+import '../localization/app_localizations.dart';
+import '../localization/app_text.dart';
+import '../state/app_state.dart';
+import '../theme/glass_tokens.dart';
+import '../widgets/glass_surface.dart';
+import '../widgets/film_detail_back_button.dart';
+import '../widgets/adaptive_film_backdrop.dart';
+import '../widgets/cinematic_states.dart';
+import '../widgets/film_artwork.dart';
+import '../widgets/film_detail_backdrop.dart';
+import '../widgets/film_graph_flight.dart';
+import '../widgets/film_graph_layout.dart';
+import '../widgets/film_library_background.dart';
+import '../widgets/film_relation_data.dart';
+import '../widgets/film_relation_dialog.dart';
+import '../widgets/film_watch_overlay.dart';
+import '../widgets/film_work_menu.dart';
+import '../widgets/sp_controls.dart';
+import '../widgets/sp_icons.dart';
+import '../widgets/sp_menu.dart';
+import '../widgets/sp_notice.dart';
+import '../widgets/sp_search_field.dart';
+import 'film_detail_page.dart';
+
+part 'film_relation_graph_canvas.dart';
+
+enum _GraphCommand {
+  wall,
+  entry,
+  related,
+  members,
+  expand,
+  manage,
+  play,
+  reset,
+}
+
+class FilmRelationGraphPage extends StatefulWidget {
+  const FilmRelationGraphPage({
+    super.key,
+    required this.catalog,
+    required this.onOpenItem,
+    this.anchor,
+    this.initialSeries,
+    this.initialBackdrop,
+    this.onAnchorReady,
+    this.onContinueSelected,
+    this.onContinueMenu,
+  });
+
+  final FilmCatalogController catalog;
+  final FilmWork? anchor;
+  final FilmSeries? initialSeries;
+  final FilmBackdropSnapshot? initialBackdrop;
+  final ValueChanged<Rect?>? onAnchorReady;
+  final Future<void> Function(MediaLibraryItem) onOpenItem;
+  final ValueChanged<MediaLibraryRecord>? onContinueSelected;
+  final void Function(MediaLibraryRecord, Offset)? onContinueMenu;
+
+  @override
+  State<FilmRelationGraphPage> createState() => _FilmRelationGraphPageState();
+}
+
+class _FilmRelationGraphPageState extends State<FilmRelationGraphPage> {
+  static const _focusLimit = 112;
+  static const _edgeLimit = 512;
+  static const _wallBatch = 48;
+  static const _tileExtent = 1664.0;
+  final _tiles =
+      <
+        int,
+        ({
+          Map<String, FilmGraphNode> nodes,
+          Map<String, Offset> positions,
+          List<FilmGraphEdge> edges,
+          List<FilmGraphFolder> folders,
+        })
+      >{};
+  ({int movie, int tv}) _counts = (movie: 0, tv: 0);
+  final _readingTiles = <int>{};
+  final _staleTiles = <int>{};
+  Set<int> _nearby = const {};
+  Rect? _lastViewport;
+  int _wallGeneration = 0;
+  Timer? _tileTimer;
+  int _tilesFor(int total) => total <= 144
+      ? (total == 0 ? 0 : 1)
+      : (total + _wallBatch - 1) ~/ _wallBatch;
+  int get _tileCount => _tilesFor(_counts.movie + _counts.tv);
+
+  Future<List<FilmWork>> _readTileWorks(
+    int index,
+    ({int movie, int tv}) counts,
+    String query,
+    Set<String>? sources,
+  ) async {
+    final total = counts.movie + counts.tv;
+    if (total == 0) return const [];
+    final count = _tilesFor(total);
+    final common = total ~/ count;
+    final remainder = total % count;
+    final start = index * common + (index < remainder ? index : remainder);
+    final length = common + (index < remainder ? 1 : 0);
+    final works = <FilmWork>[];
+    for (var read = 0; read < length; read += _wallBatch) {
+      works.addAll(
+        await _store.filmGraphWallSlice(
+          counts: counts,
+          start: start + read,
+          length: math.min(_wallBatch, length - read),
+          query: query,
+          sourceId: _source,
+          sourceIds: sources,
+        ),
+      );
+    }
+    return works;
+  }
+
+  int get _wallColumns => math.sqrt(_tileCount).ceil();
+  double get _wallStride =>
+      math.max(_tileExtent, _originBounds.longestSide + 32);
+  Size _originBounds = Size.zero;
+  FilmGraphNode? _node(String? id) {
+    return _nodes[id] ??
+        _tiles.values.map((tile) => tile.nodes[id]).nonNulls.firstOrNull ??
+        (id != null && _lastSelectedNode?.identity == id
+            ? _lastSelectedNode
+            : null);
+  }
+
+  final _surface = GlobalKey();
+  final _canvasMotion = _GraphMotion();
+  final _canvasKey = GlobalKey<_GraphCanvasState>();
+  final _search = TextEditingController();
+  final _nodes = <String, FilmGraphNode>{};
+  final _related = <String, FilmGraphNode>{};
+  final _groups = <String, FilmGraphGroup>{};
+  final _layout = <String, Offset>{};
+  Map<String, Offset> _positions = {};
+  List<FilmWork> _wall = const [];
+  List<FilmGraphEdge> _edges = const [];
+  List<FilmGraphGroup> _shownGroups = const [];
+  List<FilmGraphFolder> _folders = const [];
+  late FilmWork? _focus = widget.anchor;
+  late String? _seriesId = widget.initialSeries?.id;
+  List<FilmSeries> _series = const [];
+  String? _selected, _nextRelation, _nextMember, _flying;
+  bool _searchOpen = false;
+  bool _limited = false;
+  bool _configured = false, _loading = false, _failed = false;
+  bool _opening = false, _playing = false, _menu = false;
+  bool _dirty = false, _scopePending = false, _focusView = true;
+  FilmGraphNode? _lastSelectedNode;
+  int _generation = 0, _sceneRevision = 0;
+
+  String _query = '';
+  Set<String>? _sources;
+  Timer? _refresh;
+
+  FilmCatalogStore get _store => widget.catalog.store;
+  String? get _source => widget.catalog.sourceId;
+  bool get _busy => _loading || _opening || _menu;
+  String get _layoutScope =>
+      _scopeOf(_focusView ? _focus : null, _seriesId, _wall);
+
+  @override
+  void initState() {
+    super.initState();
+    _store.filmRelationChanges.addListener(_relationChanged);
+    _store.dataChanges.addListener(_dataChanged);
+  }
+
+  void _relationChanged() {
+    _dataChanged();
+  }
+
+  void _dataChanged() {
+    _dirty = true;
+    _refresh?.cancel();
+    _refresh = Timer(const Duration(milliseconds: 80), _flush);
+  }
+
+  void _flush() {
+    if (!_dirty ||
+        !_configured ||
+        _busy ||
+        (_canvasKey.currentState?.moving ?? false) ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    _dirty = false;
+    unawaited(_load(refresh: true));
+  }
+
+  @override
+  void dispose() {
+    ++_generation;
+    _store.filmRelationChanges.removeListener(_relationChanged);
+    _store.dataChanges.removeListener(_dataChanged);
+    _refresh?.cancel();
+    _tileTimer?.cancel();
+    _search.dispose();
+    _canvasMotion.dispose();
+    super.dispose();
+  }
+
+  void _configure(Set<String>? sources) {
+    if (_configured && setEquals(sources, _sources)) return;
+    _configured = true;
+    _sources = sources;
+    _lastSelectedNode = null;
+    if (_nodes.isNotEmpty) _selected = null;
+    _scopePending = false;
+    _canvasKey.currentState?.cancel();
+    unawaited(_load());
+  }
+
+  Future<void> _load({
+    bool refresh = false,
+    bool extend = false,
+    bool members = false,
+    bool relations = false,
+  }) async {
+    final generation = ++_generation;
+    final focus = _focusView ? _focus : null;
+    final sources = _sources;
+    final seriesId = _seriesId;
+    final query = _query;
+    final previousTileCount = _tileCount;
+    final previousStride = _wallStride;
+    ++_wallGeneration;
+    final related = <String, FilmGraphNode>{if (extend) ..._related};
+    final groups = <String, FilmGraphGroup>{if (extend) ..._groups};
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
+    try {
+      final counts = extend
+          ? _counts
+          : await _store.filmGraphWallSize(
+              query: query,
+              sourceId: _source,
+              sourceIds: sources,
+            );
+      if (!mounted || generation != _generation) return;
+      final wall = extend
+          ? _wall
+          : await _readTileWorks(0, counts, query, sources);
+      final neighborhood = focus == null
+          ? null
+          : await _store.filmGraphNeighborhood(
+              focus.identity,
+              seriesId: seriesId,
+              sourceId: _source,
+              sourceIds: sources,
+              directOnly: seriesId == null,
+              afterMember: members ? _nextMember : null,
+              afterRelation: relations ? _nextRelation : null,
+              loadMembers: !extend || members,
+              loadRelations: !extend || relations,
+            );
+      if (!mounted || generation != _generation) return;
+      final available = focus == null
+          ? null
+          : await _store.availableRelationWork(
+              focus.identity,
+              sourceId: _source,
+              sourceIds: sources,
+            );
+      if (focus != null && (available != null || sources?.isNotEmpty == true)) {
+        related[focus.identity] = FilmGraphNode(
+          FilmRelationWork(
+            focus.identity,
+            available ?? focus,
+            available: available != null,
+          ),
+        );
+      }
+      if (refresh && focus != null) {
+        final retained = await _store.refreshFilmGraphNodes(
+          _related.values.where((node) => node.identity != focus.identity),
+          sourceId: _source,
+          sourceIds: sources,
+        );
+        for (final node in retained) {
+          related[node.identity] = node;
+        }
+      }
+      if (neighborhood != null) {
+        for (final node in neighborhood.nodes) {
+          if (related.length < _focusLimit ||
+              related.containsKey(node.identity)) {
+            related[node.identity] = node;
+          }
+        }
+        if (neighborhood.group case final group?) {
+          final id = group.series.id;
+          groups[id] = (
+            series: group.series,
+            members: {...?groups[id]?.members, ...group.members},
+          );
+        }
+      }
+      final candidates = {
+        for (final work in wall)
+          work.identity: FilmGraphNode(
+            FilmRelationWork(work.identity, work, available: true),
+          ),
+        ...related,
+      };
+      if (sources?.isEmpty == true) candidates.clear();
+      final identities = candidates.keys.toSet();
+      final edges = await _store.filmGraphEdges(
+        identities,
+        sourceId: _source,
+        sourceIds: sources,
+      );
+      final wallGroups = await _store.filmGraphGroups(
+        identities,
+        sourceId: _source,
+        sourceIds: sources,
+      );
+      if (refresh && focus != null) {
+        final attached = {focus.identity};
+        var previousLength = 0;
+        while (previousLength != attached.length) {
+          previousLength = attached.length;
+          for (final edge in edges) {
+            if (attached.contains(edge.from) || attached.contains(edge.to)) {
+              attached.addAll([edge.from, edge.to]);
+            }
+          }
+          for (final group in [...wallGroups, ...groups.values]) {
+            if (group.members.any(attached.contains)) {
+              attached.addAll(group.members);
+            }
+          }
+        }
+        related.removeWhere((id, _) => !attached.contains(id));
+        final wallIds = wall.map((work) => work.identity).toSet();
+        candidates.removeWhere(
+          (id, _) => !wallIds.contains(id) && !related.containsKey(id),
+        );
+        for (final group in wallGroups) {
+          if (_groups.containsKey(group.series.id) &&
+              group.members.any(attached.contains)) {
+            groups[group.series.id] = group;
+          }
+        }
+      }
+      final saved = await _store.filmGraphPositions(
+        _scopeOf(focus, seriesId, wall),
+      );
+      if (!mounted || generation != _generation) return;
+      _related
+        ..clear()
+        ..addAll(related);
+      _groups
+        ..clear()
+        ..addAll(groups);
+      _wall = wall;
+      _counts = counts;
+      if (neighborhood != null) {
+        _series = neighborhood.series;
+        if (!extend || relations) _nextRelation = neighborhood.nextRelation;
+        if (!extend || members) _nextMember = neighborhood.nextMember;
+      }
+      final allGroups = {for (final item in wallGroups) item.series.id: item};
+      for (final item in groups.values) {
+        final id = item.series.id;
+        allGroups[id] = (
+          series: item.series,
+          members: {...?allGroups[id]?.members, ...item.members},
+        );
+      }
+      final keep = refresh || extend;
+      final previous = _canvasKey.currentState?.positions ?? _positions;
+      final focusId = focus?.identity;
+      final visible = edges.where(
+        (edge) =>
+            candidates.containsKey(edge.from) &&
+            candidates.containsKey(edge.to),
+      );
+      final orderedEdges = [
+        ...visible.where((edge) => edge.from == focusId || edge.to == focusId),
+        ...visible.where((edge) => edge.from != focusId && edge.to != focusId),
+      ];
+      _edges = orderedEdges.take(_edgeLimit).toList();
+      _shownGroups = [
+        for (final id in groups.keys) allGroups[id]!,
+        ...allGroups.values.where(
+          (group) => !groups.containsKey(group.series.id),
+        ),
+      ].take(16).toList();
+      _limited =
+          allGroups.length > 16 ||
+          edges.length > _edgeLimit ||
+          related.length >= _focusLimit;
+      final layout = layoutFilmGraph(
+        candidates.keys,
+        _edges,
+        _shownGroups,
+        anchor: focus?.identity,
+        preferredSeries: seriesId,
+      );
+      _folders = layout.folders;
+      _layout
+        ..clear()
+        ..addAll(layout.positions);
+      _positions = Map.of(layout.positions);
+      final preferred = {
+        for (final entry in saved.entries)
+          entry.key: Offset(entry.value.$1, entry.value.$2),
+        if (keep) ...previous,
+      };
+      for (final entry in preferred.entries) {
+        final id = entry.key;
+        final rect = filmGraphPosterRect(entry.value).inflate(10);
+        if (_positions.containsKey(id) &&
+            filmGraphCanPlace(id, entry.value, _folders) &&
+            !_positions.entries.any(
+              (e) => e.key != id && rect.overlaps(filmGraphPosterRect(e.value)),
+            )) {
+          _positions[id] = entry.value;
+        }
+      }
+      _nodes
+        ..clear()
+        ..addAll(candidates);
+      if (_selected != null && _node(_selected) == null ||
+          _selected == null && focus != null && !keep) {
+        _selected = _nodes.containsKey(focus?.identity)
+            ? focus!.identity
+            : null;
+      }
+      _originBounds = _boundsOf(_positions, _folders).size;
+      _staleTiles.clear();
+      if (keep &&
+          previousTileCount == _tileCount &&
+          previousStride == _wallStride) {
+        _staleTiles.addAll(_tiles.keys);
+      } else {
+        _tiles.clear();
+        _nearby = const {};
+      }
+      _readingTiles.clear();
+      if (!keep) {
+        _lastViewport = null;
+        ++_sceneRevision;
+      }
+      if (_lastViewport case final viewport?) _scheduleTiles(viewport);
+    } on Exception catch (error) {
+      debugPrint('Film graph load failed: ${error.runtimeType}');
+      if (mounted && generation == _generation) _failed = true;
+    } finally {
+      if (mounted && generation == _generation) {
+        setState(() => _loading = false);
+        if (widget.onAnchorReady case final ready?) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && generation == _generation) {
+              ready(
+                focus == null
+                    ? null
+                    : _canvasKey.currentState?.posterBounds(focus.identity),
+              );
+            }
+          });
+        }
+        _flush();
+      }
+    }
+  }
+
+  String _scopeOf(FilmWork? focus, String? series, List<FilmWork> wall) =>
+      'wall3:${_source ?? ''}:${focus != null ? (series ?? 'direct:${focus.identity}') : 'wall:${wall.firstOrNull?.id ?? 0}:$_query'}';
+
+  Rect _boundsOf(Map<String, Offset> positions, List<FilmGraphFolder> folders) {
+    var bounds = Rect.zero;
+    for (final point in positions.values) {
+      bounds = bounds.expandToInclude(filmGraphPosterRect(point));
+    }
+    for (final folder in folders) {
+      bounds = bounds.expandToInclude(folder.bounds);
+    }
+    return bounds;
+  }
+
+  List<Rect> get _wallAreas {
+    if (_tileCount <= 1) return const [];
+    final columns = _wallColumns;
+    final stride = _wallStride;
+    final full = _tileCount ~/ columns;
+    final partial = _tileCount % columns;
+    final nearbyView = _lastViewport?.inflate(160);
+    Rect area(int firstRow, int endRow, int width) {
+      double? right, bottom;
+      for (final entry in _tiles.entries) {
+        final row = entry.key ~/ columns, col = entry.key % columns;
+        if (row < firstRow ||
+            row >= endRow ||
+            col >= width ||
+            entry.value.positions.isEmpty) {
+          continue;
+        }
+        final cell = Rect.fromLTWH(col * stride, row * stride, stride, stride);
+        if (nearbyView?.overlaps(cell) != true) continue;
+        final bounds = _boundsOf(entry.value.positions, entry.value.folders);
+        if (col == width - 1) {
+          right = math.max(right ?? 0, bounds.right);
+        }
+        if (row == endRow - 1) {
+          bottom = math.max(bottom ?? 0, bounds.bottom);
+        }
+      }
+      return Rect.fromLTRB(
+        0,
+        firstRow * stride,
+        right ?? width * stride,
+        bottom ?? endRow * stride,
+      );
+    }
+
+    return [
+      area(0, full, columns),
+      if (partial > 0) area(full, full + 1, partial),
+    ];
+  }
+
+  void _scheduleTiles(Rect viewport) {
+    _lastViewport = viewport;
+    if (_tileCount <= 1 || _tileTimer?.isActive == true) return;
+    _tileTimer = Timer(const Duration(milliseconds: 35), _updateTiles);
+  }
+
+  void _updateTiles() {
+    if (_loading || _lastViewport == null || _tileCount <= 1) return;
+    final stride = _wallStride;
+    final columns = _wallColumns;
+    final viewport = _lastViewport!.inflate(420);
+    final left = math.max(0, (viewport.left / stride).floor());
+    final right = math.min(columns - 1, (viewport.right / stride).floor());
+    final top = math.max(0, (viewport.top / stride).floor());
+    final bottom = math.min(
+      (_tileCount - 1) ~/ columns,
+      (viewport.bottom / stride).floor(),
+    );
+    final wanted = <int>{
+      for (var row = top; row <= bottom; row++)
+        for (var col = left; col <= right; col++)
+          if (row * columns + col > 0 && row * columns + col < _tileCount)
+            row * columns + col,
+    };
+    if (!setEquals(wanted, _nearby)) {
+      _nearby = wanted;
+      final stale = _tiles.keys.where((key) => !wanted.contains(key)).toList();
+      if (stale.isNotEmpty) {
+        setState(() {
+          for (final key in stale) {
+            _tiles.remove(key);
+            _staleTiles.remove(key);
+          }
+        });
+      }
+    }
+    if (_readingTiles.isNotEmpty) return;
+    final missing = wanted
+        .where(
+          (index) => !_tiles.containsKey(index) || _staleTiles.contains(index),
+        )
+        .firstOrNull;
+    if (missing != null) unawaited(_loadTile(missing));
+  }
+
+  Future<void> _loadTile(int index) async {
+    final generation = _wallGeneration;
+    final sources = _sources;
+    final stride = _wallStride;
+    final columns = _wallColumns;
+    _readingTiles.add(index);
+    var continuation = true;
+    try {
+      final works = await _readTileWorks(index, _counts, _query, sources);
+      if (!mounted ||
+          generation != _wallGeneration ||
+          !_nearby.contains(index)) {
+        return;
+      }
+      final nodes = {
+        for (final work in works)
+          if (!_nodes.containsKey(work.identity))
+            work.identity: FilmGraphNode(
+              FilmRelationWork(work.identity, work, available: true),
+            ),
+      };
+      final ids = nodes.keys.toSet();
+      final near = <String>{
+        ...ids,
+        ..._nodes.keys,
+        for (final tile in _tiles.values) ...tile.nodes.keys,
+      };
+      final (edges, groups) = await (
+        _store.filmGraphEdges(
+          ids,
+          nearby: near,
+          sourceId: _source,
+          sourceIds: sources,
+        ),
+        _store.filmGraphGroups(ids, sourceId: _source, sourceIds: sources),
+      ).wait;
+      final layout = layoutFilmGraph(
+        ids,
+        edges,
+        groups,
+        wallWidth: stride - 76,
+      );
+      final offset = Offset(
+        (index % columns) * stride,
+        (index ~/ columns) * stride,
+      );
+      final saved = await _store.filmGraphPositions(
+        '$_layoutScope:tile:$index',
+      );
+      if (!mounted ||
+          generation != _wallGeneration ||
+          !_nearby.contains(index)) {
+        return;
+      }
+      final positions = layout.positions.map(
+        (id, point) => MapEntry(id, point + offset),
+      );
+      final folders = [
+        for (final folder in layout.folders)
+          (
+            series: folder.series,
+            members: folder.members,
+            bounds: folder.bounds.shift(offset),
+          ),
+      ];
+      for (final entry in saved.entries) {
+        final point = Offset(entry.value.$1, entry.value.$2);
+        final rect = filmGraphPosterRect(point);
+        if (positions.containsKey(entry.key) &&
+            (offset & Size.square(stride)).contains(rect.topLeft) &&
+            rect.right <= offset.dx + stride &&
+            rect.bottom <= offset.dy + stride &&
+            filmGraphCanPlace(entry.key, point, folders) &&
+            !positions.entries.any(
+              (item) =>
+                  item.key != entry.key &&
+                  rect.inflate(10).overlaps(filmGraphPosterRect(item.value)),
+            )) {
+          positions[entry.key] = point;
+        }
+      }
+      setState(() {
+        _tiles[index] = (
+          nodes: nodes,
+          positions: positions,
+          edges: edges,
+          folders: folders,
+        );
+        _staleTiles.remove(index);
+        if (_selected case final id?) {
+          if (nodes[id] case final selected?) _lastSelectedNode = selected;
+        }
+      });
+    } on Exception catch (error) {
+      debugPrint('Film graph tile failed: ${error.runtimeType}');
+      continuation = false;
+      if (mounted && generation == _wallGeneration) {
+        setState(() => _failed = true);
+      }
+    } finally {
+      if (mounted && generation == _wallGeneration) {
+        _readingTiles.remove(index);
+        if (continuation) _updateTiles();
+      }
+    }
+  }
+
+  void _wallSearch(String value) {
+    if (_opening || _menu) return;
+    _canvasKey.currentState?.cancel();
+    _query = value.trim();
+    if (_query.isEmpty) _search.clear();
+    _focusView = false;
+    _selected = null;
+    _lastSelectedNode = null;
+    unawaited(_load());
+  }
+
+  void _showFocus(FilmWork work, {FilmSeries? series}) {
+    _canvasKey.currentState?.cancel();
+    _focusView = true;
+    _focus = work;
+    _seriesId = series?.id;
+    _selected = work.identity;
+    _lastSelectedNode = null;
+    _query = '';
+    _search.clear();
+    unawaited(_load());
+  }
+
+  void _showGroup(FilmSeries series) {
+    _canvasKey.currentState?.cancel();
+    _seriesId = series.id;
+    _nextMember = null;
+    unawaited(_load(extend: true, members: true));
+  }
+
+  void _notice(String message) => ScaffoldMessenger.of(
+    context,
+  ).showSnackBar(SPNotice(content: AppText(message)));
+
+  Future<void> _savePosition(String id, Offset? position) async {
+    final tile = _tiles.entries
+        .where((entry) => entry.value.nodes.containsKey(id))
+        .firstOrNull;
+    final scope = tile == null
+        ? _layoutScope
+        : '$_layoutScope:tile:${tile.key}';
+    final saved = await widget.catalog.run(
+      () => _store.saveFilmGraphPosition(
+        scope,
+        id,
+        position == null ? null : (position.dx, position.dy),
+      ),
+      clearError: false,
+    );
+    if (!saved && mounted) _notice('无法保存图谱布局');
+  }
+
+  Future<void> _restore() async {
+    _canvasKey.currentState?.cancel();
+    final scope = _layoutScope;
+    final tiles = _tiles.keys.toList();
+    await _savePosition('', null);
+    for (final index in tiles) {
+      await _store.saveFilmGraphPosition('$scope:tile:$index', '', null);
+    }
+    if (!mounted || scope != _layoutScope) return;
+    setState(() {
+      _positions = Map.of(_layout);
+      _tiles.clear();
+      _readingTiles.clear();
+      ++_wallGeneration;
+    });
+    _updateTiles();
+  }
+
+  Future<FilmWork?> _available(FilmGraphNode node) =>
+      _store.availableRelationWork(
+        node.identity,
+        sourceId: _source,
+        sourceIds: activeFilmRelationSources(context.read<AppState?>()),
+        verified: node.verified,
+      );
+
+  Future<FilmWork?> _checked(FilmGraphNode node) async {
+    FilmWork? work;
+    final success = await widget.catalog.run(() async {
+      work = await _available(node);
+    }, clearError: false);
+    if (!mounted) return null;
+    if (!success || work == null) _notice('当前来源不可用');
+    return success ? work : null;
+  }
+
+  String? _groupOf(String id) {
+    final groups = _shownGroups.where((group) => group.members.contains(id));
+    return groups
+            .where((group) => group.series.id == _seriesId)
+            .firstOrNull
+            ?.series
+            .id ??
+        [..._folders, for (final tile in _tiles.values) ...tile.folders]
+            .where((folder) => folder.members.contains(id))
+            .firstOrNull
+            ?.series
+            .id ??
+        groups.firstOrNull?.series.id;
+  }
+
+  Future<void> _showMenu(String id, Offset position) async {
+    if (_opening || _menu || _scopePending) return;
+    final node = _node(id);
+    if (node == null) return;
+    setState(() => _menu = true);
+    try {
+      final work = await _checked(node);
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (work == null) {
+        final overlay =
+            Overlay.of(context).context.findRenderObject()! as RenderBox;
+        await showSPMenu<int>(
+          context: context,
+          position: RelativeRect.fromSize(
+            overlay.globalToLocal(position) & Size.zero,
+            overlay.size,
+          ),
+          items: const [
+            PopupMenuItem(enabled: false, child: AppText('查看详情')),
+            PopupMenuItem(enabled: false, child: AppText('当前来源不可用')),
+          ],
+        );
+        return;
+      }
+      var open = false;
+      await showFilmWorkMenu(
+        context,
+        catalog: widget.catalog,
+        work: work,
+        position: position,
+        relationSeriesId: _groupOf(id),
+        onViewDetails: () async {
+          open = true;
+        },
+      );
+      if (mounted && open) {
+        _menu = false;
+        await _open(id);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _menu = false);
+        _flush();
+      }
+    }
+  }
+
+  Future<void> _manage(FilmGraphNode node) async {
+    if (_busy || _scopePending) return;
+    setState(() => _menu = true);
+    try {
+      final work = await _checked(node);
+      if (!mounted ||
+          work == null ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      await showFilmRelationDialog(
+        context,
+        catalog: widget.catalog,
+        work: work,
+        seriesId: _groupOf(node.identity),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _menu = false);
+        _flush();
+      }
+    }
+  }
+
+  Future<void> _play(FilmGraphNode node) async {
+    if (_playing || _opening || _scopePending) return;
+    _playing = true;
+    try {
+      final work = await _checked(node);
+      if (!mounted ||
+          work == null ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      await playRecommendedFilmWork(
+        context,
+        catalog: widget.catalog,
+        work: work,
+        onOpenItem: widget.onOpenItem,
+        verified: node.verified,
+      );
+    } finally {
+      _playing = false;
+    }
+  }
+
+  Future<void> _open(String id) async {
+    if (_opening || _menu || _scopePending) return;
+    final node = _node(id);
+    if (node == null) return;
+    _canvasKey.currentState?.cancel();
+    setState(() => _opening = true);
+    try {
+      final work = await _checked(node);
+      if (!mounted ||
+          work == null ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      final canvas = _canvasKey.currentState;
+      final surface = _surface.currentContext?.findRenderObject() as RenderBox?;
+      final cover = canvas?.posterBounds(id);
+      if (surface == null || cover == null) return;
+      final file = widget.catalog.images.knownFile(work.posterPath, 'w342');
+      final candidate = file == null ? null : filmArtworkProvider(file);
+      ImageProvider<Object>? readyImage;
+      if (candidate != null) {
+        final key = await candidate.obtainKey(ImageConfiguration.empty);
+        if (!mounted) return;
+        final status = PaintingBinding.instance.imageCache.statusForKey(key);
+        if (!status.pending && (status.live || status.keepAlive)) {
+          readyImage = candidate;
+        }
+      }
+      final ready = Completer<void>();
+      FilmSeries? returnSeries;
+      FilmWork? returnFocus;
+      await openFilmGraphFlight(
+        context,
+        scissor: surface.localToGlobal(Offset.zero) & surface.size,
+        source: cover,
+        image: readyImage,
+        ready: ready.future,
+        title: work.title,
+        revalidate: () async => mounted && await _available(node) != null,
+        returnToOrigin: id == widget.anchor?.identity,
+        returnTarget: () => canvas?.posterBounds(id),
+        onFlying: (active) {
+          if (mounted) setState(() => _flying = active ? id : null);
+        },
+        detailBuilder: (_, back) => FilmDetailPage(
+          catalog: widget.catalog,
+          workId: work.id,
+          initialWork: work,
+          onGraphDetailReady: () {
+            if (!ready.isCompleted) ready.complete();
+          },
+          onOpenItem: widget.onOpenItem,
+          onContinueSelected: widget.onContinueSelected,
+          onContinueMenu: widget.onContinueMenu,
+          onShowRelationGraph: (work, series) {
+            returnFocus = work;
+            returnSeries = series;
+            back();
+          },
+        ),
+      );
+      if (mounted && returnFocus != null) {
+        _showFocus(returnFocus!, series: returnSeries);
+      }
+    } on Exception catch (error) {
+      debugPrint('Film graph navigation failed: ${error.runtimeType}');
+      if (mounted) _notice('当前来源不可用');
+    } finally {
+      if (mounted) {
+        setState(() => _opening = false);
+        _flush();
+      }
+    }
+  }
+
+  void _locateEntry() {
+    final anchor = widget.anchor;
+    if (anchor == null) return;
+    if (_node(anchor.identity) == null) {
+      _showFocus(anchor, series: widget.initialSeries);
+      return;
+    }
+    setState(() => _selected = anchor.identity);
+    _canvasKey.currentState?.center(anchor.identity);
+  }
+
+  void _runCommand(Object command) {
+    if (!mounted || _busy) return;
+    if (command case final FilmSeries series) {
+      _showGroup(series);
+      return;
+    }
+    final selected = _node(_selected);
+    switch (command as _GraphCommand) {
+      case _GraphCommand.wall:
+        _wallSearch('');
+      case _GraphCommand.entry:
+        _locateEntry();
+      case _GraphCommand.related:
+        if (selected?.work case final work?) _showFocus(work);
+      case _GraphCommand.members:
+        unawaited(_load(extend: true, members: true));
+      case _GraphCommand.expand:
+        unawaited(_load(extend: true, relations: true));
+      case _GraphCommand.manage:
+        if (selected != null) unawaited(_manage(selected));
+      case _GraphCommand.play:
+        if (selected != null) unawaited(_play(selected));
+      case _GraphCommand.reset:
+        unawaited(_restore());
+    }
+  }
+
+  String _relationshipTooltip(String id) {
+    final text = context.l10n;
+    final descriptions = <String>{
+      for (final edge in _edges.where(
+        (edge) => edge.from == id || edge.to == id,
+      ))
+        [
+          text.text(
+            edge.from == id ? edge.type.label : edge.type.reverse.label,
+          ),
+          if (edge.manual) text.text('手动关联作品'),
+          for (final provider in edge.providers)
+            switch (provider) {
+              'wikidata' => 'Wikidata',
+              'bangumi' => 'Bangumi',
+              _ => provider,
+            },
+        ].join(' · '),
+    };
+    return descriptions.isEmpty ? text.text('查看关联') : descriptions.join('\n');
+  }
+
+  List<PopupMenuEntry<Object>> _commands() {
+    final selected = _node(_selected);
+    PopupMenuItem<Object> item(
+      _GraphCommand value,
+      IconData icon,
+      String name, {
+      bool enabled = true,
+    }) => PopupMenuItem(
+      value: value,
+      enabled: enabled,
+      child: SPMenuItemContent(icon: icon, child: AppText(name)),
+    );
+    return [
+      item(_GraphCommand.wall, SPIcons.apps, '全部作品'),
+      if (widget.anchor != null)
+        item(_GraphCommand.entry, Icons.my_location, '定位入口作品'),
+      if (selected?.work != null)
+        PopupMenuItem<Object>(
+          value: _GraphCommand.related,
+          child: Tooltip(
+            message: _relationshipTooltip(selected!.identity),
+            child: const SPMenuItemContent(
+              icon: SPIcons.link,
+              child: AppText('查看关联'),
+            ),
+          ),
+        ),
+      if (selected?.target.available == true) ...[
+        item(_GraphCommand.play, Icons.play_arrow_rounded, '播放'),
+        item(_GraphCommand.manage, Icons.settings_outlined, '管理作品关联'),
+      ],
+      if (_focusView && _nextMember != null)
+        item(
+          _GraphCommand.members,
+          SPIcons.add,
+          '展开更多成员',
+          enabled: _related.length < _focusLimit,
+        ),
+      if (_focusView && _nextRelation != null)
+        item(
+          _GraphCommand.expand,
+          SPIcons.link,
+          '展开更多关联',
+          enabled: _related.length < _focusLimit,
+        ),
+      if (_focusView &&
+          _series.isNotEmpty &&
+          (_series.length > 1 || _seriesId == null))
+        for (final series in _series)
+          PopupMenuItem<Object>(
+            value: series,
+            child: SPMenuItemContent(
+              icon: series.id == _seriesId
+                  ? Icons.check_rounded
+                  : SPIcons.library,
+              child: Text(series.name, overflow: TextOverflow.ellipsis),
+            ),
+          ),
+      if (_nodes.isNotEmpty) ...[
+        const PopupMenuDivider(),
+        item(_GraphCommand.reset, SPIcons.restore, '恢复图谱布局'),
+      ],
+    ];
+  }
+
+  Widget _button(IconData icon, String label, VoidCallback? onPressed) =>
+      IconButton(
+        icon: Icon(icon, size: 19),
+        tooltip: context.l10n.text(label),
+        onPressed: onPressed,
+        constraints: const BoxConstraints.tightFor(width: 39, height: 39),
+        style: const ButtonStyle(
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          padding: WidgetStatePropertyAll(EdgeInsets.zero),
+        ),
+      );
+
+  Widget _viewButton(IconData icon, String label, VoidCallback? onPressed) =>
+      Tooltip(
+        message: context.l10n.text(label),
+        child: SizedBox(
+          width: 34,
+          child: SPButton(
+            kind: SPButtonKind.subtle,
+            minimumHeight: 32,
+            padding: EdgeInsets.zero,
+            onPressed: onPressed,
+            label: Icon(icon, size: 15),
+          ),
+        ),
+      );
+
+  Widget _floating(Widget content, {double radius = 13}) {
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      color: colors.surface.withValues(alpha: .90),
+      elevation: 2,
+      shadowColor: Colors.black.withValues(alpha: .22),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(radius),
+        side: BorderSide(color: colors.outlineVariant.withValues(alpha: .5)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: content,
+    );
+  }
+
+  List<Widget> _controls(double topInset) => [
+    Positioned(
+      top: topInset + 2,
+      left: 4,
+      child: IgnorePointer(
+        ignoring: _opening,
+        child: FilmDetailBackButton(scrollController: _canvasMotion),
+      ),
+    ),
+    Positioned(
+      top: topInset + 14,
+      right: 14,
+      child: _floating(
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _button(
+              _searchOpen ? SPIcons.close : SPIcons.search,
+              '搜索库内作品',
+              _opening
+                  ? null
+                  : () => setState(() => _searchOpen = !_searchOpen),
+            ),
+            IgnorePointer(
+              ignoring: _busy,
+              child: SizedBox.square(
+                dimension: 39,
+                child: SPPopupMenuButton<Object>(
+                  icon: const Icon(SPIcons.more, size: 19),
+                  tooltip: context.l10n.text('更多操作'),
+                  itemBuilder: (_) => _commands(),
+                  onSelected: _runCommand,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+    if (_searchOpen)
+      Positioned(
+        top: topInset + 64,
+        right: 14,
+        child: _floating(
+          SizedBox(
+            width: 245,
+            height: 43,
+            child: SPSearchField(
+              controller: _search,
+              hintText: context.l10n.text('搜索库内作品'),
+              autofocus: true,
+              onSearch: (value) {
+                setState(() => _searchOpen = false);
+                _wallSearch(value);
+              },
+            ),
+          ),
+        ),
+      ),
+
+    if (_nodes.isNotEmpty)
+      Positioned(
+        bottom: 14,
+        right: 14,
+        child: _floating(
+          Padding(
+            padding: const EdgeInsets.all(3),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _viewButton(
+                  SPIcons.remove,
+                  '缩小',
+                  _busy ? null : () => _canvasKey.currentState?.zoom(1 / 1.2),
+                ),
+                _viewButton(
+                  SPIcons.add,
+                  '放大',
+                  _busy ? null : () => _canvasKey.currentState?.zoom(1.2),
+                ),
+                SizedBox(
+                  height: 16,
+                  child: VerticalDivider(
+                    width: 7,
+                    thickness: 1,
+                    color: Theme.of(context).colorScheme.outlineVariant,
+                  ),
+                ),
+                _viewButton(
+                  SPIcons.fitPage,
+                  '适应全图',
+                  _busy ? null : () => _canvasKey.currentState?.fit(),
+                ),
+                _viewButton(
+                  SPIcons.location,
+                  '定位所选作品',
+                  _busy || _selected == null
+                      ? null
+                      : () => _canvasKey.currentState?.center(_selected!),
+                ),
+              ],
+            ),
+          ),
+          radius: 9,
+        ),
+      ),
+    if (_failed || _limited)
+      Positioned(
+        top: topInset + 64,
+        left: 14,
+        child: _floating(
+          _failed
+              ? TextButton(
+                  onPressed: _busy ? null : () => _load(refresh: true),
+                  child: const AppText('重试'),
+                )
+              : Tooltip(
+                  message: context.l10n.text('部分关联可在子图中继续查看'),
+                  child: const Padding(
+                    padding: EdgeInsets.all(10),
+                    child: Icon(SPIcons.info, size: 18),
+                  ),
+                ),
+        ),
+      ),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final sources = context.select<AppState?, Set<String>?>(
+      activeFilmRelationSources,
+    );
+    if (!_configured || !setEquals(_sources, sources)) {
+      _scopePending = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _configure(sources);
+      });
+    }
+    final anchor = widget.anchor;
+    final nodes = {..._nodes, for (final tile in _tiles.values) ...tile.nodes};
+    final edges = [..._edges, for (final tile in _tiles.values) ...tile.edges];
+    final backdrop = _node(_selected)?.work ?? anchor ?? _wall.firstOrNull;
+    return PopScope(
+      canPop: !_opening,
+      child: Scaffold(
+        body: SizedBox.expand(
+          key: _surface,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              IgnorePointer(
+                child: RepaintBoundary(
+                  child: backdrop == null
+                      ? FilmLibraryBackground(
+                          cache: widget.catalog.images,
+                          file: widget.catalog.backgroundFile,
+                          revision: widget.catalog.backgroundRevision,
+                        )
+                      : FilmDetailBackdrop(
+                          catalog: widget.catalog,
+                          workId: backdrop.id,
+                          path: backdrop.backdropPath ?? backdrop.posterPath,
+                          style: FilmBackdropStyle.graph,
+                          fadeFirstFrame: true,
+                          initialFrame: widget.initialBackdrop,
+                        ),
+                ),
+              ),
+              ColoredBox(
+                color: Theme.of(
+                  context,
+                ).colorScheme.surface.withValues(alpha: .16),
+              ),
+              _GraphCanvas(
+                key: _canvasKey,
+                catalog: widget.catalog,
+                nodes: nodes,
+                edges: edges,
+                wallAreas: _wallAreas,
+                folders: [
+                  ..._folders,
+                  for (final tile in _tiles.values) ...tile.folders,
+                ],
+                motion: _canvasMotion,
+                positions: {
+                  ..._positions,
+                  for (final tile in _tiles.values) ...tile.positions,
+                },
+                onViewport: _scheduleTiles,
+                selected: _selected,
+                anchor: anchor?.identity,
+                sources: sources,
+                revision: _sceneRevision,
+                blocked: _opening || _menu || _scopePending,
+                flying: _flying,
+                onSelected: (id) {
+                  if (_selected == id) return;
+                  setState(() {
+                    _selected = id;
+                    _lastSelectedNode = id == null ? null : nodes[id];
+                  });
+                },
+                onOpen: _open,
+                onMenu: _showMenu,
+                onSettled: (id, point) => _savePosition(id, point),
+                onIdle: _flush,
+              ),
+              if (_nodes.isEmpty)
+                Center(
+                  child: _loading || !_configured
+                      ? const AppText('正在读取作品关联…')
+                      : ImmersiveEmptyState(
+                          icon: SPIcons.link,
+                          title: _failed ? '无法读取作品关联' : '没有符合条件的作品',
+                        ),
+                ),
+              ..._controls(MediaQuery.paddingOf(context).top),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

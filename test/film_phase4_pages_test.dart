@@ -317,6 +317,18 @@ void main() {
       await settle(tester);
       final source = find.byKey(const ValueKey('film-root-filter'));
       expect(source, findsOneWidget);
+      if (language == AppLanguage.simplifiedChinese) {
+        final graph = find.byTooltip('影视图谱');
+        final search = find.byKey(const ValueKey('film-library-search'));
+        expect(
+          tester.getRect(search).contains(tester.getCenter(graph)),
+          isTrue,
+        );
+        expect(
+          tester.getCenter(find.text('待整理')).dy,
+          closeTo(tester.getCenter(source).dy, 1),
+        );
+      }
       sourceElement ??= tester.element(source);
       expect(tester.element(source), same(sourceElement));
       expect(
