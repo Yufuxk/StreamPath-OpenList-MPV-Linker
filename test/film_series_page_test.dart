@@ -57,6 +57,10 @@ void main() {
   setUpAll(sqfliteFfiInit);
 
   testWidgets('大库平移到远处时自动加载同一墙面的海报', (tester) async {
+    tester.view.devicePixelRatio = 1.25;
+    tester.view.physicalSize = const Size(1000, 750);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
     final fixture = await _fixture(tester);
     final catalog = (await tester.runAsync(fixture.app.getFilmCatalog))!;
     await tester.runAsync(() async {
@@ -109,6 +113,91 @@ void main() {
       RegExp(r'^Wall title (16[5-9]|17\d|180)$'),
     );
     expect(lateWorks, findsNothing);
+
+    final cardElement = artwork.evaluate().firstWhere((element) {
+      final box = element.renderObject! as RenderBox;
+      final center = box.localToGlobal(box.size.center(Offset.zero));
+      return const Rect.fromLTWH(110, 120, 525, 360).contains(center);
+    });
+    final card = find.byElementPredicate((element) => element == cardElement);
+    final anchor = tester.getRect(card).center;
+    final originalWidth = tester.getSize(card).width;
+    double displayedWidth() => tester.getRect(card).width;
+    void wheel(double delta) {
+      tester.binding.handlePointerEvent(
+        PointerScrollEvent(
+          kind: ui.PointerDeviceKind.mouse,
+          position: anchor,
+          scrollDelta: Offset(0, delta),
+        ),
+      );
+    }
+
+    final displayedBeforeWheel = displayedWidth();
+    wheel(-120);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 8));
+    final midZoom = displayedWidth();
+    expect(
+      midZoom,
+      inExclusiveRange(displayedBeforeWheel, displayedBeforeWheel * 1.2),
+    );
+    wheel(120);
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(displayedWidth(), lessThan(midZoom));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.getSize(card).width, originalWidth);
+    expect((tester.getRect(card).center - anchor).distance, lessThan(.05));
+
+    final beforePan = tester.getCenter(card);
+    final burst = await tester.startGesture(
+      beforePan,
+      kind: ui.PointerDeviceKind.mouse,
+      buttons: kMiddleMouseButton,
+    );
+    await burst.moveBy(const Offset(-3, 0));
+    await burst.moveBy(const Offset(-4, 0));
+    await burst.moveBy(const Offset(-5, 0));
+    await tester.pump();
+    expect(tester.getCenter(card).dx, closeTo(beforePan.dx - 12, .05));
+    await burst.moveBy(const Offset(-20, 0));
+    await burst.up();
+    await tester.pump();
+    expect(tester.getCenter(card).dx, closeTo(beforePan.dx - 32, .05));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(tester.binding.transientCallbackCount, 0);
+
+    final trackpadAnchor = tester.getCenter(card);
+    final trackpadWidth = displayedWidth();
+    final trackpad = await tester.startGesture(
+      trackpadAnchor,
+      kind: ui.PointerDeviceKind.trackpad,
+    );
+    const firstPan = Offset(6, -3);
+    const finalPan = Offset(10, 5);
+    await trackpad.panZoomUpdate(trackpadAnchor, pan: firstPan, scale: 1.04);
+    await trackpad.panZoomUpdate(trackpadAnchor, pan: finalPan, scale: 1.10);
+    await trackpad.panZoomEnd();
+    await tester.pump();
+    expect(displayedWidth(), closeTo(trackpadWidth * 1.1, .05));
+    final expectedOffset =
+        (firstPan * 1.04 + finalPan - firstPan) * (1.1 / 1.04);
+    expect(
+      (tester.getCenter(card) - trackpadAnchor - expectedOffset).distance,
+      lessThan(.05),
+    );
+
+    final beforeCancel = tester.getCenter(card);
+    final canceled = await tester.startGesture(
+      beforeCancel,
+      kind: ui.PointerDeviceKind.mouse,
+      buttons: kMiddleMouseButton,
+    );
+    await canceled.moveBy(const Offset(-60, -20));
+    await canceled.cancel();
+    await tester.pump();
+    expect(tester.getCenter(card), beforeCancel);
 
     final pan = await tester.startGesture(
       const Offset(620, 430),

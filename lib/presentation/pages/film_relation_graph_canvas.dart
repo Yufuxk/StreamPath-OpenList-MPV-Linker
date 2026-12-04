@@ -88,6 +88,8 @@ class _GraphCanvasState extends State<_GraphCanvas>
       >{};
   final _labels = <(String, bool), TextPainter>{};
   int _geometryRevision = 0, _visibleRevision = 0;
+  int _boundsRevision = -1;
+  Rect? _cachedLocalBounds;
   ({SpringSimulation x, SpringSimulation y, Offset target, double start})?
   _cameraSpring;
   Offset _rawPan = Offset.zero;
@@ -100,6 +102,10 @@ class _GraphCanvasState extends State<_GraphCanvas>
   int? _pointer;
   String? _pressed, _dragging, _click;
   Offset _down = Offset.zero, _grab = Offset.zero, _clickPoint = Offset.zero;
+  Offset _appliedPointer = Offset.zero;
+  Offset? _pendingPointer;
+  final _trackpadUpdates = <PointerPanZoomUpdateEvent>[];
+  ({double target, double direction, Offset anchor})? _wheel;
   Duration _clickTime = Duration.zero;
   bool _moved = false, _right = false, _initialCenter = true;
   VelocityTracker? _velocity;
@@ -111,6 +117,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
       _pointer != null ||
       _springs.isNotEmpty ||
       _trackpad != null ||
+      _wheel != null ||
       _cameraSpring != null;
   Offset _screen(Offset point) => point * _scale + _camera;
   Offset _world(Offset point) => (point - _camera) / _scale;
@@ -206,13 +213,22 @@ class _GraphCanvasState extends State<_GraphCanvas>
       }
       _geometryRevision++;
     }
+    if (!identical(old.folders, widget.folders)) _boundsRevision = -1;
     for (final id
         in _artwork.keys
             .where((id) => !widget.nodes.containsKey(id))
             .toList()) {
       _artwork.remove(id)!.dispose();
     }
-    if (widget.blocked && !old.blocked) _cancel(notify: false);
+    if (old.blocked != widget.blocked) {
+      if (widget.blocked) {
+        _cancel(notify: false);
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _updateHover();
+        });
+      }
+    }
     if (_pointer == null &&
         _trackpad == null &&
         !listEquals(old.wallAreas, widget.wallAreas) &&
@@ -223,6 +239,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
             _trackpad == null &&
             !widget.blocked) {
           _settleCamera(Offset.zero);
+          _motion.changed();
         }
       });
     }
@@ -230,7 +247,11 @@ class _GraphCanvasState extends State<_GraphCanvas>
 
   @override
   void didChangeViewFocus(ViewFocusEvent event) {
-    if (event.state == ViewFocusState.unfocused) _cancel();
+    if (event.state == ViewFocusState.unfocused) {
+      _hoverPoint = null;
+      _cancel();
+      _updateHover();
+    }
   }
 
   @override
@@ -438,6 +459,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
   }
 
   Rect? get _localBounds {
+    if (_boundsRevision == _geometryRevision) return _cachedLocalBounds;
     Rect? bounds;
     for (final point in positions.values) {
       final rect = filmGraphPosterRect(point);
@@ -446,7 +468,8 @@ class _GraphCanvasState extends State<_GraphCanvas>
     for (final folder in widget.folders) {
       bounds = bounds?.expandToInclude(folder.bounds) ?? folder.bounds;
     }
-    return bounds;
+    _boundsRevision = _geometryRevision;
+    return _cachedLocalBounds = bounds;
   }
 
   Rect? posterBounds(String id) {
@@ -483,16 +506,40 @@ class _GraphCanvasState extends State<_GraphCanvas>
 
   void zoom(double factor, [Offset? pivot]) {
     if (widget.blocked || _dragging != null) return;
-    final anchor = pivot ?? _size.center(Offset.zero);
-    final world = _world(anchor);
     _stopCamera();
     _zoomHoverTimer?.cancel();
     _zoomHoverTimer = Timer(const Duration(milliseconds: 130), _updateHover);
-    _scale = (_scale * factor).clamp(math.min(_scale, _minScale), _maxScale);
+    _zoomTo(_scale * factor, pivot ?? _size.center(Offset.zero));
+    _motion.changed();
+  }
+
+  void _zoomTo(double target, Offset anchor) {
+    final world = _world(anchor);
+    _scale = target.clamp(math.min(_scale, _minScale), _maxScale);
     if (_scale >= _minScale) _overview = false;
     _camera = _boundedCamera(anchor - world * _scale);
     _rawPan = _camera;
-    _motion.changed();
+  }
+
+  void _wheelZoom(PointerScrollEvent event) {
+    if (_pointer != null || _trackpad != null) return;
+    final delta = -event.scrollDelta.dy * .0017;
+    if (delta == 0) return;
+    final current = math.log(_scale);
+    final wheel = _wheel;
+    final base = wheel?.direction == delta.sign ? wheel!.target : current;
+    final target = (base + delta).clamp(
+      math.log(math.min(_scale, _minScale)),
+      math.log(_maxScale),
+    );
+    if (current == target && wheel == null) return;
+    _cameraSpring = null;
+    _wheel = (
+      target: target,
+      direction: delta.sign,
+      anchor: event.localPosition,
+    );
+    _startTicker();
   }
 
   Offset _boundedCamera(Offset requested) {
@@ -541,12 +588,17 @@ class _GraphCanvasState extends State<_GraphCanvas>
       if (distance > 220) _rawPan = limit + excess * (220 / distance);
       _camera = limit + excess * (38 / (38 + distance));
     }
-    _motion.changed();
   }
 
   void _stopCamera() {
     _cameraSpring = null;
-    if (_springs.isEmpty && _ticker.isActive) _ticker.stop();
+    _wheel = null;
+  }
+
+  void _startTicker() {
+    if (_ticker.isActive) return;
+    _elapsed = 0;
+    _ticker.start();
   }
 
   void _settleCamera(Offset velocity) {
@@ -560,13 +612,9 @@ class _GraphCanvasState extends State<_GraphCanvas>
         : _boundedCamera(_camera + speed * .075);
     if (_reduced || (_camera - target).distance < 1) {
       _camera = legal;
-      _motion.changed();
       return;
     }
-    if (!_ticker.isActive) {
-      _elapsed = 0;
-      _ticker.start();
-    }
+    _startTicker();
     final spring = SpringDescription.withDampingRatio(
       mass: 1,
       stiffness: 265,
@@ -597,11 +645,12 @@ class _GraphCanvasState extends State<_GraphCanvas>
   }
 
   void _updateHover() {
+    if (widget.blocked || moving || _zoomHoverTimer?.isActive == true) {
+      return;
+    }
     final point = _hoverPoint;
-    if (point == null ||
-        widget.blocked ||
-        moving ||
-        _zoomHoverTimer?.isActive == true) {
+    if (point == null) {
+      _hovered.value = null;
       return;
     }
     final hit = _hit(point);
@@ -617,6 +666,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
 
   void _press(PointerDownEvent event) {
     if (_pointer != null ||
+        _trackpad != null ||
         widget.blocked ||
         (event.buttons &
                 (kPrimaryButton | kSecondaryButton | kMiddleMouseButton)) ==
@@ -628,6 +678,8 @@ class _GraphCanvasState extends State<_GraphCanvas>
     _focus.requestFocus();
     _pointer = event.pointer;
     _down = event.localPosition;
+    _appliedPointer = _down;
+    if (event.kind == PointerDeviceKind.mouse) _hoverPoint = _down;
     _moved = false;
     _right = (event.buttons & kSecondaryButton) != 0;
     _pressed =
@@ -652,21 +704,42 @@ class _GraphCanvasState extends State<_GraphCanvas>
 
   void _move(PointerMoveEvent event) {
     if (_pointer != event.pointer || _right) return;
+    if (event.kind == PointerDeviceKind.mouse) {
+      _hoverPoint = event.localPosition;
+    }
     if (!_moved && (event.localPosition - _down).distance < 5) return;
-    final firstMove = !_moved;
     _moved = true;
     _click = null;
-    final id = _pressed;
     _velocity?.addPosition(event.timeStamp, event.localPosition);
+    _pendingPointer = event.localPosition;
+    _startTicker();
+  }
+
+  void _applyPointer(Offset point) {
+    _pendingPointer = null;
+    final delta = point - _appliedPointer;
+    _appliedPointer = point;
+    if (delta == Offset.zero) return;
+    final id = _pressed;
     if (id == null) {
-      _pan(firstMove ? event.localPosition - _down : event.delta);
+      _pan(delta);
       return;
     }
     _dragging = id;
-    positions[id] = _dragCenter(id, _world(event.localPosition) - _grab);
+    positions[id] = _dragCenter(id, _world(point) - _grab);
     _geometryRevision++;
     _avoid(id);
-    _motion.changed();
+  }
+
+  void _applyTrackpad() {
+    for (final event in _trackpadUpdates) {
+      _pan(event.panDelta);
+      if (event.scale > 0 && event.scale != _trackpad) {
+        _zoomTo(_scale * event.scale / _trackpad!, event.localPosition);
+        _trackpad = event.scale;
+      }
+    }
+    _trackpadUpdates.clear();
   }
 
   void _avoid(String active) {
@@ -705,6 +778,10 @@ class _GraphCanvasState extends State<_GraphCanvas>
 
   void _up(PointerUpEvent event) {
     if (_pointer != event.pointer) return;
+    if (event.kind == PointerDeviceKind.mouse) {
+      _hoverPoint = event.localPosition;
+    }
+    if (_moved) _applyPointer(event.localPosition);
     final id = _pressed;
     final dragged = _dragging;
     _velocity?.addPosition(event.timeStamp, event.localPosition);
@@ -715,7 +792,10 @@ class _GraphCanvasState extends State<_GraphCanvas>
     _pressed = null;
     _dragging = null;
     _velocity = null;
-    if (id == null && _moved) _settleCamera(pixelVelocity);
+    if (id == null && _moved) {
+      _settleCamera(pixelVelocity);
+      _motion.changed();
+    }
     if (dragged != null) {
       for (final neighbor in _original.keys.where((key) => key != dragged)) {
         final spring = _springs[neighbor];
@@ -753,6 +833,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
     }
     _original.clear();
     if (id == null && !_moved && !_right) widget.onSelected(null);
+    _updateHover();
     if (id == null || _moved || _hit(event.localPosition) != id) {
       widget.onIdle();
       return;
@@ -775,7 +856,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
   }
 
   void cancel() {
-    _cancel();
+    _cancel(notify: false);
     for (final entry in _springs.entries) {
       positions[entry.key] = entry.value.target;
       if (entry.value.save) widget.onSettled(entry.key, entry.value.target);
@@ -794,6 +875,8 @@ class _GraphCanvasState extends State<_GraphCanvas>
     _pressed = null;
     _dragging = null;
     _trackpad = null;
+    _trackpadUpdates.clear();
+    _pendingPointer = null;
     _velocity = null;
     _click = null;
     _stopCamera();
@@ -828,10 +911,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
       ratio: .86,
     );
     final cap = math.min(1100.0, (from - target).distance * 14);
-    if (!_ticker.isActive) {
-      _elapsed = 0;
-      _ticker.start();
-    }
+    _startTicker();
     _springs[id] = (
       x: SpringSimulation(
         spec,
@@ -852,21 +932,48 @@ class _GraphCanvasState extends State<_GraphCanvas>
   }
 
   void _tick(Duration duration) {
+    final previous = _elapsed;
     _elapsed = duration.inMicroseconds / Duration.microsecondsPerSecond;
+    var changed = false;
+    if (_pendingPointer case final point?) {
+      _applyPointer(point);
+      changed = true;
+    }
+    if (_trackpadUpdates.isNotEmpty) {
+      _applyTrackpad();
+      changed = true;
+    }
+    if (_wheel case final wheel?) {
+      final start = math.log(_scale);
+      final remaining = wheel.target - start;
+      final done = _reduced || remaining.abs() <= .0003;
+      final next = done
+          ? wheel.target
+          : start + remaining * (1 - math.exp(-32 * (_elapsed - previous)));
+      if (next != start) {
+        _zoomTo(math.exp(next), wheel.anchor);
+        changed = true;
+      }
+      if (done) _wheel = null;
+    }
     if (_cameraSpring case final spring?) {
       final t = _elapsed - spring.start;
-      if (t > .38 || spring.x.isDone(t) && spring.y.isDone(t)) {
+      if (_springSettled(spring.x, spring.y, spring.target, t, 1)) {
         _camera = spring.target;
         _cameraSpring = null;
       } else {
         _camera = Offset(spring.x.x(t), spring.y.x(t));
       }
+      changed = true;
     }
-    if (_springs.isNotEmpty) _geometryRevision++;
+    if (_springs.isNotEmpty) {
+      _geometryRevision++;
+      changed = true;
+    }
     for (final entry in _springs.entries.toList()) {
       final spring = entry.value;
       final time = _elapsed - spring.start;
-      if (time > .35 || spring.x.isDone(time) && spring.y.isDone(time)) {
+      if (_springSettled(spring.x, spring.y, spring.target, time, _scale)) {
         positions[entry.key] = spring.target;
         _springs.remove(entry.key);
         if (spring.save) widget.onSettled(entry.key, spring.target);
@@ -874,12 +981,27 @@ class _GraphCanvasState extends State<_GraphCanvas>
         positions[entry.key] = Offset(spring.x.x(time), spring.y.x(time));
       }
     }
-    _motion.changed();
-    if (_springs.isEmpty && _cameraSpring == null) {
+    if (changed) _motion.changed();
+    if (_springs.isEmpty && _cameraSpring == null && _wheel == null) {
       _ticker.stop();
-      _updateHover();
-      widget.onIdle();
+      if (!moving) {
+        _updateHover();
+        widget.onIdle();
+      }
     }
+  }
+
+  bool _springSettled(
+    SpringSimulation x,
+    SpringSimulation y,
+    Offset target,
+    double time,
+    double scale,
+  ) {
+    final rest = (Offset(x.x(time), y.x(time)) - target).distance * scale;
+    final speed = Offset(x.dx(time), y.dx(time)).distance * scale;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    return rest * dpr < .25 && speed * dpr < 4;
   }
 
   KeyEventResult _key(FocusNode _, KeyEvent event) {
@@ -1147,6 +1269,8 @@ class _GraphCanvasState extends State<_GraphCanvas>
     };
     final painter = _GraphPainter(this, theme, titles);
     final faces = <String, Widget>{};
+    (int, int, Offset, Size, String?)? lastCards;
+    Widget? cards;
     return Focus(
       focusNode: _focus,
       autofocus: true,
@@ -1170,11 +1294,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
               GestureBinding.instance.pointerSignalResolver.register(event, (
                 signal,
               ) {
-                final wheel = signal as PointerScrollEvent;
-                zoom(
-                  math.exp(-wheel.scrollDelta.dy * .0017),
-                  wheel.localPosition,
-                );
+                _wheelZoom(signal as PointerScrollEvent);
               });
             }
           },
@@ -1186,17 +1306,16 @@ class _GraphCanvasState extends State<_GraphCanvas>
             }
           },
           onPointerPanZoomUpdate: (event) {
-            final previous = _trackpad;
-            if (previous == null || _pointer != null || widget.blocked) return;
-            _pan(event.panDelta);
-            if (event.scale > 0 && event.scale != previous) {
-              zoom(event.scale / previous, event.localPosition);
-            }
-            _trackpad = event.scale;
+            if (_trackpad == null || widget.blocked) return;
+            _trackpadUpdates.add(event);
+            _startTicker();
           },
           onPointerPanZoomEnd: (_) {
+            if (_trackpad == null) return;
+            _applyTrackpad();
             _trackpad = null;
             _settleCamera(Offset.zero);
+            _motion.changed();
             widget.onIdle();
           },
           child: LayoutBuilder(
@@ -1250,27 +1369,46 @@ class _GraphCanvasState extends State<_GraphCanvas>
                         originStep,
                   );
                   final translation = _screen(origin);
-                  final enter = viewport.inflate(160);
-                  final retain = viewport.inflate(270);
+                  final enter = world.inflate(160 / _scale);
+                  final retain = world.inflate(270 / _scale);
                   final retained = _visible.length;
                   _visible.removeWhere(
                     (id) =>
                         !positions.containsKey(id) ||
-                        !retain.overlaps(_rect(id)),
+                        (id != _dragging &&
+                            !_springs.containsKey(id) &&
+                            !retain.overlaps(
+                              filmGraphPosterRect(positions[id]!),
+                            )),
                   );
                   if (_visible.length != retained) _visibleRevision++;
-                  for (final id in positions.keys) {
-                    if (enter.overlaps(_rect(id)) && _visible.add(id)) {
+                  for (final entry in positions.entries) {
+                    if (!_visible.contains(entry.key) &&
+                        enter.overlaps(filmGraphPosterRect(entry.value))) {
+                      _visible.add(entry.key);
                       _visibleRevision++;
                     }
                   }
-                  _scheduleWatch();
-                  _scheduleArtwork();
-                  final order = [
-                    ..._visible.where((id) => id != _dragging),
-                    ?_dragging,
-                  ];
-                  return BackdropGroup(
+                  if (lastCards?.$2 != _visibleRevision) {
+                    _scheduleWatch();
+                    _scheduleArtwork();
+                  }
+                  final extent = Size(
+                    ((world.width / originStep).ceil() + 2) * originStep,
+                    ((world.height / originStep).ceil() + 2) * originStep,
+                  );
+                  final cardsRevision = (
+                    _geometryRevision,
+                    _visibleRevision,
+                    origin,
+                    extent,
+                    _dragging,
+                  );
+                  if (lastCards != cardsRevision) {
+                    lastCards = cardsRevision;
+                    cards = _cards(theme, faces, related, origin, extent);
+                  }
+                  final scene = BackdropGroup(
                     backdropKey: _folderBackdropKey,
                     child: Stack(
                       fit: StackFit.expand,
@@ -1289,55 +1427,62 @@ class _GraphCanvasState extends State<_GraphCanvas>
                               translation.dy,
                               0,
                             )..scaleByDouble(_scale, _scale, 1, 1),
-                            child: SizedBox(
-                              width: world.width + originStep * 2,
-                              height: world.height + originStep * 2,
-                              child: Stack(
-                                clipBehavior: Clip.none,
-                                children: [
-                                  for (final id in order)
-                                    Positioned(
-                                      key: ValueKey(id),
-                                      left:
-                                          positions[id]!.dx -
-                                          filmGraphPosterSize.width / 2 -
-                                          origin.dx,
-                                      top:
-                                          positions[id]!.dy -
-                                          filmGraphPosterSize.height / 2 -
-                                          origin.dy,
-                                      width: filmGraphPosterSize.width,
-                                      height: filmGraphPosterSize.height,
-                                      child: _GraphCardFade(
-                                        opacity: id == widget.flying
-                                            ? 0
-                                            : related.isEmpty ||
-                                                  related.contains(id)
-                                            ? 1
-                                            : .28,
-                                        duration:
-                                            id == widget.flying || _reduced
-                                            ? Duration.zero
-                                            : const Duration(milliseconds: 180),
-                                        child: faces.putIfAbsent(
-                                          id,
-                                          () => _face(widget.nodes[id]!, theme),
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
+                            child: cards,
                           ),
                         ),
                       ],
                     ),
+                  );
+                  return MouseRegion(
+                    onExit: (_) {
+                      _hoverPoint = null;
+                      _updateHover();
+                    },
+                    child: scene,
                   );
                 },
               );
             },
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _cards(
+    ThemeData theme,
+    Map<String, Widget> faces,
+    Set<String> related,
+    Offset origin,
+    Size extent,
+  ) {
+    final order = [..._visible.where((id) => id != _dragging), ?_dragging];
+    final duration = _reduced
+        ? Duration.zero
+        : const Duration(milliseconds: 180);
+    return SizedBox.fromSize(
+      size: extent,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          for (final id in order)
+            Positioned.fromRect(
+              key: ValueKey(id),
+              rect: filmGraphPosterRect(positions[id]!).shift(-origin),
+              child: _GraphCardFade(
+                opacity: id == widget.flying
+                    ? 0
+                    : related.isEmpty || related.contains(id)
+                    ? 1
+                    : .28,
+                duration: id == widget.flying ? Duration.zero : duration,
+                child: faces.putIfAbsent(
+                  id,
+                  () => _face(widget.nodes[id]!, theme),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -1488,6 +1633,7 @@ class _GraphPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     _routeEdges();
+    if (_routes.isEmpty) return;
     final viewport = Offset.zero & size;
     final boxes = [
       for (final id in scene._visible)
