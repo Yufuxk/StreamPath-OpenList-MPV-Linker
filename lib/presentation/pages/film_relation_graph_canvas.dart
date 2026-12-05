@@ -53,6 +53,9 @@ class _GraphCanvasState extends State<_GraphCanvas>
   final _folderBackdropKey = BackdropKey();
   ui.Image? _posterShadow;
   static const _shadowPadding = 44.0;
+
+  /// 未悬停、未选中的卡片压暗程度。
+  static const _cardDim = .42;
   static const _posterShadows = [
     BoxShadow(color: Color(0x99000000), blurRadius: 24, offset: Offset(0, 12)),
     BoxShadow(color: Color(0x40000000), blurRadius: 5, offset: Offset(0, 2)),
@@ -397,17 +400,9 @@ class _GraphCanvasState extends State<_GraphCanvas>
     );
   }
 
-  /// 镜头平移时暂停毛玻璃取样：面板每帧随镜头移动，模糊会被重算一次，
-  /// 去掉后视觉差别极小，却能把平移期间的最大开销让出来。
-  bool get _cameraPanning =>
-      _cameraSpring != null ||
-      _trackpad != null ||
-      (_pointer != null && _pressed == null);
-
   Widget _folder(FilmGraphFolder folder, ThemeData theme) {
     final box = _folderScreenRect(folder);
     final title = folder.series.name;
-    final blur = !_cameraPanning;
     return Positioned.fromRect(
       key: ValueKey((
         'film-graph-folder',
@@ -417,11 +412,11 @@ class _GraphCanvasState extends State<_GraphCanvas>
       child: IgnorePointer(
         child: GlassSurface(
           level: GlassSurfaceLevel.raised,
-          color: Colors.white.withValues(alpha: blur ? .035 : .05),
+          color: Colors.white.withValues(alpha: .035),
           borderRadius: BorderRadius.circular(20 * _scale),
           border: Border.all(color: Colors.white.withValues(alpha: .08)),
           showShadow: false,
-          blur: blur,
+          blur: true,
           groupBackdrop: true,
           blurSigma: 14,
           child: Align(
@@ -1171,31 +1166,42 @@ class _GraphCanvasState extends State<_GraphCanvas>
                   children: [
                     cover,
                     Positioned(
-                      left: 9,
-                      right: 9,
-                      bottom: 12,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              color: Colors.white.withValues(alpha: .92),
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          if (year != null)
-                            Text(
-                              '$year',
-                              maxLines: 1,
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: Colors.white.withValues(alpha: .65),
+                      left: 9 - FilmGraphTitleTexture.padding,
+                      right: 9 - FilmGraphTitleTexture.padding,
+                      bottom: 12 - FilmGraphTitleTexture.padding,
+                      child: FilmGraphTitleTexture(
+                        title: title,
+                        year: year,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          color: Colors.white.withValues(alpha: .92),
+                          fontWeight: FontWeight.w600,
+                        ),
+                        yearStyle: theme.textTheme.labelSmall?.copyWith(
+                          color: Colors.white.withValues(alpha: .65),
+                        ),
+                      ),
+                    ),
+                    // 没有选中作品时，未悬停的卡片整体压暗，悬停后回到常规亮度；
+                    // 选中后沿用原有选择淡化，不再叠加压暗。
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: ValueListenableBuilder<String?>(
+                          valueListenable: _hovered,
+                          builder: (_, hovered, _) {
+                            final dim =
+                                widget.selected == null &&
+                                hovered != node.identity;
+                            return TweenAnimationBuilder<double>(
+                              tween: Tween<double>(end: dim ? _cardDim : 0),
+                              duration: duration,
+                              curve: Curves.easeOut,
+                              builder: (_, value, _) => ColoredBox(
+                                key: const Key('film-graph-card-dimmer'),
+                                color: Colors.black.withValues(alpha: value),
                               ),
-                            ),
-                        ],
+                            );
+                          },
+                        ),
                       ),
                     ),
                   ],

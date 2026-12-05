@@ -156,6 +156,19 @@ Future<void> main(List<String> args) async {
       exit(1);
     }
   }
+  if (args.first == 'phase') {
+    final phaseCount = int.parse(args[1]);
+    final phaseRun = args[2];
+    try {
+      await measure(root, phaseCount, phaseRun, 4, 0, sweep: true);
+      exit(0);
+    } catch (error, stack) {
+      await File(
+        p.join(root, 'failure-$phaseCount-$phaseRun.log'),
+      ).writeAsString('$error\n$stack');
+      exit(1);
+    }
+  }
   final count = int.parse(args.first);
   final run = args.elementAt(1);
   final seconds = args.length > 2 ? int.parse(args[2]) : 4;
@@ -187,8 +200,9 @@ Future<void> measure(
   int count,
   String run,
   int seconds,
-  int cycles,
-) async {
+  int cycles, {
+  bool sweep = false,
+}) async {
   final fixture = await Directory(root).createTemp('fixture-$count-$run-');
   final dbPath = p.join(fixture.path, 'catalog.db');
   sqfliteFfiInit();
@@ -397,6 +411,16 @@ Future<void> measure(
   });
 
   await screenshot('initial');
+  if (sweep) {
+    await sweepPhases(root, count, run);
+    runApp(const SizedBox.shrink());
+    await SchedulerBinding.instance.endOfFrame;
+    open.dispose();
+    images.close();
+    await store.close();
+    await progress.close();
+    return;
+  }
   final start = center(poster('tmdb:movie:1'));
   await delay(700);
   await phase(
@@ -611,4 +635,130 @@ Future<void> measure(
   images.close();
   await store.close();
   await progress.close();
+}
+
+/// 逐 1/8 物理像素平移镜头并抓取标题区帧，用于比较字形栅格化是否稳定。
+Future<void> sweepPhases(String root, int count, String run) async {
+  final binding = WidgetsBinding.instance;
+  final view = binding.platformDispatcher.views.first;
+  final dpr = view.devicePixelRatio;
+  final step = 1 / (8 * dpr);
+  final boundary =
+      boundaryKey.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+
+  // 定位到入口作品：测点位于视口中央、保持全不透明，并避开左上角工具条。
+  final locate = find(
+    (widget) => widget is Tooltip && widget.message == '定位所选作品',
+  ).last;
+  final button =
+      find((widget) => widget is IconButton, locate).single.widget
+          as IconButton;
+  button.onPressed!();
+  await delay(500);
+
+  final target = find(
+    (widget) =>
+        widget is Positioned && widget.key == const ValueKey('tmdb:movie:1'),
+  ).first;
+  RenderBox card() => target.findRenderObject()! as RenderBox;
+  Map<String, double> rectOf() {
+    final box = card();
+    final rect = MatrixUtils.transformRect(
+      box.getTransformTo(null),
+      Offset.zero & box.size,
+    );
+    return {
+      'left': rect.left,
+      'top': rect.top,
+      'width': rect.width,
+      'height': rect.height,
+    };
+  }
+
+  final shots = <Map<String, Object?>>[];
+  Future<void> shoot(String name) async {
+    await delay(30);
+    await binding.endOfFrame;
+    final image = await boundary.toImage(pixelRatio: 1);
+    final png = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    final file = '$count-$run-$name.png';
+    await File(p.join(root, file)).writeAsBytes(png!.buffer.asUint8List());
+    shots.add({'name': name, 'png': file, 'card': rectOf()});
+  }
+
+  Future<void> sweep(String axis, int pointer) async {
+    final box = card();
+    var position = box.localToGlobal(box.size.center(Offset.zero));
+    const kind = ui.PointerDeviceKind.mouse;
+    const buttons = kMiddleMouseButton;
+    send(
+      PointerDownEvent(
+        kind: kind,
+        buttons: buttons,
+        position: position,
+        pointer: pointer,
+        device: 1,
+        timeStamp: stamp(),
+      ),
+    );
+    await delay(80);
+    // 从墙面边界移回内部，避免 1/8 像素步进被回弹边界衰减。
+    final warmup = axis == 'x' ? const Offset(-40, 0) : const Offset(0, -40);
+    position += warmup;
+    send(
+      PointerMoveEvent(
+        kind: kind,
+        buttons: buttons,
+        position: position,
+        delta: warmup,
+        pointer: pointer,
+        device: 1,
+        timeStamp: stamp(),
+      ),
+    );
+    await delay(320);
+    await shoot('${axis}0');
+    for (var index = 1; index < 8; index++) {
+      final delta = axis == 'x' ? Offset(step, 0) : Offset(0, step);
+      position += delta;
+      send(
+        PointerMoveEvent(
+          kind: kind,
+          buttons: buttons,
+          position: position,
+          delta: delta,
+          pointer: pointer,
+          device: 1,
+          timeStamp: stamp(),
+        ),
+      );
+      await delay(24);
+      await shoot('$axis$index');
+    }
+    send(
+      PointerUpEvent(
+        kind: kind,
+        position: position,
+        pointer: pointer,
+        device: 1,
+        timeStamp: stamp(),
+      ),
+    );
+    await delay(900);
+  }
+
+  await sweep('x', 31);
+  await sweep('y', 32);
+  await File(p.join(root, '$count-$run.json')).writeAsString(
+    jsonEncode({
+      'mode': 'phase',
+      'count': count,
+      'run': run,
+      'dpr': dpr,
+      'size': [view.physicalSize.width, view.physicalSize.height],
+      'stepLogical': step,
+      'shots': shots,
+    }),
+  );
 }

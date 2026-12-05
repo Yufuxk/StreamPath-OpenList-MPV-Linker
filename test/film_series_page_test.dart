@@ -109,8 +109,10 @@ void main() {
       reason: '首屏读取到作品',
     );
     expect(find.byTooltip('下一段海报墙'), findsNothing);
-    final lateWorks = find.textContaining(
-      RegExp(r'^Wall title (16[5-9]|17\d|180)$'),
+    final lateWorks = find.byWidgetPredicate(
+      (widget) =>
+          widget is FilmGraphTitleTexture &&
+          RegExp(r'^Wall title (16[5-9]|17\d|180)$').hasMatch(widget.title),
     );
     expect(lateWorks, findsNothing);
 
@@ -216,8 +218,10 @@ void main() {
     );
     expect(artwork.evaluate().length, lessThan(80));
     await tester.pumpAndSettle();
-    final title = tester.widget<Text>(lateWorks.first).data!;
-    final retained = find.text(title);
+    final title = tester.widget<FilmGraphTitleTexture>(lateWorks.first).title;
+    final retained = find.byWidgetPredicate(
+      (widget) => widget is FilmGraphTitleTexture && widget.title == title,
+    );
     final element = tester.element(retained);
     catalog.store.notifyListeners();
     for (var frame = 0; frame < 30; frame++) {
@@ -228,6 +232,67 @@ void main() {
       expect(retained, findsOneWidget, reason: '刷新当前区域时保留已显示的海报');
       expect(tester.element(retained), same(element));
     }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('未悬停且未选中的封面保持压暗，悬停后恢复亮度', (tester) async {
+    final fixture = await _fixture(tester);
+    final catalog = (await tester.runAsync(fixture.app.getFilmCatalog))!;
+    await tester.pumpWidget(
+      ChangeNotifierProvider<AppState>.value(
+        value: fixture.app,
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: FilmRelationGraphPage(
+            catalog: catalog,
+            onOpenItem: (_) async {},
+          ),
+        ),
+      ),
+    );
+    await pumpUntil(
+      tester,
+      () => find.byType(FilmArtwork).evaluate().isNotEmpty,
+      reason: '首屏读取到作品',
+    );
+    await pumpUntil(
+      tester,
+      () => find.byKey(const Key('film-graph-landing')).evaluate().isEmpty,
+      reason: '入场上浮完成',
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final card = find
+        .byWidgetPredicate(
+          (widget) => widget is Positioned && widget.key is ValueKey<String>,
+        )
+        .first;
+    final dimmer = find.descendant(
+      of: card,
+      matching: find.byKey(const Key('film-graph-card-dimmer')),
+    );
+    Color dimColor() => tester.widget<ColoredBox>(dimmer).color;
+    expect(dimColor().a, closeTo(.42, .01), reason: '默认状态保持压暗');
+
+    final center = tester.getCenter(card);
+    final mouse = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+    await mouse.addPointer(location: center);
+    addTearDown(mouse.removePointer);
+    await tester.pump();
+    await mouse.moveTo(center);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 240));
+    expect(dimColor().a, closeTo(0, .02), reason: '悬停后恢复常规亮度');
+
+    await mouse.moveTo(const Offset(24, 800));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 240));
+    expect(dimColor().a, closeTo(.42, .01), reason: '移出后重新压暗');
+    // 让徽标查询与数据库事务在真实时间里收尾，避免残留计时器。
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 220)),
+    );
+    await tester.pump();
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -887,7 +952,13 @@ void main() {
     expect(cardLayers, 0, reason: '海报卡片不保留独立合成层');
     expect(
       find.ancestor(
-        of: find.descendant(of: card, matching: find.text(a.title)),
+        of: find.descendant(
+          of: card,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is FilmGraphTitleTexture && widget.title == a.title,
+          ),
+        ),
         matching: find.byType(AnimatedScale),
       ),
       findsNothing,
@@ -994,7 +1065,9 @@ void main() {
         of: page,
         matching: find.byKey(ValueKey(tv.identity)),
       ),
-      matching: find.text(tv.title),
+      matching: find.byWidgetPredicate(
+        (widget) => widget is FilmGraphTitleTexture && widget.title == tv.title,
+      ),
     );
     final delta = tester.getTopLeft(caption) - tester.getTopLeft(poster(tv));
     final anchor = tester.getCenter(poster(tv));

@@ -43,6 +43,7 @@ import '../widgets/sp_search_field.dart';
 import 'film_detail_page.dart';
 
 part 'film_relation_graph_canvas.dart';
+part 'film_graph_title_texture.dart';
 
 enum _GraphCommand {
   wall,
