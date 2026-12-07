@@ -281,8 +281,12 @@ ImageProvider<Object> filmArtworkProvider(
   String target = 'w342',
   bool backdrop = false,
   double devicePixelRatio = 1,
+  int? decodeWidth,
 }) => ResizeImage.resizeIfNeeded(
-  backdrop || target == 'original' ? null : int.parse(target.substring(1)),
+  decodeWidth ??
+      (backdrop || target == 'original'
+          ? null
+          : int.parse(target.substring(1))),
   null,
   FileImage(file, scale: backdrop ? devicePixelRatio : 1),
 );
@@ -335,6 +339,7 @@ class FilmArtwork extends StatefulWidget {
     this.fallbackProvider,
     this.showCachedImmediately = false,
     this.provider,
+    this.decodeWidth,
   }) : assert(logoGlyphSize == null || transparent),
        assert(!logoAutoCenter || transparent),
        assert(!logoInkTint || transparent),
@@ -374,6 +379,9 @@ class FilmArtwork extends StatefulWidget {
 
   /// 共享元素在运动期间复用源封面，静止后恢复原目标尺寸。
   final ImageProvider<Object>? provider;
+
+  /// 覆盖解码宽度；仅用于按实际显示尺寸取图的画布，默认沿用目标尺寸。
+  final int? decodeWidth;
   @override
   State<FilmArtwork> createState() => _FilmArtworkState();
 }
@@ -420,7 +428,11 @@ class _FilmArtworkState extends State<FilmArtwork> {
               final file = state.data;
               if (file != null || fallback != null) {
                 final provider = file != null
-                    ? filmArtworkProvider(file, target: widget.target)
+                    ? filmArtworkProvider(
+                        file,
+                        target: widget.target,
+                        decodeWidth: widget.decodeWidth,
+                      )
                     : fallback!;
                 return _renderImage(
                   provider,

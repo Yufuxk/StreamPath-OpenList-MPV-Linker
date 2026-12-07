@@ -28,7 +28,7 @@ import 'package:streampath/presentation/pages/film_detail_page.dart';
 import 'package:streampath/presentation/pages/film_relation_graph_page.dart';
 import 'package:streampath/presentation/state/app_state.dart';
 import 'package:streampath/presentation/theme/app_theme.dart';
-import 'package:streampath/presentation/widgets/film_artwork.dart';
+import 'package:streampath/presentation/widgets/film_graph_cover.dart';
 import '../tools/film_graph_render_probe.dart';
 import 'helpers/shell_test_app_state.dart';
 
@@ -169,6 +169,23 @@ Future<void> main(List<String> args) async {
       exit(1);
     }
   }
+  if (args.first == 'wall') {
+    final count = int.parse(args[1]);
+    final run = args[2];
+    final seconds = args.length > 3 ? int.parse(args[3]) : 20;
+    if (count < 12 || count > 2000 || seconds < 1 || seconds > 30) {
+      throw ArgumentError('Expected wall count 12–2000, seconds 1–30');
+    }
+    try {
+      await measure(root, count, run, seconds, 0, wall: true);
+      exit(0);
+    } catch (error, stack) {
+      await File(
+        p.join(root, 'failure-$count-$run.log'),
+      ).writeAsString('$error\n$stack');
+      exit(1);
+    }
+  }
   final count = int.parse(args.first);
   final run = args.elementAt(1);
   final seconds = args.length > 2 ? int.parse(args[2]) : 4;
@@ -202,6 +219,7 @@ Future<void> measure(
   int seconds,
   int cycles, {
   bool sweep = false,
+  bool wall = false,
 }) async {
   final fixture = await Directory(root).createTemp('fixture-$count-$run-');
   final dbPath = p.join(fixture.path, 'catalog.db');
@@ -232,12 +250,14 @@ Future<void> measure(
         last_seen_generation,work_id,binding_origin,created_at)
       SELECT 1,id||'.mkv',id||'.mkv','','Fixture '||id,'video',1,id,'manual',0 FROM works
     ''');
-    await txn.execute(
-      "INSERT INTO film_series VALUES('custom:graph','Fixture series')",
-    );
-    await txn.execute(
-      "INSERT INTO film_series_members SELECT 'custom:graph',identity_key,0 FROM works WHERE id%3<>0",
-    );
+    if (!wall) {
+      await txn.execute(
+        "INSERT INTO film_series VALUES('custom:graph','Fixture series')",
+      );
+      await txn.execute(
+        "INSERT INTO film_series_members SELECT 'custom:graph',identity_key,0 FROM works WHERE id%3<>0",
+      );
+    }
     await txn.execute(
       '''
       WITH pairs(a,b) AS (
@@ -340,14 +360,14 @@ Future<void> measure(
       'liveImages': PaintingBinding.instance.imageCache.liveImageCount,
       'cacheBytes': PaintingBinding.instance.imageCache.currentSizeBytes,
       'rss': ProcessInfo.currentRss,
-      'mountedCards': find((w) => w is FilmArtwork).length,
+      'mountedCards': find((w) => w is FilmGraphCover).length,
     });
     await delay(300);
   }
 
   RenderBox poster(String id) {
     final element = find((w) => w is Positioned && w.key == ValueKey(id)).first;
-    return find((w) => w is FilmArtwork, element).first.findRenderObject()!
+    return find((w) => w is FilmGraphCover, element).first.findRenderObject()!
         as RenderBox;
   }
 
@@ -369,8 +389,8 @@ Future<void> measure(
   final open = ValueNotifier(true);
   Widget graph() => FilmRelationGraphPage(
     catalog: catalog,
-    anchor: anchor,
-    initialSeries: (id: 'custom:graph', name: 'Fixture series'),
+    anchor: wall ? null : anchor,
+    initialSeries: wall ? null : (id: 'custom:graph', name: 'Fixture series'),
     onOpenItem: (_) async {},
   );
   bool hasAnchor() => find(
@@ -411,6 +431,140 @@ Future<void> measure(
   });
 
   await screenshot('initial');
+  if (wall) {
+    final view = WidgetsBinding.instance.platformDispatcher.views.first;
+    final dpr = view.devicePixelRatio;
+    final logical = view.physicalSize / dpr;
+    final origin = logical.center(Offset.zero);
+
+    Future<void> panOnce(Offset delta, int pointer) =>
+        drag(origin, [origin + delta], pointer, buttons: kMiddleMouseButton);
+
+    Future<void> traverse() async {
+      var pointer = 200;
+      Future<void> repeat(Offset delta, int times) async {
+        for (var i = 0; i < times; i++) {
+          await panOnce(delta, pointer++);
+          await delay(140);
+        }
+      }
+
+      await repeat(const Offset(-900, 0), 4);
+      await repeat(const Offset(0, -650), 3);
+      await repeat(const Offset(900, 0), 8);
+      await repeat(const Offset(0, 650), 6);
+      await repeat(const Offset(-900, 0), 8);
+      await repeat(const Offset(0, -650), 3);
+      await repeat(const Offset(900, 0), 4);
+      await repeat(const Offset(0, 650), 3);
+    }
+
+    Future<void> slowPan(int pointer) async {
+      send(
+        PointerDownEvent(
+          kind: ui.PointerDeviceKind.mouse,
+          buttons: kMiddleMouseButton,
+          position: origin,
+          pointer: pointer,
+          device: 1,
+          timeStamp: stamp(),
+        ),
+      );
+      var prior = origin;
+      await playTrajectory(Duration(seconds: seconds), (elapsed) {
+        final time = elapsed.inMicroseconds / Duration.microsecondsPerSecond;
+        final distance = time < seconds / 2 ? time : seconds - time;
+        final point = origin + Offset(6 + distance * 15 / dpr, time * 6 / dpr);
+        send(
+          PointerMoveEvent(
+            kind: ui.PointerDeviceKind.mouse,
+            buttons: kMiddleMouseButton,
+            position: point,
+            delta: point - prior,
+            pointer: pointer,
+            device: 1,
+            timeStamp: stamp(),
+          ),
+        );
+        prior = point;
+      });
+      send(
+        PointerUpEvent(
+          kind: ui.PointerDeviceKind.mouse,
+          position: prior,
+          pointer: pointer,
+          device: 1,
+          timeStamp: stamp(),
+        ),
+      );
+    }
+
+    await delay(400);
+    await phase('warm-traverse', traverse);
+    await screenshot('wall-fixed');
+    await phase('steady-fixed', () => slowPan(300));
+    await phase('fling-fixed', () async {
+      for (var i = 0; i < 3; i++) {
+        await drag(
+          origin,
+          [origin + Offset(i.isEven ? -520 : 520, 0)],
+          800 + i,
+          buttons: kPrimaryMouseButton,
+        );
+        await delay(1100);
+      }
+    });
+    await phase('boundary-fixed', () async {
+      for (var i = 0; i < 10; i++) {
+        await panOnce(const Offset(420, 0), 400 + i);
+        await delay(100);
+        await panOnce(const Offset(-420, 0), 500 + i);
+        await delay(100);
+      }
+    });
+    await phase('wheel-pan', () async {
+      var next = 0;
+      await playTrajectory(const Duration(seconds: 6), (elapsed) {
+        while (next * 32 <= elapsed.inMilliseconds) {
+          send(
+            PointerScrollEvent(
+              kind: ui.PointerDeviceKind.mouse,
+              device: 1,
+              position: origin,
+              scrollDelta: Offset(0, next % 30 < 15 ? 30 : -30),
+              timeStamp: stamp(),
+            ),
+          );
+          next++;
+        }
+      });
+    });
+    await delay(1200);
+    WidgetsBinding.instance.removeTimingsCallback(record);
+    await File(p.join(root, '$count-$run.json')).writeAsString(
+      jsonEncode({
+        'count': count,
+        'run': run,
+        'mode': 'wall',
+        'size': [view.physicalSize.width, view.physicalSize.height],
+        'dpr': view.devicePixelRatio,
+        'seconds': seconds,
+        'phases': phases,
+        'frames': frames,
+        'overflow': overflow,
+        'marks': marks,
+        'lifecycle': const <Object>[],
+        'lifecycleMicros': 0,
+      }),
+    );
+    runApp(const SizedBox.shrink());
+    await SchedulerBinding.instance.endOfFrame;
+    open.dispose();
+    images.close();
+    await store.close();
+    await progress.close();
+    return;
+  }
   if (sweep) {
     await sweepPhases(root, count, run);
     runApp(const SizedBox.shrink());
@@ -519,8 +673,6 @@ Future<void> measure(
     button.onPressed!();
   }
 
-  viewCommand('适应全图');
-  await delay(120);
   await screenshot('wall');
   viewCommand('定位所选作品');
   await delay(120);
@@ -655,6 +807,7 @@ Future<void> sweepPhases(String root, int count, String run) async {
           as IconButton;
   button.onPressed!();
   await delay(500);
+  await delay(1200);
 
   final target = find(
     (widget) =>

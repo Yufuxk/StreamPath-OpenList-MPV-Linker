@@ -485,55 +485,6 @@ extension FilmCatalogGraph on FilmCatalogStore {
     }
     return groups.values.where((group) => group.members.length > 1).toList();
   }
-
-  Future<void> saveFilmGraphPosition(
-    String scope,
-    String identity,
-    (double, double)? position,
-  ) async {
-    final key = 'film_graph_v1:$scope';
-    await _db.transaction((txn) async {
-      final rows = await txn.query(
-        'catalog_preferences',
-        where: 'key=?',
-        whereArgs: [key],
-      );
-      final saved = rows.isEmpty
-          ? <String, Object?>{}
-          : (jsonDecode(rows.single['value_json'] as String) as Map)
-                .cast<String, Object?>();
-      if (position == null) {
-        saved.clear();
-      } else {
-        saved.remove(identity);
-        saved[identity] = [position.$1, position.$2];
-        if (saved.length > 160) saved.remove(saved.keys.first);
-      }
-      await txn.insert('catalog_preferences', {
-        'key': key,
-        'value_json': jsonEncode(saved),
-      }, conflictAlgorithm: ConflictAlgorithm.replace);
-      await txn.rawDelete('''DELETE FROM catalog_preferences WHERE key IN (
-        SELECT key FROM catalog_preferences WHERE key GLOB 'film_graph_v1:*'
-        ORDER BY rowid DESC LIMIT -1 OFFSET 96)''');
-    });
-  }
-
-  Future<Map<String, (double, double)>> filmGraphPositions(String scope) async {
-    final raw = await preference('film_graph_v1:$scope');
-    if (raw is! Map) return const {};
-    final positions = <String, (double, double)>{};
-    for (final entry in raw.entries) {
-      if (entry.key is! String) continue;
-      if (entry.value case [
-        final num x,
-        final num y,
-      ] when x.isFinite && y.isFinite && x.abs() < 100000 && y.abs() < 100000) {
-        positions[entry.key as String] = (x.toDouble(), y.toDouble());
-      }
-    }
-    return positions;
-  }
 }
 
 FilmGraphEdge _graphEdge(

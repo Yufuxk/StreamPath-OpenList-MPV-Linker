@@ -121,8 +121,7 @@ FilmGraphLayout layoutFilmGraph(
   final positions = <String, Offset>{};
   final folders = <FilmGraphFolder>[];
   final targetWidth =
-      wallWidth ??
-      math.sqrt(ids.length * _looseStep.dx * _looseStep.dy) * 1.2;
+      wallWidth ?? math.sqrt(ids.length * _looseStep.dx * _looseStep.dy) * 1.2;
   final occupied = <Rect>[];
   for (final block in blocks) {
     final n = block.members.length;
@@ -200,30 +199,6 @@ bool filmGraphCanPlace(
     if (folder.bounds.inflate(10).overlaps(poster)) return false;
   }
   return true;
-}
-
-Offset settleFilmGraphNode(
-  Offset candidate,
-  Iterable<Offset> occupied,
-  Offset previous, {
-  bool Function(Offset)? allowed,
-}) {
-  bool isFree(Offset point) {
-    final rect = filmGraphPosterRect(point).inflate(10);
-    return (allowed?.call(point) ?? true) &&
-        occupied.every((other) => !rect.overlaps(filmGraphPosterRect(other)));
-  }
-
-  if (isFree(candidate)) return candidate;
-  for (var radius = 12.0; radius <= 300; radius += 12) {
-    for (var i = 0; i < 16; i++) {
-      final angle = i * math.pi / 8;
-      final slot =
-          candidate + Offset(math.cos(angle), math.sin(angle)) * radius;
-      if (isFree(slot)) return slot;
-    }
-  }
-  return previous;
 }
 
 Offset filmGraphEdgeAnchor(Rect rect, Offset other) {

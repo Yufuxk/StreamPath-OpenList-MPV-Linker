@@ -454,6 +454,17 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  test('封面解码宽度可覆盖目标尺寸，默认仍使用 w342', () {
+    final file = File('cover.jpg');
+    final fallback = filmArtworkProvider(file) as ResizeImage;
+    expect(fallback.width, 342);
+    expect(fallback.height, isNull);
+    final sized = filmArtworkProvider(file, decodeWidth: 192) as ResizeImage;
+    expect(sized.width, 192);
+    expect(sized.height, isNull);
+    expect(sized.imageProvider, isA<FileImage>());
+  });
 }
 
 class _NoToken extends TmdbCredentialStore {

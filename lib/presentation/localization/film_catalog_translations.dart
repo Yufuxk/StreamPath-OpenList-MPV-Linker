@@ -216,6 +216,9 @@ const filmCatalogTranslations = <String, List<String>>{
   '暂无待确认结果': ['暫無待確認結果', '確認待ちの結果はありません', 'Nothing to review'],
   '上一页': ['上一頁', '前のページ', 'Previous page'],
   '下一页': ['下一頁', '次のページ', 'Next page'],
+  '上一个结果': ['上一個結果', '前の結果', 'Previous result'],
+  '下一个结果': ['下一個結果', '次の結果', 'Next result'],
+  '回到入口作品': ['回到入口作品', '入口作品に戻る', 'Back to entry work'],
   '添加关联': ['新增關聯', '関連付けを追加', 'Add relationship'],
   '清空搜索': ['清除搜尋', '検索をクリア', 'Clear search'],
   '可按片名或原名查找': [
@@ -744,8 +747,6 @@ const filmCatalogTranslations = <String, List<String>>{
   '下一段海报墙': ['下一段海報牆', '次のポスター区画', 'Next poster section'],
   '适应全图': ['適應全圖', '全体を表示', 'Fit graph'],
   '定位所选作品': ['定位所選作品', '選択中の作品に移動', 'Center selected title'],
-  '恢复图谱布局': ['恢復圖譜布局', 'マップの配置をリセット', 'Reset graph layout'],
-  '无法保存图谱布局': ['無法儲存圖譜布局', 'マップの配置を保存できません', 'Could not save graph layout'],
   '部分关联可在子图中继续查看': [
     '部分關聯可在子圖中繼續查看',
     '一部の関連は部分マップで確認できます',

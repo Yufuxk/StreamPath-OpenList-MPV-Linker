@@ -212,15 +212,9 @@ void main() {
     );
     final group = (await store.filmGraphGroups(ids, sourceIds: sources)).single;
     expect(group.members, {a.identity, b.identity});
-    await store.saveFilmGraphPosition('wall:0', a.identity, (32, -19));
-    expect(await store.filmGraphPositions('wall:0'), {
-      a.identity: (32.0, -19.0),
-    });
     expect((await store.filmRelations(a.identity)).savedOrder, isEmpty);
     final zip = await store.portableSnapshot(collections: true);
     expect(zip.toString(), isNot(contains('film_graph_v1:')));
-    await store.saveFilmGraphPosition('wall:0', '', null);
-    expect(await store.filmGraphPositions('wall:0'), isEmpty);
   });
 
   test('只信任明确的电影合集与已确认绑定，按来源解析和稳定排序', () async {

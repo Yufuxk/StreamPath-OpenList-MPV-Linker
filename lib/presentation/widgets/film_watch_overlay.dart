@@ -564,14 +564,24 @@ class _UnwatchedCorner extends CustomPainter {
   const _UnwatchedCorner({required this.leading});
   final bool leading;
   @override
-  void paint(Canvas canvas, Size size) => canvas.drawPath(
-    Path()
-      ..moveTo(0, 0)
-      ..lineTo(size.width, 0)
-      ..lineTo(leading ? 0 : size.width, size.height)
-      ..close(),
-    Paint()..color = const Color(0xFFFF9500),
-  );
+  void paint(Canvas canvas, Size size) {
+    final path = Path();
+    if (leading) {
+      const radius = 8.0;
+      path
+        ..moveTo(0, radius)
+        ..quadraticBezierTo(0, 0, radius, 0)
+        ..lineTo(size.width, 0)
+        ..lineTo(0, size.height);
+    } else {
+      path
+        ..moveTo(0, 0)
+        ..lineTo(size.width, 0)
+        ..lineTo(size.width, size.height);
+    }
+    path.close();
+    canvas.drawPath(path, Paint()..color = const Color(0xFFFF9500));
+  }
   @override
   bool shouldRepaint(_UnwatchedCorner oldDelegate) =>
       leading != oldDelegate.leading;

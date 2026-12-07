@@ -18,6 +18,9 @@ class SPSearchField extends StatelessWidget {
     this.buttonTooltip,
     this.buttonKey,
     this.keyboardType = TextInputType.text,
+    this.onTapOutside,
+    this.border,
+    this.focusNode,
   });
 
   final TextEditingController controller;
@@ -27,6 +30,9 @@ class SPSearchField extends StatelessWidget {
   final String? buttonTooltip;
   final Key? buttonKey;
   final TextInputType keyboardType;
+  final TapRegionCallback? onTapOutside;
+  final InputBorder? border;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -50,10 +56,16 @@ class SPSearchField extends StatelessWidget {
       textInputAction: TextInputAction.search,
       inputFormatters: [FilteringTextInputFormatter.singleLineFormatter],
       controller: controller,
+      focusNode: focusNode,
       readOnly: readOnly,
       autofocus: autofocus,
       onChanged: onChanged,
+      onTapOutside: onTapOutside,
       decoration: InputDecoration(
+        border: border,
+        enabledBorder: border,
+        focusedBorder: border,
+        disabledBorder: border,
         hintText: hintText,
         prefixIcon: trailingButton ? null : button,
         prefixIconConstraints: iconConstraints,

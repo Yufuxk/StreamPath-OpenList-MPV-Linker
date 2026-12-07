@@ -20,8 +20,8 @@ class _GraphCanvas extends StatefulWidget {
     required this.onSelected,
     required this.onOpen,
     required this.onMenu,
-    required this.onSettled,
     required this.onIdle,
+    this.searchMatches = const {},
   });
 
   final FilmCatalogController catalog;
@@ -39,8 +39,9 @@ class _GraphCanvas extends StatefulWidget {
   final String? flying;
   final ValueChanged<String?> onSelected;
   final ValueChanged<String> onOpen;
-  final void Function(String, Offset) onMenu, onSettled;
+  final void Function(String, Offset) onMenu;
   final VoidCallback onIdle;
+  final Set<String> searchMatches;
 
   @override
   State<_GraphCanvas> createState() => _GraphCanvasState();
@@ -50,7 +51,6 @@ class _GraphCanvasState extends State<_GraphCanvas>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   _GraphMotion get _motion => widget.motion;
   final _focus = FocusNode();
-  final _folderBackdropKey = BackdropKey();
   ui.Image? _posterShadow;
   static const _shadowPadding = 44.0;
 
@@ -66,7 +66,6 @@ class _GraphCanvasState extends State<_GraphCanvas>
     value: widget.selected == null ? 0 : 1,
   );
   final _visible = <String>{};
-  final _original = <String, Offset>{};
   final _watch = ValueNotifier(<int, FilmWatchState>{});
   final _watchKnown = <int>{};
   int _watchGeneration = 0;
@@ -74,41 +73,49 @@ class _GraphCanvasState extends State<_GraphCanvas>
   Timer? _watchTimer;
   Timer? _artworkTimer;
   final _artwork = <String, ValueNotifier<bool>>{};
+  final _emptyCover = ValueNotifier<ui.Image?>(null);
+  final _wallCovers = <String, ValueListenable<ui.Image?>>{};
+  final _wallTitles = <String, ({Object key, ui.Image image, Size size})>{};
+  final _titleDims = <String, double>{};
+  final _coverBlends = <String, double>{};
+  final _badgeImages = <String, ({ui.Image image, Size size})>{};
+  bool _wallRepaintScheduled = false;
   final _hovered = ValueNotifier<String?>(null);
   Offset? _hoverPoint;
-  Timer? _zoomHoverTimer;
-  bool _overview = false;
-  final _springs =
-      <
-        String,
-        ({
-          SpringSimulation x,
-          SpringSimulation y,
-          Offset target,
-          double start,
-          bool save,
-        })
-      >{};
+  bool _hoverSuppressed = false;
+  bool _coverRetainScheduled = false;
+  double _textureBand = -.1;
+  final _titleTextures = FilmGraphTitleTextureCache();
+  late final _covers = FilmGraphCoverStore(widget.catalog.images);
+  static const _decodeWidths = [96, 144, 192, 256, 342];
+  int? _decodeWidth;
   final _labels = <(String, bool), TextPainter>{};
+  final _labelImages = <(String, bool), ({ui.Image image, Size size})>{};
   int _geometryRevision = 0, _visibleRevision = 0;
   int _boundsRevision = -1;
   Rect? _cachedLocalBounds;
   ({SpringSimulation x, SpringSimulation y, Offset target, double start})?
   _cameraSpring;
+  FilmGraphInertia? _inertia;
+  double _inertiaStart = 0;
+  Duration _lastMoveAt = Duration.zero;
+  Offset _lastMovePoint = Offset.zero;
+  Offset _moveVelocity = Offset.zero;
   Offset _rawPan = Offset.zero;
   late final Ticker _ticker = createTicker(_tick);
   late Map<String, Offset> positions = Map.of(widget.positions);
   Offset _camera = Offset.zero;
-  double _scale = 1.22, _elapsed = 0;
+  double _scale = 1.08, _elapsed = 0;
   Rect? _reportedViewport;
   Size _size = Size.zero;
   int? _pointer;
-  String? _pressed, _dragging, _click;
-  Offset _down = Offset.zero, _grab = Offset.zero, _clickPoint = Offset.zero;
+  String? _click;
+  Offset _down = Offset.zero, _clickPoint = Offset.zero;
+  bool _primary = false;
   Offset _appliedPointer = Offset.zero;
   Offset? _pendingPointer;
   final _trackpadUpdates = <PointerPanZoomUpdateEvent>[];
-  ({double target, double direction, Offset anchor})? _wheel;
+  Offset _wheelPending = Offset.zero;
   Duration _clickTime = Duration.zero;
   bool _moved = false, _right = false, _initialCenter = true;
   VelocityTracker? _velocity;
@@ -118,10 +125,20 @@ class _GraphCanvasState extends State<_GraphCanvas>
 
   bool get moving =>
       _pointer != null ||
-      _springs.isNotEmpty ||
       _trackpad != null ||
-      _wheel != null ||
-      _cameraSpring != null;
+      _wheelPending != Offset.zero ||
+      _cameraSpring != null ||
+      _inertia != null;
+
+  static double _fixedScaleForWidth(double width) {
+    if (width < 700) return .78;
+    if (width < 1000) return .86;
+    if (width < 1400) return .94;
+    if (width < 1800) return 1.02;
+    if (width < 2400) return 1.08;
+    return 1.16;
+  }
+
   Offset _screen(Offset point) => point * _scale + _camera;
   Offset _world(Offset point) => (point - _camera) / _scale;
   Rect _rect(String id) =>
@@ -190,22 +207,18 @@ class _GraphCanvasState extends State<_GraphCanvas>
     }
     if (old.revision != widget.revision || old.positions.isEmpty) {
       _cancel(notify: false);
-      _springs.clear();
       if (_ticker.isActive) _ticker.stop();
       positions = Map.of(widget.positions);
       _initialCenter = true;
       _reportedViewport = null;
-      _overview = false;
       _geometryRevision++;
     } else if (!mapEquals(old.positions, widget.positions)) {
       positions.removeWhere((id, _) => !widget.positions.containsKey(id));
       for (final entry in widget.positions.entries) {
-        if (old.positions[entry.key] != entry.value &&
-            !_original.containsKey(entry.key)) {
+        if (old.positions[entry.key] != entry.value) {
           positions[entry.key] = entry.value;
         }
       }
-      _springs.removeWhere((id, _) => !positions.containsKey(id));
       final activeWorks = widget.nodes.values
           .map((node) => node.work?.id)
           .toSet();
@@ -264,8 +277,12 @@ class _GraphCanvasState extends State<_GraphCanvas>
     _watchTimer?.cancel();
     _artworkTimer?.cancel();
     _watch.dispose();
-    _zoomHoverTimer?.cancel();
     _hovered.dispose();
+    _emptyCover.dispose();
+    for (final texture in _wallCovers.values) {
+      texture.removeListener(_wallCoverChanged);
+    }
+    _wallCovers.clear();
     _posterShadow?.dispose();
     for (final admitted in _artwork.values) {
       admitted.dispose();
@@ -274,6 +291,18 @@ class _GraphCanvasState extends State<_GraphCanvas>
     _focusFade.dispose();
     _focus.dispose();
     _clearLabels();
+    for (final title in _wallTitles.values) {
+      _titleTextures.releaseTitle(title.key);
+    }
+    _wallTitles.clear();
+    _titleDims.clear();
+    _coverBlends.clear();
+    for (final badge in _badgeImages.values) {
+      badge.image.dispose();
+    }
+    _badgeImages.clear();
+    _titleTextures.clear();
+    _covers.dispose();
     super.dispose();
   }
 
@@ -313,6 +342,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
       for (final id in waiting.take(6)) {
         _artwork.putIfAbsent(id, () => ValueNotifier(false)).value = true;
       }
+      _motion.changed();
       _scheduleArtwork();
     });
   }
@@ -364,41 +394,71 @@ class _GraphCanvasState extends State<_GraphCanvas>
       label.dispose();
     }
     _labels.clear();
+    for (final texture in _labelImages.values) {
+      texture.image.dispose();
+    }
+    _labelImages.clear();
   }
 
-  double get _fitScale {
-    final bounds = _bounds;
-    if (bounds == null || _size.isEmpty) return .83;
-    return math.min(
-      (_size.width - 44) / bounds.width,
-      (_size.height - 44) / bounds.height,
+  ({ui.Image image, Size size}) _labelImage(
+    String text,
+    bool hot,
+    TextPainter label,
+  ) => _labelImages.putIfAbsent((text, hot), () {
+    const density = 2.0;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder)..scale(density);
+    label.paint(canvas, Offset.zero);
+    final picture = recorder.endRecording();
+    final image = picture.toImageSync(
+      (label.width * density).ceil(),
+      (label.height * density).ceil(),
     );
+    picture.dispose();
+    return (image: image, size: Size(label.width, label.height));
+  });
+
+  int _decodeWidthFor(double scale, double dpr) {
+    final desired = filmGraphPosterSize.width * scale * dpr * 1.5;
+    for (final candidate in _decodeWidths) {
+      if (candidate >= desired) return candidate;
+    }
+    return _decodeWidths.last;
   }
 
-  double get _minScale => .76;
-  double get _maxScale =>
-      ((_size.height - 52) / filmGraphPosterSize.height).clamp(.85, 1.75);
+  /// 固定尺度下纹理始终按当前档生成，不再随缩放切换。
+  double get _textureScale => _scale;
+
+  ({ui.Image image, Size size}) _badgeTexture(String text) =>
+      _badgeImages.putIfAbsent(text, () {
+        final label = TextPainter(
+          text: TextSpan(
+            text: text,
+            style: Theme.of(
+              context,
+            ).textTheme.labelSmall?.copyWith(color: Colors.white),
+          ),
+          maxLines: 1,
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+        )..layout();
+        const density = 2.0;
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder)..scale(density);
+        label.paint(canvas, Offset.zero);
+        final picture = recorder.endRecording();
+        final image = picture.toImageSync(
+          (label.width * density).ceil(),
+          (label.height * density).ceil(),
+        );
+        picture.dispose();
+        final size = Size(label.width, label.height);
+        label.dispose();
+        return (image: image, size: size);
+      });
 
   Rect _folderScreenRect(FilmGraphFolder folder) =>
       _screen(folder.bounds.topLeft) & (folder.bounds.size * _scale);
-
-  Offset _dragCenter(String id, Offset desired) {
-    final folder = widget.folders
-        .where((folder) => folder.members.contains(id))
-        .firstOrNull;
-    if (folder == null) return desired;
-    final area = folder.bounds.deflate(12);
-    return Offset(
-      desired.dx.clamp(
-        area.left + filmGraphPosterSize.width / 2,
-        area.right - filmGraphPosterSize.width / 2,
-      ),
-      desired.dy.clamp(
-        area.top + filmGraphFolderHeader + filmGraphPosterSize.height / 2,
-        area.bottom - filmGraphPosterSize.height / 2,
-      ),
-    );
-  }
 
   Widget _folder(FilmGraphFolder folder, ThemeData theme) {
     final box = _folderScreenRect(folder);
@@ -410,15 +470,19 @@ class _GraphCanvasState extends State<_GraphCanvas>
       )),
       rect: box,
       child: IgnorePointer(
-        child: GlassSurface(
-          level: GlassSurfaceLevel.raised,
-          color: Colors.white.withValues(alpha: .035),
-          borderRadius: BorderRadius.circular(20 * _scale),
-          border: Border.all(color: Colors.white.withValues(alpha: .08)),
-          showShadow: false,
-          blur: true,
-          groupBackdrop: true,
-          blurSigma: 14,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                Colors.white.withValues(alpha: .06),
+                Colors.white.withValues(alpha: .025),
+              ],
+            ),
+            borderRadius: BorderRadius.circular(20 * _scale),
+            border: Border.all(color: Colors.white.withValues(alpha: .08)),
+          ),
           child: Align(
             alignment: Alignment.topLeft,
             child: Padding(
@@ -428,15 +492,25 @@ class _GraphCanvasState extends State<_GraphCanvas>
                 16 * _scale,
                 0,
               ),
-              child: Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontSize: (16 * _scale).clamp(9, 23),
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white.withValues(alpha: .64),
-                  letterSpacing: .8,
+              child: Transform.scale(
+                scale: (16 * _scale).clamp(9, 23) / 16,
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 280,
+                  child: FilmGraphTitleTexture(
+                    title: title,
+                    year: null,
+                    maxLines: 1,
+                    density: 1.5,
+                    cache: _titleTextures,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white.withValues(alpha: .64),
+                      letterSpacing: .8,
+                    ),
+                    yearStyle: null,
+                  ),
                 ),
               ),
             ),
@@ -444,13 +518,6 @@ class _GraphCanvasState extends State<_GraphCanvas>
         ),
       ),
     );
-  }
-
-  Rect? get _bounds {
-    if (widget.wallAreas.isNotEmpty) {
-      return widget.wallAreas.reduce((a, b) => a.expandToInclude(b));
-    }
-    return _localBounds;
   }
 
   Rect? get _localBounds {
@@ -484,56 +551,26 @@ class _GraphCanvasState extends State<_GraphCanvas>
     _motion.changed();
   }
 
-  void fit() {
-    final bounds = _bounds;
-    if (bounds == null || _size.isEmpty) return;
+  void centerWorld(Offset world, {bool clamp = true}) {
+    if (_size.isEmpty) return;
     _stopCamera();
-    _overview = widget.wallAreas.isEmpty && _fitScale < _minScale;
-    _scale = _fitScale.clamp(
-      _overview ? .01 : _minScale,
-      math.min(1.15, _maxScale),
-    );
-    _camera = _boundedCamera(
-      _size.center(Offset.zero) - bounds.center * _scale,
-    );
+    final target = _size.center(Offset.zero) - world * _scale;
+    _camera = clamp ? _boundedCamera(target) : target;
     _motion.changed();
   }
 
-  void zoom(double factor, [Offset? pivot]) {
-    if (widget.blocked || _dragging != null) return;
-    _stopCamera();
-    _zoomHoverTimer?.cancel();
-    _zoomHoverTimer = Timer(const Duration(milliseconds: 130), _updateHover);
-    _zoomTo(_scale * factor, pivot ?? _size.center(Offset.zero));
-    _motion.changed();
-  }
-
-  void _zoomTo(double target, Offset anchor) {
-    final world = _world(anchor);
-    _scale = target.clamp(math.min(_scale, _minScale), _maxScale);
-    if (_scale >= _minScale) _overview = false;
-    _camera = _boundedCamera(anchor - world * _scale);
-    _rawPan = _camera;
-  }
-
-  void _wheelZoom(PointerScrollEvent event) {
-    if (_pointer != null || _trackpad != null) return;
-    final delta = -event.scrollDelta.dy * .0017;
-    if (delta == 0) return;
-    final current = math.log(_scale);
-    final wheel = _wheel;
-    final base = wheel?.direction == delta.sign ? wheel!.target : current;
-    final target = (base + delta).clamp(
-      math.log(math.min(_scale, _minScale)),
-      math.log(_maxScale),
-    );
-    if (current == target && wheel == null) return;
+  void _wheelScroll(PointerScrollEvent event) {
+    if (widget.blocked || _pointer != null || _trackpad != null) return;
+    final keys = HardwareKeyboard.instance;
+    if (keys.isControlPressed || keys.isMetaPressed) return;
+    var delta = event.scrollDelta;
+    if (keys.isShiftPressed && delta.dx == 0) {
+      delta = Offset(delta.dy, 0);
+    }
+    if (delta == Offset.zero) return;
     _cameraSpring = null;
-    _wheel = (
-      target: target,
-      direction: delta.sign,
-      anchor: event.localPosition,
-    );
+    _inertia = null;
+    _wheelPending += delta;
     _startTicker();
   }
 
@@ -587,7 +624,139 @@ class _GraphCanvasState extends State<_GraphCanvas>
 
   void _stopCamera() {
     _cameraSpring = null;
-    _wheel = null;
+    _inertia = null;
+    _wheelPending = Offset.zero;
+  }
+
+  void _wheelPan(Offset delta) {
+    _rawPan = _camera + delta;
+    _camera = _boundedCamera(_rawPan);
+  }
+
+  void _scheduleCoverRetain() {
+    if (_coverRetainScheduled) return;
+    _coverRetainScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _coverRetainScheduled = false;
+      if (mounted) _covers.retain(_visible);
+    });
+  }
+
+  void _wallCoverChanged() => _motion.changed();
+
+  void _scheduleWallRepaint() {
+    if (_wallRepaintScheduled) return;
+    _wallRepaintScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _wallRepaintScheduled = false;
+      if (mounted) _motion.changed();
+    });
+  }
+
+  void _syncWallTitles() {
+    final defaults = DefaultTextStyle.of(context);
+    final theme = Theme.of(context);
+    final bold = MediaQuery.boldTextOf(context);
+    final scaler = MediaQuery.textScalerOf(context);
+    final direction = Directionality.of(context);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final heightBehavior =
+        defaults.textHeightBehavior ??
+        DefaultTextHeightBehavior.maybeOf(context);
+    final width = filmGraphPosterSize.width - 14;
+    final density = (1.8 * _textureScale / 1.75).clamp(.8, 1.8) * dpr;
+    final titleStyle = _effectiveTitleStyle(
+      defaults.style,
+      theme.textTheme.titleSmall?.copyWith(
+        color: Colors.white.withValues(alpha: .92),
+        fontWeight: FontWeight.w600,
+      ),
+      bold,
+    );
+    final yearStyle = _effectiveTitleStyle(
+      defaults.style,
+      theme.textTheme.labelSmall?.copyWith(
+        color: Colors.white.withValues(alpha: .65),
+      ),
+      bold,
+    );
+    for (final id in _visible) {
+      final node = widget.nodes[id];
+      final title = node?.work?.title ?? context.l10n.text('作品不可用');
+      final year = node?.work?.year;
+      final key = _titleTextures.titleKey(
+        title: title,
+        year: year,
+        titleStyle: titleStyle,
+        yearStyle: yearStyle,
+        width: width,
+        density: density,
+        maxLines: 2,
+        scaler: scaler,
+        direction: direction,
+        heightBehavior: heightBehavior,
+        widthBasis: defaults.textWidthBasis,
+        align: defaults.textAlign ?? TextAlign.start,
+      );
+      final existing = _wallTitles[id];
+      if (existing?.key == key) continue;
+      if (existing != null) _titleTextures.releaseTitle(existing.key);
+      final resolved = _titleTextures.resolveTitle(
+        title: title,
+        year: year,
+        titleStyle: titleStyle,
+        yearStyle: yearStyle,
+        width: width,
+        density: density,
+        maxLines: 2,
+        scaler: scaler,
+        direction: direction,
+        heightBehavior: heightBehavior,
+        widthBasis: defaults.textWidthBasis,
+        align: defaults.textAlign ?? TextAlign.start,
+      );
+      _wallTitles[id] = resolved;
+      _titleDims.putIfAbsent(id, () => _cardDim);
+    }
+    for (final id in _wallTitles.keys.toList()) {
+      if (_visible.contains(id)) continue;
+      _titleTextures.releaseTitle(_wallTitles.remove(id)!.key);
+      _titleDims.remove(id);
+    }
+  }
+
+  TextStyle _effectiveTitleStyle(TextStyle base, TextStyle? style, bool bold) {
+    final effective = style == null || style.inherit
+        ? base.merge(style)
+        : style;
+    return bold
+        ? effective.merge(const TextStyle(fontWeight: FontWeight.bold))
+        : effective;
+  }
+
+  void _syncWallCovers() {
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final width = (filmGraphPosterSize.width * _textureScale * dpr).ceil();
+    for (final id in _visible) {
+      if (_artwork[id]?.value != true) continue;
+      final node = widget.nodes[id];
+      if (node == null) continue;
+      final texture = _covers.ensure(
+        id,
+        node.work?.posterPath,
+        _decodeWidth ?? 342,
+        width,
+      );
+      final existing = _wallCovers[id];
+      if (identical(existing, texture)) continue;
+      existing?.removeListener(_wallCoverChanged);
+      texture.addListener(_wallCoverChanged);
+      _wallCovers[id] = texture;
+    }
+    for (final id in _wallCovers.keys.toList()) {
+      if (_visible.contains(id)) continue;
+      _wallCovers.remove(id)?.removeListener(_wallCoverChanged);
+    }
   }
 
   void _startTicker() {
@@ -626,13 +795,18 @@ class _GraphCanvasState extends State<_GraphCanvas>
     );
   }
 
+  void _startInertia(Offset direction, double amplitude) {
+    _startTicker();
+    _inertiaStart = _elapsed;
+    _inertia = FilmGraphInertia(
+      from: _camera,
+      direction: direction,
+      amplitude: amplitude,
+    );
+  }
+
   String? _hit(Offset point) {
     final world = _world(point);
-    if (_dragging case final active?) {
-      if (filmGraphPosterRect(positions[active]!).contains(world)) {
-        return active;
-      }
-    }
     for (final id in _visible.toList().reversed) {
       if (filmGraphPosterRect(positions[id]!).contains(world)) return id;
     }
@@ -640,7 +814,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
   }
 
   void _updateHover() {
-    if (widget.blocked || moving || _zoomHoverTimer?.isActive == true) {
+    if (_hoverSuppressed || widget.blocked || moving) {
       return;
     }
     final point = _hoverPoint;
@@ -674,36 +848,40 @@ class _GraphCanvasState extends State<_GraphCanvas>
     _pointer = event.pointer;
     _down = event.localPosition;
     _appliedPointer = _down;
+    _lastMoveAt = event.timeStamp;
+    _lastMovePoint = _down;
+    _moveVelocity = Offset.zero;
     if (event.kind == PointerDeviceKind.mouse) _hoverPoint = _down;
     _moved = false;
     _right = (event.buttons & kSecondaryButton) != 0;
-    _pressed =
-        (event.buttons & kMiddleMouseButton) != 0 ||
-            HardwareKeyboard.instance.isLogicalKeyPressed(
-              LogicalKeyboardKey.space,
-            )
-        ? null
-        : _hit(_down);
-    final id = _pressed;
+    _primary = (event.buttons & kPrimaryButton) != 0 && !_right;
     if (!_right) {
       _velocity = VelocityTracker.withKind(event.kind)
         ..addPosition(event.timeStamp, _down);
-    }
-    if (id != null && !_right) {
-      final pos = positions[id]!;
-      _grab = _world(_down) - pos;
-      final spring = _springs.remove(id);
-      _original[id] = spring?.target ?? pos;
     }
   }
 
   void _move(PointerMoveEvent event) {
     if (_pointer != event.pointer || _right) return;
+    final elapsed = event.timeStamp - _lastMoveAt;
+    if (elapsed > Duration.zero) {
+      _moveVelocity =
+          (event.localPosition - _lastMovePoint) /
+          (elapsed.inMicroseconds / Duration.microsecondsPerSecond);
+    }
+    _lastMoveAt = event.timeStamp;
+    _lastMovePoint = event.localPosition;
     if (event.kind == PointerDeviceKind.mouse) {
       _hoverPoint = event.localPosition;
     }
-    if (!_moved && (event.localPosition - _down).distance < 5) return;
-    _moved = true;
+    if (!_moved) {
+      if ((event.localPosition - _down).distance < 5) return;
+      _moved = true;
+      // 拖动画布期间不把按下的封面当作悬停目标；松开后等下一次真实移动再恢复。
+      _hoverSuppressed = true;
+      _hoverPoint = null;
+      _hovered.value = null;
+    }
     _click = null;
     _velocity?.addPosition(event.timeStamp, event.localPosition);
     _pendingPointer = event.localPosition;
@@ -715,60 +893,14 @@ class _GraphCanvasState extends State<_GraphCanvas>
     final delta = point - _appliedPointer;
     _appliedPointer = point;
     if (delta == Offset.zero) return;
-    final id = _pressed;
-    if (id == null) {
-      _pan(delta);
-      return;
-    }
-    _dragging = id;
-    positions[id] = _dragCenter(id, _world(point) - _grab);
-    _geometryRevision++;
-    _avoid(id);
+    _pan(delta);
   }
 
   void _applyTrackpad() {
     for (final event in _trackpadUpdates) {
       _pan(event.panDelta);
-      if (event.scale > 0 && event.scale != _trackpad) {
-        _zoomTo(_scale * event.scale / _trackpad!, event.localPosition);
-        _trackpad = event.scale;
-      }
     }
     _trackpadUpdates.clear();
-  }
-
-  void _avoid(String active) {
-    if (_original.length >= 5) return;
-    final center = positions[active]!;
-    final rect = filmGraphPosterRect(center).inflate(8);
-    for (final id in _visible) {
-      if (id == active ||
-          _original.containsKey(id) ||
-          _springs.containsKey(id)) {
-        continue;
-      }
-      final from = positions[id]!;
-      if (!rect.overlaps(filmGraphPosterRect(from))) continue;
-      final delta = from - center;
-      final displacement = delta.dx.abs() > delta.dy.abs()
-          ? Offset(delta.dx.isNegative ? -68 : 68, 0)
-          : Offset(0, delta.dy.isNegative ? -76 : 76);
-      final target = from + displacement;
-      final area = filmGraphPosterRect(target);
-      if (!filmGraphCanPlace(id, target, widget.folders) ||
-          rect.overlaps(area) ||
-          positions.entries.any(
-            (entry) =>
-                entry.key != id &&
-                entry.key != active &&
-                area.inflate(8).overlaps(filmGraphPosterRect(entry.value)),
-          )) {
-        continue;
-      }
-      _original[id] = from;
-      _spring(id, target, Offset.zero, save: false);
-      return;
-    }
   }
 
   void _up(PointerUpEvent event) {
@@ -777,63 +909,43 @@ class _GraphCanvasState extends State<_GraphCanvas>
       _hoverPoint = event.localPosition;
     }
     if (_moved) _applyPointer(event.localPosition);
-    final id = _pressed;
-    final dragged = _dragging;
     _velocity?.addPosition(event.timeStamp, event.localPosition);
     final pixelVelocity =
         _velocity?.getVelocity().pixelsPerSecond ?? Offset.zero;
-    final velocity = pixelVelocity / _scale;
     _pointer = null;
-    _pressed = null;
-    _dragging = null;
     _velocity = null;
-    if (id == null && _moved) {
-      _settleCamera(pixelVelocity);
-      _motion.changed();
-    }
-    if (dragged != null) {
-      for (final neighbor in _original.keys.where((key) => key != dragged)) {
-        final spring = _springs[neighbor];
-        if (spring == null) {
-          widget.onSettled(neighbor, positions[neighbor]!);
-        } else {
-          _springs[neighbor] = (
-            x: spring.x,
-            y: spring.y,
-            start: spring.start,
-            target: spring.target,
-            save: true,
-          );
-        }
+    if (_moved) {
+      final fresh =
+          event.timeStamp - _lastMoveAt <= FilmGraphInertia.staleRelease;
+      final speed = _moveVelocity.distance;
+      final legal = _boundedCamera(_camera);
+      final canCoast = (legal - _camera).distance <= .01;
+      if (!_reduced &&
+          _primary &&
+          fresh &&
+          canCoast &&
+          speed >= FilmGraphInertia.minSpeed) {
+        final capped = math.min(speed, FilmGraphInertia.maxSpeed);
+        _startInertia(_moveVelocity / speed, capped * FilmGraphInertia.power);
+        _motion.changed();
+        widget.onIdle();
+        return;
       }
-      final desired = positions[dragged]!;
-      final occupied = positions.entries
-          .where((row) => row.key != dragged)
-          .map((row) => _springs[row.key]?.target ?? row.value);
-      final target = settleFilmGraphNode(
-        desired,
-        occupied,
-        _original[dragged]!,
-        allowed: (point) => filmGraphCanPlace(dragged, point, widget.folders),
-      );
-      _original.clear();
-      _spring(dragged, target, velocity, save: true);
+      _settleCamera(fresh ? pixelVelocity : Offset.zero);
       _motion.changed();
       widget.onIdle();
       return;
     }
-    final previous = _original[id];
-    if (id != null && previous != null) {
-      _spring(id, previous, Offset.zero, save: false);
-    }
-    _original.clear();
-    if (id == null && !_moved && !_right) widget.onSelected(null);
-    _updateHover();
-    if (id == null || _moved || _hit(event.localPosition) != id) {
+    if (!_moved) _hoverSuppressed = false;
+    final id = _hit(event.localPosition);
+    if (id == null) {
+      if (!_right) widget.onSelected(null);
+      _updateHover();
       widget.onIdle();
       return;
     }
     widget.onSelected(id);
+    _updateHover();
     if (_right) {
       _click = null;
       widget.onMenu(id, event.position);
@@ -851,24 +963,16 @@ class _GraphCanvasState extends State<_GraphCanvas>
   }
 
   void cancel() {
-    _cancel(notify: false);
-    for (final entry in _springs.entries) {
-      positions[entry.key] = entry.value.target;
-      if (entry.value.save) widget.onSettled(entry.key, entry.value.target);
-    }
-    _springs.clear();
-    if (_ticker.isActive) _ticker.stop();
-    _motion.changed();
+    _cancel();
   }
 
   void _cancel({bool notify = true}) {
     final panning =
         _cameraSpring != null ||
+        _inertia != null ||
         _trackpad != null ||
-        (_pointer != null && _pressed == null && _moved);
+        (_pointer != null && _moved);
     _pointer = null;
-    _pressed = null;
-    _dragging = null;
     _trackpad = null;
     _trackpadUpdates.clear();
     _pendingPointer = null;
@@ -876,54 +980,8 @@ class _GraphCanvasState extends State<_GraphCanvas>
     _click = null;
     _stopCamera();
     if (panning) _camera = _boundedCamera(_camera);
-    _geometryRevision++;
-    for (final entry in _original.entries) {
-      _springs.remove(entry.key);
-      positions[entry.key] = entry.value;
-    }
-    _original.clear();
-    if (_springs.isEmpty && _ticker.isActive) _ticker.stop();
+    if (_ticker.isActive) _ticker.stop();
     if (notify) _motion.changed();
-  }
-
-  void _spring(
-    String id,
-    Offset target,
-    Offset velocity, {
-    required bool save,
-  }) {
-    final from = positions[id]!;
-    if (_reduced || (from - target).distance < .35) {
-      positions[id] = target;
-      _geometryRevision++;
-      if (save) widget.onSettled(id, target);
-      _motion.changed();
-      return;
-    }
-    final spec = SpringDescription.withDampingRatio(
-      mass: 1,
-      stiffness: 320,
-      ratio: .86,
-    );
-    final cap = math.min(1100.0, (from - target).distance * 14);
-    _startTicker();
-    _springs[id] = (
-      x: SpringSimulation(
-        spec,
-        from.dx,
-        target.dx,
-        velocity.dx.clamp(-cap, cap),
-      ),
-      y: SpringSimulation(
-        spec,
-        from.dy,
-        target.dy,
-        velocity.dy.clamp(-cap, cap),
-      ),
-      target: target,
-      start: _elapsed,
-      save: save,
-    );
   }
 
   void _tick(Duration duration) {
@@ -938,18 +996,29 @@ class _GraphCanvasState extends State<_GraphCanvas>
       _applyTrackpad();
       changed = true;
     }
-    if (_wheel case final wheel?) {
-      final start = math.log(_scale);
-      final remaining = wheel.target - start;
-      final done = _reduced || remaining.abs() <= .0003;
-      final next = done
-          ? wheel.target
-          : start + remaining * (1 - math.exp(-32 * (_elapsed - previous)));
-      if (next != start) {
-        _zoomTo(math.exp(next), wheel.anchor);
-        changed = true;
+    if (_wheelPending != Offset.zero) {
+      final dt = ((_elapsed - previous) * 1000).clamp(0.0, 50.0);
+      final factor = _reduced ? 1.0 : 1 - math.exp(-dt / 80);
+      var step = _wheelPending * factor;
+      final rest = _wheelPending - step;
+      if (rest.distance < .5) {
+        step = _wheelPending;
+        _wheelPending = Offset.zero;
+      } else {
+        _wheelPending = rest;
       }
-      if (done) _wheel = null;
+      _wheelPan(-step);
+      changed = true;
+    }
+    if (_inertia case final inertia?) {
+      final t = _elapsed - _inertiaStart;
+      final requested = inertia.positionAt(t);
+      final legal = _boundedCamera(requested);
+      _camera = legal;
+      changed = true;
+      if (inertia.doneAt(t) || (legal - requested).distance > .01) {
+        _inertia = null;
+      }
     }
     if (_cameraSpring case final spring?) {
       final t = _elapsed - spring.start;
@@ -961,23 +1030,10 @@ class _GraphCanvasState extends State<_GraphCanvas>
       }
       changed = true;
     }
-    if (_springs.isNotEmpty) {
-      _geometryRevision++;
-      changed = true;
-    }
-    for (final entry in _springs.entries.toList()) {
-      final spring = entry.value;
-      final time = _elapsed - spring.start;
-      if (_springSettled(spring.x, spring.y, spring.target, time, _scale)) {
-        positions[entry.key] = spring.target;
-        _springs.remove(entry.key);
-        if (spring.save) widget.onSettled(entry.key, spring.target);
-      } else {
-        positions[entry.key] = Offset(spring.x.x(time), spring.y.x(time));
-      }
-    }
     if (changed) _motion.changed();
-    if (_springs.isEmpty && _cameraSpring == null && _wheel == null) {
+    if (_cameraSpring == null &&
+        _wheelPending == Offset.zero &&
+        _inertia == null) {
       _ticker.stop();
       if (!moving) {
         _updateHover();
@@ -1010,37 +1066,8 @@ class _GraphCanvasState extends State<_GraphCanvas>
       widget.onOpen(select);
     } else if (key == LogicalKeyboardKey.home && select != null) {
       center(select);
-    } else if (key == LogicalKeyboardKey.equal ||
-        key == LogicalKeyboardKey.minus) {
-      zoom(key == LogicalKeyboardKey.equal ? 1.2 : 1 / 1.2);
     } else {
-      final direction = switch (key) {
-        LogicalKeyboardKey.arrowLeft => const Offset(-24, 0),
-        LogicalKeyboardKey.arrowRight => const Offset(24, 0),
-        LogicalKeyboardKey.arrowUp => const Offset(0, -24),
-        LogicalKeyboardKey.arrowDown => const Offset(0, 24),
-        _ => null,
-      };
-      if (direction == null ||
-          select == null ||
-          !HardwareKeyboard.instance.isShiftPressed) {
-        return KeyEventResult.ignored;
-      }
-      final start = positions[select]!;
-      final others = positions.entries
-          .where((row) => row.key != select)
-          .map((row) => row.value);
-      _spring(
-        select,
-        settleFilmGraphNode(
-          _dragCenter(select, start + direction),
-          others,
-          start,
-          allowed: (point) => filmGraphCanPlace(select, point, widget.folders),
-        ),
-        Offset.zero,
-        save: true,
-      );
+      return KeyEventResult.ignored;
     }
     return KeyEventResult.handled;
   }
@@ -1050,75 +1077,104 @@ class _GraphCanvasState extends State<_GraphCanvas>
     final title = node.work?.title ?? l10n.text('作品不可用');
     final available = node.target.available;
     final selected = widget.selected == node.identity;
+    final searching = widget.searchMatches.isNotEmpty;
+    final searchMatch = widget.searchMatches.contains(node.identity);
 
-    final border = BorderRadius.circular(8);
-    final glow = const Color(0xFFACD6FF).withValues(alpha: .55);
     final duration = _reduced
         ? Duration.zero
         : const Duration(milliseconds: 155);
     final year = node.work?.year;
     // 悬停与选中只缩放封面，标题、角标和边框保持静止。
-    final cover = ValueListenableBuilder(
+    final admitted = _artwork.putIfAbsent(
+      node.identity,
+      () => ValueNotifier(false),
+    );
+    final cover = ValueListenableBuilder<String?>(
       valueListenable: _hovered,
-      builder: (_, hovered, child) => AnimatedScale(
-        scale: (selected || hovered == node.identity) && !_reduced ? 1.05 : 1,
-        duration: duration,
-        curve: Curves.easeOutCubic,
-        child: child,
-      ),
-      child: ValueListenableBuilder(
-        valueListenable: _watch,
-        builder: (context, states, child) {
-          final watch = available ? states[node.work?.id] : null;
-          return FilmPosterWatchDecoration(
-            leadingCorner: true,
-            progressInset: 5,
-            unwatched: watch?.status == FilmWatchStatus.unwatched,
-            fraction: watch?.status == FilmWatchStatus.inProgress
-                ? watch?.fraction
-                : null,
-            child: child!,
-          );
-        },
-        child: Stack(
-          fit: StackFit.expand,
-          clipBehavior: Clip.none,
-          children: [
-            ValueListenableBuilder(
-              valueListenable: _artwork.putIfAbsent(
-                node.identity,
-                () => ValueNotifier(false),
-              ),
-              builder: (_, admitted, _) => FilmArtwork(
-                key: ValueKey(node.work?.posterPath),
-                cache: widget.catalog.images,
-                path: admitted ? node.work?.posterPath : null,
-                width: filmGraphPosterSize.width,
-                height: filmGraphPosterSize.height,
-                borderRadius: 0,
-                clipBehavior: Clip.none,
-                showCachedImmediately: true,
-              ),
-            ),
-            const Positioned(
-              left: -2,
-              right: -2,
-              top: 0,
-              bottom: -2,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [Colors.transparent, Color(0xEB080A0F)],
-                    stops: [.55, .98],
-                  ),
+      builder: (_, hovered, _) {
+        final dim = selected || (searching && searchMatch)
+            ? 0.0
+            : (hovered == node.identity ? 0.0 : _cardDim);
+        final active = (selected || hovered == node.identity) && !_reduced;
+        return TweenAnimationBuilder<double>(
+          tween: Tween<double>(end: dim),
+          duration: duration,
+          curve: Curves.easeOut,
+          builder: (_, dimValue, _) => Stack(
+            fit: StackFit.expand,
+            clipBehavior: Clip.none,
+            children: [
+              if (_titleDims[node.identity] != dimValue)
+                Builder(
+                  builder: (_) {
+                    _titleDims[node.identity] = dimValue;
+                    _scheduleWallRepaint();
+                    return const SizedBox.shrink();
+                  },
+                ),
+              TweenAnimationBuilder<double>(
+                tween: Tween<double>(end: active ? 1 : 0),
+                duration: duration,
+                curve: Curves.easeOutCubic,
+                builder: (_, blend, _) => ValueListenableBuilder<bool>(
+                  valueListenable: admitted,
+                  builder: (_, isAdmitted, _) {
+                    if (_coverBlends[node.identity] != blend) {
+                      _coverBlends[node.identity] = blend;
+                      _scheduleWallRepaint();
+                    }
+                    final path = isAdmitted ? node.work?.posterPath : null;
+                    final texture = active && isAdmitted
+                        ? _covers.ensure(
+                            node.identity,
+                            path,
+                            _decodeWidth ?? 342,
+                            (filmGraphPosterSize.width *
+                                    _textureScale *
+                                    MediaQuery.devicePixelRatioOf(context))
+                                .ceil(),
+                          )
+                        : _emptyCover;
+                    if (active && isAdmitted) {
+                      _covers.ensureSelected(node.identity);
+                    }
+                    return SizedBox.expand(
+                      child: FilmGraphCover(
+                        texture: texture,
+                        selectedTexture: null,
+                        path: path,
+                        dim: dimValue,
+                        blend: 0,
+                        overlayOnly: true,
+                      ),
+                    );
+                  },
                 ),
               ),
-            ),
-          ],
-        ),
-      ),
+              Positioned(
+                left: 9 - FilmGraphTitleTexture.padding,
+                right: 9 - FilmGraphTitleTexture.padding,
+                bottom: 12 - FilmGraphTitleTexture.padding,
+                child: FilmGraphTitleTexture(
+                  title: title,
+                  year: year,
+                  cache: _titleTextures,
+                  dim: dimValue,
+                  density: (1.8 * _textureScale / 1.75).clamp(.8, 1.8),
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: Colors.white.withValues(alpha: .92),
+                    fontWeight: FontWeight.w600,
+                  ),
+                  yearStyle: theme.textTheme.labelSmall?.copyWith(
+                    color: Colors.white.withValues(alpha: .65),
+                  ),
+                  paint: false,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
     return Focus(
       onFocusChange: (focused) {
@@ -1129,125 +1185,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
         selected: widget.selected == node.identity,
         label: title,
         onTap: available ? () => widget.onOpen(node.identity) : null,
-        child: Stack(
-          fit: StackFit.expand,
-          clipBehavior: Clip.none,
-          children: [
-            if (_posterShadow case final shadow?)
-              Positioned(
-                left: -_shadowPadding,
-                right: -_shadowPadding,
-                top: -_shadowPadding,
-                bottom: -_shadowPadding,
-                child: RawImage(
-                  image: shadow,
-                  fit: BoxFit.fill,
-                  filterQuality: FilterQuality.low,
-                ),
-              ),
-            AnimatedContainer(
-              duration: duration,
-              decoration: BoxDecoration(
-                borderRadius: border,
-                boxShadow: [
-                  if (_posterShadow == null) ..._posterShadows,
-                  if (selected)
-                    BoxShadow(
-                      color: glow.withValues(alpha: .25),
-                      blurRadius: 14,
-                    ),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: border,
-                clipBehavior: Clip.antiAliasWithSaveLayer,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    cover,
-                    Positioned(
-                      left: 9 - FilmGraphTitleTexture.padding,
-                      right: 9 - FilmGraphTitleTexture.padding,
-                      bottom: 12 - FilmGraphTitleTexture.padding,
-                      child: FilmGraphTitleTexture(
-                        title: title,
-                        year: year,
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          color: Colors.white.withValues(alpha: .92),
-                          fontWeight: FontWeight.w600,
-                        ),
-                        yearStyle: theme.textTheme.labelSmall?.copyWith(
-                          color: Colors.white.withValues(alpha: .65),
-                        ),
-                      ),
-                    ),
-                    // 没有选中作品时，未悬停的卡片整体压暗，悬停后回到常规亮度；
-                    // 选中后沿用原有选择淡化，不再叠加压暗。
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        child: ValueListenableBuilder<String?>(
-                          valueListenable: _hovered,
-                          builder: (_, hovered, _) {
-                            final dim =
-                                widget.selected == null &&
-                                hovered != node.identity;
-                            return TweenAnimationBuilder<double>(
-                              tween: Tween<double>(end: dim ? _cardDim : 0),
-                              duration: duration,
-                              curve: Curves.easeOut,
-                              builder: (_, value, _) => ColoredBox(
-                                key: const Key('film-graph-card-dimmer'),
-                                color: Colors.black.withValues(alpha: value),
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            if (node.identity == widget.anchor || !available)
-              Positioned(
-                left: 8,
-                right: 8,
-                top: 8,
-                child: Align(
-                  alignment: Alignment.topLeft,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: const Color(0xCF16161B),
-                      borderRadius: BorderRadius.circular(5),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 3,
-                      ),
-                      child: AppText(
-                        available ? '当前作品' : '当前来源不可用',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            AnimatedContainer(
-              duration: duration,
-              decoration: BoxDecoration(
-                border: Border.all(
-                  color: selected ? glow : Colors.white.withValues(alpha: .12),
-                ),
-                borderRadius: border,
-              ),
-            ),
-          ],
-        ),
+        child: cover,
       ),
     );
   }
@@ -1261,21 +1199,13 @@ class _GraphCanvasState extends State<_GraphCanvas>
       _locale = locale;
       _clearLabels();
     }
-    final related = <String>{
-      ?widget.selected,
-      for (final edge in widget.edges)
-        if (edge.from == widget.selected)
-          edge.to
-        else if (edge.to == widget.selected)
-          edge.from,
-    };
     final titles = {
       for (final edge in widget.edges)
         edge.type: context.l10n.text(edge.type.label),
     };
     final painter = _GraphPainter(this, theme, titles);
     final faces = <String, Widget>{};
-    (int, int, Offset, Size, String?)? lastCards;
+    (int, int, Offset, Size)? lastCards;
     Widget? cards;
     return Focus(
       focusNode: _focus,
@@ -1286,6 +1216,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
           behavior: HitTestBehavior.opaque,
           onPointerDown: _press,
           onPointerHover: (event) {
+            _hoverSuppressed = false;
             _hoverPoint = event.localPosition;
             _updateHover();
           },
@@ -1300,7 +1231,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
               GestureBinding.instance.pointerSignalResolver.register(event, (
                 signal,
               ) {
-                _wheelZoom(signal as PointerScrollEvent);
+                _wheelScroll(signal as PointerScrollEvent);
               });
             }
           },
@@ -1331,18 +1262,13 @@ class _GraphCanvasState extends State<_GraphCanvas>
                 _camera += size.center(Offset.zero) - _size.center(Offset.zero);
                 _size = size;
                 _stopCamera();
-                _scale = _overview
-                    ? _fitScale.clamp(.01, _maxScale)
-                    : _scale.clamp(_minScale, _maxScale);
+                _scale = _fixedScaleForWidth(size.width);
                 _camera = _boundedCamera(_camera);
                 _rawPan = _camera;
               }
               if (_initialCenter && positions.isNotEmpty) {
                 _initialCenter = false;
-                _scale = (size.width < 600 ? 1.0 : 1.22).clamp(
-                  _minScale,
-                  _maxScale,
-                );
+                _scale = _fixedScaleForWidth(size.width);
                 final center =
                     positions[widget.anchor] ??
                     positions[widget.selected] ??
@@ -1354,6 +1280,23 @@ class _GraphCanvasState extends State<_GraphCanvas>
               return AnimatedBuilder(
                 animation: _motion,
                 builder: (_, _) {
+                  if (!moving) {
+                    final width = _decodeWidthFor(
+                      _scale,
+                      MediaQuery.devicePixelRatioOf(context),
+                    );
+                    if (width != _decodeWidth) {
+                      _decodeWidth = width;
+                      // 档位切换后卡片按新解码宽度重建，纹理与布局数据复用。
+                      faces.clear();
+                      lastCards = null;
+                    }
+                    if (_textureBand != _textureScale) {
+                      _textureBand = _textureScale;
+                      faces.clear();
+                      lastCards = null;
+                    }
+                  }
                   final viewport = Offset.zero & size;
                   final world = _world(viewport.topLeft) & (size / _scale);
                   if (_reportedViewport == null ||
@@ -1381,11 +1324,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
                   _visible.removeWhere(
                     (id) =>
                         !positions.containsKey(id) ||
-                        (id != _dragging &&
-                            !_springs.containsKey(id) &&
-                            !retain.overlaps(
-                              filmGraphPosterRect(positions[id]!),
-                            )),
+                        !retain.overlaps(filmGraphPosterRect(positions[id]!)),
                   );
                   if (_visible.length != retained) _visibleRevision++;
                   for (final entry in positions.entries) {
@@ -1395,6 +1334,9 @@ class _GraphCanvasState extends State<_GraphCanvas>
                       _visibleRevision++;
                     }
                   }
+                  _scheduleCoverRetain();
+                  _syncWallCovers();
+                  _syncWallTitles();
                   if (lastCards?.$2 != _visibleRevision) {
                     _scheduleWatch();
                     _scheduleArtwork();
@@ -1408,36 +1350,47 @@ class _GraphCanvasState extends State<_GraphCanvas>
                     _visibleRevision,
                     origin,
                     extent,
-                    _dragging,
                   );
                   if (lastCards != cardsRevision) {
                     lastCards = cardsRevision;
-                    cards = _cards(theme, faces, related, origin, extent);
+                    cards = _cards(theme, faces, origin, extent);
                   }
-                  final scene = BackdropGroup(
-                    backdropKey: _folderBackdropKey,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      clipBehavior: Clip.none,
-                      children: [
-                        for (final folder in widget.folders)
-                          if (viewport.overlaps(_folderScreenRect(folder)))
-                            _folder(folder, theme),
-                        RepaintBoundary(child: CustomPaint(painter: painter)),
-                        Positioned(
-                          left: 0,
-                          top: 0,
-                          child: Transform(
-                            transform: Matrix4.translationValues(
-                              translation.dx,
-                              translation.dy,
-                              0,
-                            )..scaleByDouble(_scale, _scale, 1, 1),
-                            child: cards,
+                  final scene = Stack(
+                    fit: StackFit.expand,
+                    clipBehavior: Clip.none,
+                    children: [
+                      for (final folder in widget.folders)
+                        if (viewport.overlaps(_folderScreenRect(folder)))
+                          _folder(folder, theme),
+                      CustomPaint(painter: _WallCoverPainter(this)),
+                      CustomPaint(painter: painter),
+                      Positioned(
+                        left: 0,
+                        top: 0,
+                        child: Transform(
+                          transform: Matrix4.translationValues(
+                            translation.dx,
+                            translation.dy,
+                            0,
+                          )..scaleByDouble(_scale, _scale, 1, 1),
+                          child: cards,
+                        ),
+                      ),
+                      IgnorePointer(
+                        child: CustomPaint(painter: _WallTitlePainter(this)),
+                      ),
+                      IgnorePointer(
+                        child: CustomPaint(
+                          painter: _WallWatchPainter(
+                            this,
+                            Theme.of(context).colorScheme.primary,
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                      IgnorePointer(
+                        child: CustomPaint(painter: _WallStatePainter(this)),
+                      ),
+                    ],
                   );
                   return MouseRegion(
                     onExit: (_) {
@@ -1458,14 +1411,15 @@ class _GraphCanvasState extends State<_GraphCanvas>
   Widget _cards(
     ThemeData theme,
     Map<String, Widget> faces,
-    Set<String> related,
     Offset origin,
     Size extent,
   ) {
-    final order = [..._visible.where((id) => id != _dragging), ?_dragging];
+    final order = _visible;
     final duration = _reduced
         ? Duration.zero
         : const Duration(milliseconds: 180);
+    // 卡片内容直接随镜头绘制：封面与标题都是静态纹理，
+    // 移动路径上不再保留合成层，避免缓存位图被设备像素吸附。
     return SizedBox.fromSize(
       size: extent,
       child: Stack(
@@ -1476,11 +1430,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
               key: ValueKey(id),
               rect: filmGraphPosterRect(positions[id]!).shift(-origin),
               child: _GraphCardFade(
-                opacity: id == widget.flying
-                    ? 0
-                    : related.isEmpty || related.contains(id)
-                    ? 1
-                    : .28,
+                opacity: id == widget.flying ? 0 : 1,
                 duration: id == widget.flying ? Duration.zero : duration,
                 child: faces.putIfAbsent(
                   id,
@@ -1498,7 +1448,7 @@ class _GraphMotion extends ChangeNotifier {
   void changed() => notifyListeners();
 }
 
-/// 卡片渐隐；全显后不再保留合成层，镜头变换保持亚像素精度。
+/// 卡片渐隐；全显后不再额外保留透明度合成层。
 class _GraphCardFade extends ImplicitlyAnimatedWidget {
   const _GraphCardFade({
     required this.opacity,
@@ -1554,6 +1504,330 @@ class _RenderCardOpacity extends RenderOpacity {
   @override
   bool get alwaysNeedsCompositing =>
       opacity < 1 && super.alwaysNeedsCompositing;
+}
+
+class _WallCoverPainter extends CustomPainter {
+  _WallCoverPainter(this.scene) : super(repaint: scene._motion);
+
+  final _GraphCanvasState scene;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final viewport = Offset.zero & size;
+    final dim =
+        (255 * (1 - _GraphCanvasState._cardDim))
+            .round()
+            .clamp(0, 255)
+            .toDouble() /
+        255;
+    final dimFilter = ColorFilter.matrix([
+      dim,
+      0,
+      0,
+      0,
+      0,
+      0,
+      dim,
+      0,
+      0,
+      0,
+      0,
+      0,
+      dim,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+    ]);
+    final shadow = scene._posterShadow;
+    for (final id in scene._visible) {
+      if (id == scene.widget.flying) continue;
+      final rect = scene._rect(id);
+      if (!rect.inflate(_GraphCanvasState._shadowPadding).overlaps(viewport)) {
+        continue;
+      }
+      if (shadow != null) {
+        canvas.drawImageRect(
+          shadow,
+          Rect.fromLTWH(
+            0,
+            0,
+            shadow.width.toDouble(),
+            shadow.height.toDouble(),
+          ),
+          rect.inflate(_GraphCanvasState._shadowPadding),
+          Paint()..filterQuality = FilterQuality.low,
+        );
+      }
+      final image = scene._covers.image(id);
+      if (image == null) {
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(rect, const Radius.circular(8)),
+          Paint()..color = const Color(0xFF16161B),
+        );
+        continue;
+      }
+      canvas.drawImageRect(
+        image,
+        Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+        rect,
+        Paint()
+          ..filterQuality = FilterQuality.low
+          ..colorFilter = dimFilter,
+      );
+      final blend = scene._coverBlends[id] ?? 0;
+      if (blend <= .001) continue;
+      final selected = scene._covers.selectedImage(id);
+      if (selected == null) continue;
+      canvas.drawImageRect(
+        selected,
+        Rect.fromLTWH(
+          0,
+          0,
+          selected.width.toDouble(),
+          selected.height.toDouble(),
+        ),
+        rect,
+        Paint()
+          ..filterQuality = FilterQuality.low
+          ..colorFilter = ColorFilter.matrix([
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            blend.clamp(0.0, 1.0),
+            0,
+          ]),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_WallCoverPainter old) => true;
+}
+
+class _WallTitlePainter extends CustomPainter {
+  _WallTitlePainter(this.scene) : super(repaint: scene._motion);
+
+  final _GraphCanvasState scene;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final viewport = Offset.zero & size;
+    for (final id in scene._visible) {
+      if (id == scene.widget.flying) continue;
+      final title = scene._wallTitles[id];
+      if (title == null) continue;
+      final rect = scene._rect(id);
+      final destination = Rect.fromLTWH(
+        rect.left + 7 * scene._scale,
+        rect.bottom - (10 + title.size.height) * scene._scale,
+        title.size.width * scene._scale,
+        title.size.height * scene._scale,
+      );
+      if (!destination.overlaps(viewport)) continue;
+      final titleDim = scene._titleDims[id] ?? _GraphCanvasState._cardDim;
+      final value =
+          (255 * (1 - titleDim)).round().clamp(0, 255).toDouble() / 255;
+      canvas.drawImageRect(
+        title.image,
+        Rect.fromLTWH(
+          0,
+          0,
+          title.image.width.toDouble(),
+          title.image.height.toDouble(),
+        ),
+        destination,
+        Paint()
+          ..filterQuality = FilterQuality.low
+          ..colorFilter = ColorFilter.matrix([
+            value,
+            0,
+            0,
+            0,
+            0,
+            0,
+            value,
+            0,
+            0,
+            0,
+            0,
+            0,
+            value,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+          ]),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_WallTitlePainter old) => true;
+}
+
+class _WallWatchPainter extends CustomPainter {
+  _WallWatchPainter(this.scene, this.primary)
+    : super(repaint: Listenable.merge([scene._motion, scene._watch]));
+
+  final _GraphCanvasState scene;
+  final Color primary;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final states = scene._watch.value;
+    if (states.isEmpty) return;
+    final viewport = Offset.zero & size;
+    for (final id in scene._visible) {
+      final node = scene.widget.nodes[id];
+      if (node == null || !node.target.available) continue;
+      final watch = states[node.work?.id];
+      if (watch == null) continue;
+      final rect = scene._rect(id);
+      if (!rect.overlaps(viewport)) continue;
+      final scale = scene._scale;
+      if (watch.status == FilmWatchStatus.unwatched) {
+        final side = 28 * scale;
+        const radius = 8.0;
+        final r = radius * scale;
+        final path = Path()
+          ..moveTo(rect.left, rect.top + r)
+          ..quadraticBezierTo(rect.left, rect.top, rect.left + r, rect.top)
+          ..lineTo(rect.left + side, rect.top)
+          ..lineTo(rect.left, rect.top + side)
+          ..close();
+        canvas.drawPath(path, Paint()..color = const Color(0xFFFF9500));
+      }
+      final fraction = watch.status == FilmWatchStatus.inProgress
+          ? watch.fraction
+          : null;
+      if (fraction == null) continue;
+      final inset = 5 * scale;
+      final height = 4 * scale;
+      final left = rect.left + inset;
+      final width = rect.width - inset * 2;
+      final top = rect.bottom - inset - height;
+      if (width <= 0) continue;
+      final radius = Radius.circular(height / 2);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(left, top, width * fraction.clamp(0.0, 1.0), height),
+          radius,
+        ),
+        Paint()..color = primary,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_WallWatchPainter old) =>
+      old.primary != primary || old.scene != scene;
+}
+
+class _WallStatePainter extends CustomPainter {
+  _WallStatePainter(this.scene) : super(repaint: scene._motion);
+
+  final _GraphCanvasState scene;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final viewport = Offset.zero & size;
+    final selected = scene.widget.selected;
+    final searching = scene.widget.searchMatches.isNotEmpty;
+    const ice = Color(0xFFACD6FF);
+    for (final id in scene._visible) {
+      final rect = scene._rect(id);
+      if (!rect.overlaps(viewport)) continue;
+      final selectedCard = selected == id;
+      final searchMatch = scene.widget.searchMatches.contains(id);
+      final radius = Radius.circular(8 * scene._scale);
+      final shape = RRect.fromRectAndRadius(rect.deflate(.5), radius);
+      if (selectedCard) {
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(rect.deflate(1), radius),
+          Paint()
+            ..color = ice.withValues(alpha: .25)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 3 * scene._scale
+            ..maskFilter = MaskFilter.blur(BlurStyle.normal, 3 * scene._scale),
+        );
+      }
+      canvas.drawRRect(
+        shape,
+        Paint()
+          ..color = selectedCard
+              ? ice
+              : searching && searchMatch
+              ? ice.withValues(alpha: .38)
+              : Colors.white.withValues(alpha: .12)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = scene._scale,
+      );
+      final node = scene.widget.nodes[id];
+      if (node == null ||
+          (id != scene.widget.anchor && node.target.available)) {
+        continue;
+      }
+      final text = scene.context.l10n.text(
+        node.target.available ? '当前作品' : '当前来源不可用',
+      );
+      final badge = scene._badgeTexture(text);
+      final left = rect.left + 8 * scene._scale;
+      final top = rect.top + 8 * scene._scale;
+      final paddingX = 6 * scene._scale;
+      final paddingY = 3 * scene._scale;
+      final badgeShape = RRect.fromRectAndRadius(
+        Rect.fromLTWH(
+          left,
+          top,
+          badge.size.width * scene._scale + paddingX * 2,
+          badge.size.height * scene._scale + paddingY * 2,
+        ),
+        Radius.circular(5 * scene._scale),
+      );
+      canvas.drawRRect(badgeShape, Paint()..color = const Color(0xCF16161B));
+      canvas.drawImageRect(
+        badge.image,
+        Rect.fromLTWH(
+          0,
+          0,
+          badge.image.width.toDouble(),
+          badge.image.height.toDouble(),
+        ),
+        Rect.fromLTWH(
+          left + paddingX,
+          top + paddingY,
+          badge.size.width * scene._scale,
+          badge.size.height * scene._scale,
+        ),
+        Paint()..filterQuality = FilterQuality.low,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_WallStatePainter old) => true;
 }
 
 class _GraphPainter extends CustomPainter {
@@ -1789,7 +2063,23 @@ class _GraphPainter extends CustomPainter {
             : Colors.white.withValues(alpha: .1)
         ..style = PaintingStyle.stroke,
     );
-    label.paint(canvas, position - Offset(label.width / 2, label.height / 2));
+    final texture = scene._labelImage(text, hot, label);
+    canvas.drawImageRect(
+      texture.image,
+      Rect.fromLTWH(
+        0,
+        0,
+        texture.image.width.toDouble(),
+        texture.image.height.toDouble(),
+      ),
+      Rect.fromLTWH(
+        position.dx - texture.size.width / 2,
+        position.dy - texture.size.height / 2,
+        texture.size.width,
+        texture.size.height,
+      ),
+      Paint()..filterQuality = FilterQuality.low,
+    );
   }
 
   @override

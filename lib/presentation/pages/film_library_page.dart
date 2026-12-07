@@ -1021,6 +1021,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
           onOpenItem: widget.onOpenItem,
           onContinueSelected: widget.onContinueSelected,
           onContinueMenu: widget.onContinueMenu,
+          fadeFromBlack: true,
         ),
       ),
     );
