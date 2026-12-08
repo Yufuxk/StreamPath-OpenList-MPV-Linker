@@ -52,13 +52,13 @@ class _GraphCanvasState extends State<_GraphCanvas>
   _GraphMotion get _motion => widget.motion;
   final _focus = FocusNode();
   ui.Image? _posterShadow;
-  static const _shadowPadding = 44.0;
+  static const _shadowPadding = 56.0;
 
   /// 未悬停、未选中的卡片压暗程度。
   static const _cardDim = .42;
   static const _posterShadows = [
-    BoxShadow(color: Color(0x99000000), blurRadius: 24, offset: Offset(0, 12)),
-    BoxShadow(color: Color(0x40000000), blurRadius: 5, offset: Offset(0, 2)),
+    BoxShadow(color: Color(0xAA000000), blurRadius: 32, offset: Offset(0, 14)),
+    BoxShadow(color: Color(0x44000000), blurRadius: 6, offset: Offset(0, 2)),
   ];
   late final _focusFade = AnimationController(
     vsync: this,
@@ -131,12 +131,12 @@ class _GraphCanvasState extends State<_GraphCanvas>
       _inertia != null;
 
   static double _fixedScaleForWidth(double width) {
-    if (width < 700) return .78;
-    if (width < 1000) return .86;
-    if (width < 1400) return .94;
-    if (width < 1800) return 1.02;
-    if (width < 2400) return 1.08;
-    return 1.16;
+    if (width < 700) return .86;
+    if (width < 1000) return .94;
+    if (width < 1400) return 1.04;
+    if (width < 1800) return 1.12;
+    if (width < 2400) return 1.18;
+    return 1.28;
   }
 
   Offset _screen(Offset point) => point * _scale + _camera;
@@ -144,6 +144,8 @@ class _GraphCanvasState extends State<_GraphCanvas>
   Rect _rect(String id) =>
       _screen(filmGraphPosterRect(positions[id]!).topLeft) &
       (filmGraphPosterSize * _scale);
+  Rect _visualRect(String id) =>
+      _rect(id).translate(0, -4 * _scale * (_coverBlends[id] ?? 0));
   bool get _reduced => MediaQuery.disableAnimationsOf(context);
 
   @override
@@ -162,12 +164,14 @@ class _GraphCanvasState extends State<_GraphCanvas>
     final poster =
         const Offset(_shadowPadding, _shadowPadding) & filmGraphPosterSize;
     for (final shade in _posterShadows) {
+      final paint = shade.toPaint()
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, shade.blurRadius * .5);
       canvas.drawRRect(
         RRect.fromRectAndRadius(
           poster.shift(shade.offset),
           const Radius.circular(8),
         ),
-        shade.toPaint(),
+        paint,
       );
     }
     final picture = recorder.endRecording();
@@ -426,6 +430,8 @@ class _GraphCanvasState extends State<_GraphCanvas>
     return _decodeWidths.last;
   }
 
+  static const _coverOversample = 1.35;
+
   /// 固定尺度下纹理始终按当前档生成，不再随缩放切换。
   double get _textureScale => _scale;
 
@@ -476,12 +482,19 @@ class _GraphCanvasState extends State<_GraphCanvas>
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
               colors: [
-                Colors.white.withValues(alpha: .06),
-                Colors.white.withValues(alpha: .025),
+                Colors.white.withValues(alpha: .045),
+                Colors.white.withValues(alpha: .012),
               ],
             ),
             borderRadius: BorderRadius.circular(20 * _scale),
-            border: Border.all(color: Colors.white.withValues(alpha: .08)),
+            border: Border.all(color: Colors.white.withValues(alpha: .06)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: .18),
+                blurRadius: 24 * _scale,
+                offset: Offset(0, 10 * _scale),
+              ),
+            ],
           ),
           child: Align(
             alignment: Alignment.topLeft,
@@ -533,6 +546,8 @@ class _GraphCanvasState extends State<_GraphCanvas>
     _boundsRevision = _geometryRevision;
     return _cachedLocalBounds = bounds;
   }
+
+  ui.Image? coverImage(String id) => _covers.image(id);
 
   Rect? posterBounds(String id) {
     if (!positions.containsKey(id) || _size.isEmpty) return null;
@@ -664,7 +679,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
         defaults.textHeightBehavior ??
         DefaultTextHeightBehavior.maybeOf(context);
     final width = filmGraphPosterSize.width - 14;
-    final density = (1.8 * _textureScale / 1.75).clamp(.8, 1.8) * dpr;
+    final density = 2.0 * dpr;
     final titleStyle = _effectiveTitleStyle(
       defaults.style,
       theme.textTheme.titleSmall?.copyWith(
@@ -737,6 +752,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
   void _syncWallCovers() {
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final width = (filmGraphPosterSize.width * _textureScale * dpr).ceil();
+    final oversampled = (width * _coverOversample).ceil();
     for (final id in _visible) {
       if (_artwork[id]?.value != true) continue;
       final node = widget.nodes[id];
@@ -745,7 +761,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
         id,
         node.work?.posterPath,
         _decodeWidth ?? 342,
-        width,
+        oversampled,
       );
       final existing = _wallCovers[id];
       if (identical(existing, texture)) continue;
@@ -1082,7 +1098,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
 
     final duration = _reduced
         ? Duration.zero
-        : const Duration(milliseconds: 155);
+        : const Duration(milliseconds: 200);
     final year = node.work?.year;
     // 悬停与选中只缩放封面，标题、角标和边框保持静止。
     final admitted = _artwork.putIfAbsent(
@@ -1099,7 +1115,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
         return TweenAnimationBuilder<double>(
           tween: Tween<double>(end: dim),
           duration: duration,
-          curve: Curves.easeOut,
+          curve: active ? Curves.easeOutCubic : Curves.easeInOutCubic,
           builder: (_, dimValue, _) => Stack(
             fit: StackFit.expand,
             clipBehavior: Clip.none,
@@ -1115,7 +1131,7 @@ class _GraphCanvasState extends State<_GraphCanvas>
               TweenAnimationBuilder<double>(
                 tween: Tween<double>(end: active ? 1 : 0),
                 duration: duration,
-                curve: Curves.easeOutCubic,
+                curve: active ? Curves.easeOutCubic : Curves.easeInOutCubic,
                 builder: (_, blend, _) => ValueListenableBuilder<bool>(
                   valueListenable: admitted,
                   builder: (_, isAdmitted, _) {
@@ -1131,13 +1147,11 @@ class _GraphCanvasState extends State<_GraphCanvas>
                             _decodeWidth ?? 342,
                             (filmGraphPosterSize.width *
                                     _textureScale *
+                                    _coverOversample *
                                     MediaQuery.devicePixelRatioOf(context))
                                 .ceil(),
                           )
                         : _emptyCover;
-                    if (active && isAdmitted) {
-                      _covers.ensureSelected(node.identity);
-                    }
                     return SizedBox.expand(
                       child: FilmGraphCover(
                         texture: texture,
@@ -1514,41 +1528,27 @@ class _WallCoverPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final viewport = Offset.zero & size;
-    final dim =
-        (255 * (1 - _GraphCanvasState._cardDim))
-            .round()
-            .clamp(0, 255)
-            .toDouble() /
-        255;
-    final dimFilter = ColorFilter.matrix([
-      dim,
-      0,
-      0,
-      0,
-      0,
-      0,
-      dim,
-      0,
-      0,
-      0,
-      0,
-      0,
-      dim,
-      0,
-      0,
-      0,
-      0,
-      0,
-      1,
-      0,
-    ]);
     final shadow = scene._posterShadow;
     for (final id in scene._visible) {
       if (id == scene.widget.flying) continue;
-      final rect = scene._rect(id);
-      if (!rect.inflate(_GraphCanvasState._shadowPadding).overlaps(viewport)) {
+      final rect = scene._visualRect(id);
+      if (!rect
+          .inflate(_GraphCanvasState._shadowPadding * scene._scale)
+          .overlaps(viewport)) {
         continue;
       }
+      final contact = RRect.fromRectAndRadius(
+        rect.inflate(scene._scale),
+        Radius.circular(8 * scene._scale),
+      );
+      canvas.drawRRect(
+        contact,
+        Paint()
+          ..color = Colors.black.withValues(alpha: .24)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.5 * scene._scale
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 2.5 * scene._scale),
+      );
       if (shadow != null) {
         canvas.drawImageRect(
           shadow,
@@ -1558,7 +1558,7 @@ class _WallCoverPainter extends CustomPainter {
             shadow.width.toDouble(),
             shadow.height.toDouble(),
           ),
-          rect.inflate(_GraphCanvasState._shadowPadding),
+          rect.inflate(_GraphCanvasState._shadowPadding * scene._scale),
           Paint()..filterQuality = FilterQuality.low,
         );
       }
@@ -1570,52 +1570,60 @@ class _WallCoverPainter extends CustomPainter {
         );
         continue;
       }
-      canvas.drawImageRect(
-        image,
-        Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
-        rect,
-        Paint()
-          ..filterQuality = FilterQuality.low
-          ..colorFilter = dimFilter,
-      );
-      final blend = scene._coverBlends[id] ?? 0;
-      if (blend <= .001) continue;
-      final selected = scene._covers.selectedImage(id);
-      if (selected == null) continue;
-      canvas.drawImageRect(
-        selected,
-        Rect.fromLTWH(
+      final progress = scene._coverBlends[id] ?? 0;
+      final baseDim = _GraphCanvasState._cardDim * (1 - progress);
+      final baseValue =
+          (255 * (1 - baseDim)).round().clamp(0, 255).toDouble() / 255;
+      final paint = Paint()
+        ..filterQuality = FilterQuality.low
+        ..colorFilter = ColorFilter.matrix([
+          baseValue,
           0,
           0,
-          selected.width.toDouble(),
-          selected.height.toDouble(),
-        ),
-        rect,
-        Paint()
-          ..filterQuality = FilterQuality.low
-          ..colorFilter = ColorFilter.matrix([
-            1,
-            0,
-            0,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            0,
-            0,
-            blend.clamp(0.0, 1.0),
-            0,
-          ]),
+          0,
+          0,
+          0,
+          baseValue,
+          0,
+          0,
+          0,
+          0,
+          0,
+          baseValue,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+        ]);
+      final zoom = 1 + .05 * progress;
+      final drawRect = Rect.fromCenter(
+        center: rect.center,
+        width: rect.width * zoom,
+        height: rect.height * zoom,
       );
+      if (progress > .001) {
+        canvas.save();
+        canvas.clipRRect(
+          RRect.fromRectAndRadius(rect, Radius.circular(8 * scene._scale)),
+        );
+        canvas.drawImageRect(
+          image,
+          Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+          drawRect,
+          paint,
+        );
+        canvas.restore();
+      } else {
+        canvas.drawImageRect(
+          image,
+          Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+          drawRect,
+          paint,
+        );
+      }
     }
   }
 
@@ -1635,14 +1643,20 @@ class _WallTitlePainter extends CustomPainter {
       if (id == scene.widget.flying) continue;
       final title = scene._wallTitles[id];
       if (title == null) continue;
-      final rect = scene._rect(id);
+      final rect = scene._visualRect(id);
       final destination = Rect.fromLTWH(
         rect.left + 7 * scene._scale,
         rect.bottom - (10 + title.size.height) * scene._scale,
         title.size.width * scene._scale,
         title.size.height * scene._scale,
       );
-      if (!destination.overlaps(viewport)) continue;
+      final zoom = 1 + .012 * (scene._coverBlends[id] ?? 0);
+      final titleRect = Rect.fromCenter(
+        center: destination.center,
+        width: destination.width * zoom,
+        height: destination.height * zoom,
+      );
+      if (!titleRect.overlaps(viewport)) continue;
       final titleDim = scene._titleDims[id] ?? _GraphCanvasState._cardDim;
       final value =
           (255 * (1 - titleDim)).round().clamp(0, 255).toDouble() / 255;
@@ -1654,7 +1668,41 @@ class _WallTitlePainter extends CustomPainter {
           title.image.width.toDouble(),
           title.image.height.toDouble(),
         ),
-        destination,
+        titleRect.shift(Offset(0, scene._scale)),
+        Paint()
+          ..filterQuality = FilterQuality.low
+          ..colorFilter = const ColorFilter.matrix([
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            .55,
+            0,
+          ]),
+      );
+      canvas.drawImageRect(
+        title.image,
+        Rect.fromLTWH(
+          0,
+          0,
+          title.image.width.toDouble(),
+          title.image.height.toDouble(),
+        ),
+        titleRect,
         Paint()
           ..filterQuality = FilterQuality.low
           ..colorFilter = ColorFilter.matrix([
@@ -1704,7 +1752,7 @@ class _WallWatchPainter extends CustomPainter {
       if (node == null || !node.target.available) continue;
       final watch = states[node.work?.id];
       if (watch == null) continue;
-      final rect = scene._rect(id);
+      final rect = scene._visualRect(id);
       if (!rect.overlaps(viewport)) continue;
       final scale = scene._scale;
       if (watch.status == FilmWatchStatus.unwatched) {
@@ -1757,33 +1805,37 @@ class _WallStatePainter extends CustomPainter {
     final searching = scene.widget.searchMatches.isNotEmpty;
     const ice = Color(0xFFACD6FF);
     for (final id in scene._visible) {
-      final rect = scene._rect(id);
+      final rect = scene._visualRect(id);
       if (!rect.overlaps(viewport)) continue;
+      final radius = Radius.circular(8 * scene._scale);
       final selectedCard = selected == id;
       final searchMatch = scene.widget.searchMatches.contains(id);
-      final radius = Radius.circular(8 * scene._scale);
       final shape = RRect.fromRectAndRadius(rect.deflate(.5), radius);
       if (selectedCard) {
         canvas.drawRRect(
+          RRect.fromRectAndRadius(rect.inflate(2 * scene._scale), radius),
+          Paint()
+            ..color = Colors.black.withValues(alpha: .20)
+            ..maskFilter = MaskFilter.blur(BlurStyle.normal, 12 * scene._scale),
+        );
+        canvas.drawRRect(
           RRect.fromRectAndRadius(rect.deflate(1), radius),
           Paint()
-            ..color = ice.withValues(alpha: .25)
+            ..color = ice.withValues(alpha: .28)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 3 * scene._scale
-            ..maskFilter = MaskFilter.blur(BlurStyle.normal, 3 * scene._scale),
+            ..strokeWidth = 3.5 * scene._scale
+            ..maskFilter = MaskFilter.blur(BlurStyle.normal, 4 * scene._scale),
         );
       }
-      canvas.drawRRect(
-        shape,
-        Paint()
-          ..color = selectedCard
-              ? ice
-              : searching && searchMatch
-              ? ice.withValues(alpha: .38)
-              : Colors.white.withValues(alpha: .12)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = scene._scale,
-      );
+      if (selectedCard || (searching && searchMatch)) {
+        canvas.drawRRect(
+          shape,
+          Paint()
+            ..color = selectedCard ? ice : ice.withValues(alpha: .38)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = scene._scale,
+        );
+      }
       final node = scene.widget.nodes[id];
       if (node == null ||
           (id != scene.widget.anchor && node.target.available)) {

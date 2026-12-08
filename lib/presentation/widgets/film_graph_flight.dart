@@ -11,6 +11,7 @@ Future<void> openFilmGraphFlight(
   required Rect scissor,
   required Rect source,
   required ImageProvider<Object>? image,
+  ui.Image? texture,
   required String title,
   required Future<void> ready,
   required Future<bool> Function() revalidate,
@@ -38,6 +39,7 @@ Future<void> openFilmGraphFlight(
       surface: surface,
       poster: poster,
       image: image,
+      texture: texture,
       title: title,
       placeholder: color,
       reduced: reduced,
@@ -269,6 +271,7 @@ class _GraphFlight extends StatefulWidget {
     required this.surface,
     required this.poster,
     required this.image,
+    this.texture,
     required this.title,
     required this.placeholder,
     required this.reduced,
@@ -276,6 +279,7 @@ class _GraphFlight extends StatefulWidget {
   });
   final Rect surface, poster;
   final ImageProvider<Object>? image;
+  final ui.Image? texture;
   final String title;
   final Color placeholder;
   final bool reduced;
@@ -415,7 +419,13 @@ class _GraphFlightState extends State<_GraphFlight>
             animation: _motion,
             child: ColoredBox(
               color: widget.placeholder,
-              child: widget.image == null
+              child: widget.texture != null
+                  ? RawImage(
+                      image: widget.texture,
+                      fit: BoxFit.cover,
+                      filterQuality: FilterQuality.low,
+                    )
+                  : widget.image == null
                   ? const Center(
                       child: Icon(Icons.movie_outlined, color: Colors.white),
                     )

@@ -1069,6 +1069,7 @@ class _FilmRelationGraphPageState extends State<FilmRelationGraphPage>
         scissor: surface.localToGlobal(Offset.zero) & surface.size,
         source: cover,
         image: readyImage,
+        texture: canvas?.coverImage(id),
         ready: ready.future,
         title: work.title,
         revalidate: () async => mounted && await _available(node) != null,
@@ -1499,6 +1500,21 @@ class _FilmRelationGraphPageState extends State<FilmRelationGraphPage>
                 color: Theme.of(
                   context,
                 ).colorScheme.surface.withValues(alpha: .16),
+              ),
+              IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      center: const Alignment(0, -.12),
+                      radius: 1.18,
+                      colors: [
+                        Colors.transparent,
+                        Colors.black.withValues(alpha: .30),
+                      ],
+                      stops: const [.48, 1],
+                    ),
+                  ),
+                ),
               ),
               _GraphCanvas(
                 key: _canvasKey,

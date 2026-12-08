@@ -10,13 +10,13 @@ const filmGraphFolderHeader = 38.0;
 const _folderInset = 20.0;
 
 /// 合集框内沿用原封面间距，整块框视为一个主体。
-const _insideStep = Offset(180, 252);
+const _insideStep = Offset(168, 240);
 
-/// 独立封面之间加大间距，便于画布拖动。
-const _looseStep = Offset(192, 264);
+/// 独立封面之间保留呼吸感，但比旧版更接近一整面墙。
+const _looseStep = Offset(178, 250);
 
 /// 独立封面与合集框之间的留白。
-const _subjectGap = 48.0;
+const _subjectGap = 36.0;
 
 Rect filmGraphPosterRect(Offset center) => Rect.fromCenter(
   center: center,

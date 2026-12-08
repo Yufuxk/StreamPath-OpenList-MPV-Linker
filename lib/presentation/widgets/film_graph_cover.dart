@@ -213,8 +213,8 @@ class _FilmGraphCoverSlot {
         Offset.zero & Size(outputWidth.toDouble(), outputHeight.toDouble());
     final zoomed = Rect.fromCenter(
       center: destination.center,
-      width: outputWidth * 1.05,
-      height: outputHeight * 1.05,
+      width: outputWidth * 1.06,
+      height: outputHeight * 1.06,
     );
     final fitted = applyBoxFit(BoxFit.cover, sourceSize, zoomed.size);
     final sourceRect = Alignment.center.inscribe(
