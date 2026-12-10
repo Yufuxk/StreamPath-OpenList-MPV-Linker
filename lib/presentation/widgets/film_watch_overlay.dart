@@ -439,9 +439,9 @@ class _FilmWatchOverlayState extends State<FilmWatchOverlay> {
         widget.showStatus && _state?.status == FilmWatchStatus.unwatched;
     final visibleFraction = showProgress ? fraction : null;
     widget.onStatusDecoration?.call(
-      FilmPosterWatchDecoration.snapshot(unwatched, visibleFraction),
+      _WatchStatusDecoration.snapshot(unwatched, visibleFraction),
     );
-    Widget content = FilmPosterWatchDecoration(
+    Widget content = _WatchStatusDecoration(
       unwatched: unwatched,
       fraction: visibleFraction,
       reveal: blocked && widget.canReveal && !widget.revealBelow
@@ -497,26 +497,21 @@ class _FilmWatchOverlayState extends State<FilmWatchOverlay> {
   }
 }
 
-class FilmPosterWatchDecoration extends StatelessWidget {
-  const FilmPosterWatchDecoration({
-    super.key,
+class _WatchStatusDecoration extends StatelessWidget {
+  const _WatchStatusDecoration({
     required this.unwatched,
     required this.fraction,
     required this.child,
     this.reveal,
-    this.leadingCorner = false,
-    this.progressInset = 0,
   });
   final bool unwatched;
   final double? fraction;
   final Widget child;
   final Widget? reveal;
-  final bool leadingCorner;
-  final double progressInset;
 
   // 飞行只持有装饰数值，不持有源 State 或重复查询观看状态。
   static Widget Function(Widget) snapshot(bool unwatched, double? fraction) =>
-      (child) => FilmPosterWatchDecoration(
+      (child) => _WatchStatusDecoration(
         unwatched: unwatched,
         fraction: fraction,
         child: child,
@@ -530,20 +525,19 @@ class FilmPosterWatchDecoration extends StatelessWidget {
       if (unwatched)
         Positioned(
           top: 0,
-          right: leadingCorner ? null : 0,
-          left: leadingCorner ? 0 : null,
+          right: 0,
           child: IgnorePointer(
             child: CustomPaint(
               size: const Size(28, 28),
-              painter: _UnwatchedCorner(leading: leadingCorner),
+              painter: _UnwatchedCorner(),
             ),
           ),
         ),
       if (fraction != null)
         Positioned(
-          left: progressInset,
-          right: progressInset,
-          bottom: progressInset,
+          left: 0,
+          right: 0,
+          bottom: 0,
           child: IgnorePointer(
             child: LinearProgressIndicator(
               value: fraction,
@@ -561,28 +555,15 @@ class FilmPosterWatchDecoration extends StatelessWidget {
 }
 
 class _UnwatchedCorner extends CustomPainter {
-  const _UnwatchedCorner({required this.leading});
-  final bool leading;
   @override
-  void paint(Canvas canvas, Size size) {
-    final path = Path();
-    if (leading) {
-      const radius = 8.0;
-      path
-        ..moveTo(0, radius)
-        ..quadraticBezierTo(0, 0, radius, 0)
-        ..lineTo(size.width, 0)
-        ..lineTo(0, size.height);
-    } else {
-      path
-        ..moveTo(0, 0)
-        ..lineTo(size.width, 0)
-        ..lineTo(size.width, size.height);
-    }
-    path.close();
-    canvas.drawPath(path, Paint()..color = const Color(0xFFFF9500));
-  }
+  void paint(Canvas canvas, Size size) => canvas.drawPath(
+    Path()
+      ..moveTo(0, 0)
+      ..lineTo(size.width, 0)
+      ..lineTo(size.width, size.height)
+      ..close(),
+    Paint()..color = const Color(0xFFFF9500),
+  );
   @override
-  bool shouldRepaint(_UnwatchedCorner oldDelegate) =>
-      leading != oldDelegate.leading;
+  bool shouldRepaint(_UnwatchedCorner oldDelegate) => false;
 }

@@ -281,12 +281,8 @@ ImageProvider<Object> filmArtworkProvider(
   String target = 'w342',
   bool backdrop = false,
   double devicePixelRatio = 1,
-  int? decodeWidth,
 }) => ResizeImage.resizeIfNeeded(
-  decodeWidth ??
-      (backdrop || target == 'original'
-          ? null
-          : int.parse(target.substring(1))),
+  backdrop || target == 'original' ? null : int.parse(target.substring(1)),
   null,
   FileImage(file, scale: backdrop ? devicePixelRatio : 1),
 );
@@ -327,7 +323,6 @@ class FilmArtwork extends StatefulWidget {
     this.height,
     this.aspectRatio,
     this.borderRadius = 8,
-    this.clipBehavior,
     this.placeholder,
     this.transparent = false,
     this.alignment,
@@ -339,7 +334,6 @@ class FilmArtwork extends StatefulWidget {
     this.fallbackProvider,
     this.showCachedImmediately = false,
     this.provider,
-    this.decodeWidth,
   }) : assert(logoGlyphSize == null || transparent),
        assert(!logoAutoCenter || transparent),
        assert(!logoInkTint || transparent),
@@ -351,7 +345,6 @@ class FilmArtwork extends StatefulWidget {
   final double? height;
   final double? aspectRatio;
   final double borderRadius;
-  final Clip? clipBehavior;
   final Widget? placeholder;
   final bool transparent;
 
@@ -379,9 +372,6 @@ class FilmArtwork extends StatefulWidget {
 
   /// 共享元素在运动期间复用源封面，静止后恢复原目标尺寸。
   final ImageProvider<Object>? provider;
-
-  /// 覆盖解码宽度；仅用于按实际显示尺寸取图的画布，默认沿用目标尺寸。
-  final int? decodeWidth;
   @override
   State<FilmArtwork> createState() => _FilmArtworkState();
 }
@@ -428,11 +418,7 @@ class _FilmArtworkState extends State<FilmArtwork> {
               final file = state.data;
               if (file != null || fallback != null) {
                 final provider = file != null
-                    ? filmArtworkProvider(
-                        file,
-                        target: widget.target,
-                        decodeWidth: widget.decodeWidth,
-                      )
+                    ? filmArtworkProvider(file, target: widget.target)
                     : fallback!;
                 return _renderImage(
                   provider,
@@ -472,9 +458,7 @@ class _FilmArtworkState extends State<FilmArtwork> {
           );
     final artwork = ClipRRect(
       borderRadius: BorderRadius.circular(widget.borderRadius),
-      clipBehavior:
-          widget.clipBehavior ??
-          (widget.borderRadius == 0 ? Clip.hardEdge : Clip.antiAlias),
+      clipBehavior: widget.borderRadius == 0 ? Clip.hardEdge : Clip.antiAlias,
       child: ColoredBox(
         color: widget.transparent
             ? Colors.transparent

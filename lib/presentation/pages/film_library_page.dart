@@ -31,7 +31,6 @@ import '../widgets/sp_icons.dart';
 import '../widgets/glass_dialog.dart';
 import '../widgets/sp_dialog.dart';
 import 'film_detail_page.dart';
-import 'film_relation_graph_page.dart';
 import '../widgets/film_navigation_button.dart';
 import '../widgets/film_shelf.dart';
 import '../widgets/film_work_menu.dart';
@@ -71,7 +70,6 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
     with StreamPathTransitionState {
   MaterialPageRoute<void>? _detailRoute;
   MaterialPageRoute<void>? _featuredRoute;
-  MaterialPageRoute<void>? _graphRoute;
   late Future<FilmCatalogController> _catalog;
   final _search = TextEditingController();
   final _scroll = SmoothWheelScrollController();
@@ -389,36 +387,14 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                       SizedBox(
                         key: const ValueKey('film-library-search'),
                         width: widths[1],
-                        height: controlHeight,
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: SPSearchField(
-                                controller: _search,
-                                hintText: context.l10n.text('搜索库内作品'),
-                                onSearch: (value) {
-                                  _showBrowse(true);
-                                  c.query = value;
-                                  c.refresh(home: false);
-                                },
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Tooltip(
-                              message: context.l10n.text('影视图谱'),
-                              child: SizedBox.square(
-                                dimension: controlHeight,
-                                child: SPButton(
-                                  onPressed: switching
-                                      ? null
-                                      : () => _openGraph(c),
-                                  minimumHeight: controlHeight,
-                                  padding: EdgeInsets.zero,
-                                  label: const Icon(SPIcons.link, size: 19),
-                                ),
-                              ),
-                            ),
-                          ],
+                        child: SPSearchField(
+                          controller: _search,
+                          hintText: context.l10n.text('搜索库内作品'),
+                          onSearch: (value) {
+                            _showBrowse(true);
+                            c.query = value;
+                            c.refresh(home: false);
+                          },
                         ),
                       ),
                       SizedBox(
@@ -1006,34 +982,6 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
       ),
     ),
   );
-
-  Future<void> _openGraph(FilmCatalogController catalog) async {
-    if (_graphRoute != null) return;
-    final origin = ModalRoute.of(context);
-    final chrome = context.read<ValueNotifier<double?>?>();
-    final previous = chrome?.value;
-    chrome?.value = 0;
-    final route = MaterialPageRoute<void>(
-      builder: (_) => StreamPathTransitionContent(
-        shellBuilder: (_) => const StreamPathPageShell(),
-        contentBuilder: (_) => FilmRelationGraphPage(
-          catalog: catalog,
-          onOpenItem: widget.onOpenItem,
-          onContinueSelected: widget.onContinueSelected,
-          onContinueMenu: widget.onContinueMenu,
-          fadeFromBlack: true,
-        ),
-      ),
-    );
-    _graphRoute = route;
-    try {
-      await Navigator.of(context).push(route);
-      await route.completed;
-    } finally {
-      if (_graphRoute == route) _graphRoute = null;
-      if (mounted && origin?.isCurrent == true) chrome?.value = previous;
-    }
-  }
 
   Future<void> _openFeatured(FilmCatalogController c, String section) async {
     final chrome = context.read<ValueNotifier<double?>?>();

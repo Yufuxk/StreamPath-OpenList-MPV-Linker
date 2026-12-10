@@ -8,7 +8,6 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../models/film_catalog_item.dart';
 import '../models/film_relation.dart';
-import '../models/film_relation_graph.dart';
 import '../models/film_relation_discovery.dart';
 import '../models/film_metadata_edit.dart';
 import '../models/film_fast_task.dart';
@@ -41,7 +40,6 @@ part 'film_catalog_fast_tasks.dart';
 part 'film_catalog_extras.dart';
 part 'film_catalog_metadata.dart';
 part 'film_catalog_relations.dart';
-part 'film_catalog_graph.dart';
 part 'film_catalog_discovery.dart';
 
 /// 永久影视目录；远端操作始终在写事务外完成。

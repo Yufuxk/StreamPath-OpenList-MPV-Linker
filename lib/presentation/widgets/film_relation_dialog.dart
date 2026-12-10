@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -27,7 +26,6 @@ import 'sp_dialog.dart';
 import 'sp_controls.dart';
 import 'sp_icons.dart';
 import 'sp_menu.dart';
-import 'sp_reorderable.dart';
 
 Future<bool?> showFilmRelationDialog(
   BuildContext context, {
@@ -440,129 +438,6 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
       }
       Navigator.of(context).pop(true);
     }
-  }
-
-  Future<void> _editOrder(FilmRelationSnapshot snapshot) async {
-    final series = snapshot.selectedSeries!;
-    final sources = _sources;
-    final members = {
-      for (final member in snapshot.members)
-        if (!member.excluded &&
-            (!_catalog.store.filmRelationsAvailableOnly ||
-                member.target.available))
-          member.target.identity: member.target,
-    };
-    final visible = snapshot.guideOrder.where(members.containsKey).toList();
-    if (visible.length < 2) return;
-    final initial = List<String>.of(visible);
-    var saving = false;
-    String? error;
-    final edited = await showGlassDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, update) => PopScope(
-          canPop: !saving,
-          child: SPDialog(
-            title: const AppText('编辑观看顺序'),
-            content: SizedBox(
-              width: 450,
-              height: 336,
-              child: Column(
-                children: [
-                  if (error != null) AppText(error!),
-                  Expanded(
-                    child: ReorderableListView.builder(
-                      itemCount: visible.length,
-                      buildDefaultDragHandles: false,
-                      proxyDecorator: spReorderProxy,
-                      onReorderItem: (from, to) {
-                        if (!saving) {
-                          update(
-                            () => visible.insert(to, visible.removeAt(from)),
-                          );
-                        }
-                      },
-                      itemBuilder: (context, index) {
-                        final id = visible[index];
-                        final work = members[id]!.work;
-                        return ListTile(
-                          key: ValueKey(id),
-                          leading: SizedBox(
-                            height: 42,
-                            child: _poster(work, width: 28),
-                          ),
-                          title: work == null
-                              ? const AppText('作品不可用')
-                              : Text(
-                                  work.title,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                          trailing: SPReorderHandle(
-                            index: index,
-                            enabled: !saving,
-                            tooltip: context.l10n.text('编辑观看顺序'),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: saving
-                    ? null
-                    : () => Navigator.of(dialogContext).pop(),
-                child: const AppText('取消'),
-              ),
-              FilledButton(
-                onPressed: saving || listEquals(initial, visible)
-                    ? null
-                    : () async {
-                        update(() {
-                          saving = true;
-                          error = null;
-                        });
-                        var index = 0;
-                        final order = [
-                          for (final id in snapshot.guideOrder)
-                            if (members.containsKey(id))
-                              visible[index++]
-                            else
-                              id,
-                        ];
-                        final ok = await _catalog.run(
-                          () => _catalog.store.saveFilmGuide(
-                            series.id,
-                            previous: snapshot.savedOrder,
-                            order: order,
-                            scope: (
-                              anchor: _anchor,
-                              sourceId: _catalog.sourceId,
-                              sourceIds: sources,
-                              visible: members.keys.toSet(),
-                            ),
-                          ),
-                          onError: (code) => error = filmCatalogErrorText(code),
-                        );
-                        if (!dialogContext.mounted) return;
-                        if (ok) {
-                          Navigator.of(dialogContext).pop(true);
-                        } else {
-                          update(() => saving = false);
-                        }
-                      },
-                child: const AppText('保存'),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (edited == true && mounted) await _loadGroup();
   }
 
   Future<void> _resetOrder(FilmRelationSnapshot snapshot) async {
@@ -1497,34 +1372,11 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
         leadingAction:
             snapshot != null &&
                 snapshot.selectedSeries != null &&
-                !snapshot.selectedSeries!.id.startsWith('server:')
-            ? Wrap(
-                children: [
-                  TextButton(
-                    onPressed:
-                        _saving ||
-                            _dirty ||
-                            snapshot.members
-                                    .where(
-                                      (member) =>
-                                          !member.excluded &&
-                                          (!_catalog
-                                                  .store
-                                                  .filmRelationsAvailableOnly ||
-                                              member.target.available),
-                                    )
-                                    .length <
-                                2
-                        ? null
-                        : () => _editOrder(snapshot),
-                    child: const AppText('编辑观看顺序'),
-                  ),
-                  if (snapshot.savedOrder.isNotEmpty)
-                    TextButton(
-                      onPressed: _saving ? null : () => _resetOrder(snapshot),
-                      child: const AppText('恢复发行顺序'),
-                    ),
-                ],
+                !snapshot.selectedSeries!.id.startsWith('server:') &&
+                snapshot.savedOrder.isNotEmpty
+            ? TextButton(
+                onPressed: _saving ? null : () => _resetOrder(snapshot),
+                child: const AppText('恢复发行顺序'),
               )
             : null,
         actions: [

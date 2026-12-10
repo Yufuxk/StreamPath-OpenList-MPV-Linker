@@ -8,7 +8,7 @@ import 'sp_back_icon.dart';
 
 class FilmDetailBackButton extends StatefulWidget {
   const FilmDetailBackButton({super.key, required this.scrollController});
-  final Listenable scrollController;
+  final ScrollController scrollController;
 
   @override
   State<FilmDetailBackButton> createState() => _FilmDetailBackButtonState();
@@ -33,15 +33,6 @@ class _FilmDetailBackButtonState extends State<FilmDetailBackButton> {
     _scrollIdle = Timer(const Duration(milliseconds: 700), () {
       setState(() => _scrolling = false);
     });
-  }
-
-  @override
-  void didUpdateWidget(FilmDetailBackButton oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.scrollController != widget.scrollController) {
-      oldWidget.scrollController.removeListener(_onScroll);
-      widget.scrollController.addListener(_onScroll);
-    }
   }
 
   @override
@@ -78,9 +69,10 @@ class _FilmDetailBackButtonState extends State<FilmDetailBackButton> {
                     backgroundColor: actionStyle.backgroundColor,
                     side: WidgetStatePropertyAll(
                       // 描边略向内收，避开底色圆周的抗锯齿边缘。
-                      actionStyle.side!
-                          .resolve({})!
-                          .copyWith(width: .75, strokeAlign: -2),
+                      actionStyle.side!.resolve({})!.copyWith(
+                        width: .75,
+                        strokeAlign: -2,
+                      ),
                     ),
                     shape: const WidgetStatePropertyAll(CircleBorder()),
                   ),

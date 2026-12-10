@@ -113,8 +113,9 @@ class SPButton extends StatelessWidget {
         : scheme.primary;
     Color stateBackground(Set<WidgetState> states) {
       if (states.contains(WidgetState.disabled)) {
-        // 轻量按钮禁用时不绘制底色，与常态一致。
-        if (kind == SPButtonKind.subtle) return Colors.transparent;
+        if (dialog && kind == SPButtonKind.subtle) {
+          return Colors.transparent;
+        }
         return scheme.onSurface.withValues(alpha: 0.06);
       }
       if (states.contains(WidgetState.pressed)) {

@@ -135,16 +135,6 @@ abstract final class SPIcons {
     fontFamily: _font,
     fontFamilyFallback: _fallback,
   );
-  static const fitPage = IconData(
-    0xE9A6,
-    fontFamily: _font,
-    fontFamilyFallback: _fallback,
-  );
-  static const location = IconData(
-    0xE81D,
-    fontFamily: _font,
-    fontFamilyFallback: _fallback,
-  );
   static const link = IconData(
     0xE71B,
     fontFamily: _font,

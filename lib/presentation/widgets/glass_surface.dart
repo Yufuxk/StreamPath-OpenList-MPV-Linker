@@ -17,7 +17,6 @@ class GlassSurface extends StatelessWidget {
     this.automaticBorder = true,
     this.showShadow = true,
     this.blur = false,
-    this.groupBackdrop = false,
     this.blurSigma = GlassTokens.panelBlurSigma,
     this.color,
   });
@@ -31,7 +30,6 @@ class GlassSurface extends StatelessWidget {
   final bool automaticBorder;
   final bool showShadow;
   final bool blur;
-  final bool groupBackdrop;
   final double blurSigma;
   final Color? color;
 
@@ -69,8 +67,6 @@ class GlassSurface extends StatelessWidget {
     final shadows = showShadow ? tokens.shadowsFor(level) : const <BoxShadow>[];
     if (blur && (tokens.enabled || color != null)) {
       // 先模糊背后画面，再叠加底色与描边。
-      final filter = ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma);
-      final surface = Container(decoration: decoration, child: content);
       return DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: borderRadius,
@@ -78,9 +74,10 @@ class GlassSurface extends StatelessWidget {
         ),
         child: ClipRRect(
           borderRadius: borderRadius,
-          child: groupBackdrop
-              ? BackdropFilter.grouped(filter: filter, child: surface)
-              : BackdropFilter(filter: filter, child: surface),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
+            child: Container(decoration: decoration, child: content),
+          ),
         ),
       );
     }

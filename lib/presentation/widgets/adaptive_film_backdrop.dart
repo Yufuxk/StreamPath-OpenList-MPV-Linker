@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -15,7 +14,7 @@ import 'film_watch_overlay.dart';
 import 'film_adaptive_foreground.dart';
 import 'transition_content.dart';
 
-enum FilmBackdropStyle { detail, library, showcase, graph }
+enum FilmBackdropStyle { detail, library, showcase }
 
 /// 导航期间持有一份已解码背景引用，页面分别持有绘制用引用。
 class FilmBackdropSnapshot {
@@ -215,12 +214,7 @@ class AdaptiveFilmBackdropState extends State<AdaptiveFilmBackdrop>
       return;
     }
     final original = widget.cache.knownFile(path, 'original');
-    final known =
-        original ??
-        widget.cache.knownFile(path, 'w780') ??
-        (widget.style == FilmBackdropStyle.graph
-            ? widget.cache.knownFile(path, 'w342')
-            : null);
+    final known = original ?? widget.cache.knownFile(path, 'w780');
     if (known != null) {
       _resolve(known, generation, isOriginal: original != null);
     }
@@ -246,11 +240,7 @@ class AdaptiveFilmBackdropState extends State<AdaptiveFilmBackdrop>
       try {
         file = await widget.cache.get(path, target: 'original');
       } on FilmCatalogException {
-        final cached =
-            await widget.cache.cached(path, 'w780') ??
-            (widget.style == FilmBackdropStyle.graph
-                ? await widget.cache.cached(path, 'w342')
-                : null);
+        final cached = await widget.cache.cached(path, 'w780');
         if (cached == null) rethrow;
         file = cached;
         isOriginal = false;
@@ -482,8 +472,7 @@ class AdaptiveFilmBackdropState extends State<AdaptiveFilmBackdrop>
               );
               _layoutInputs = inputs;
             }
-            if (widget.style != FilmBackdropStyle.graph &&
-                _layout!.mode == AdaptiveBackdropMode.extended) {
+            if (_layout!.mode == AdaptiveBackdropMode.extended) {
               _scheduleBlur(frame);
             }
             frame.mode = _layout!.mode;
@@ -545,18 +534,6 @@ class AdaptiveFilmBackdropState extends State<AdaptiveFilmBackdrop>
       fit: fit,
       filterQuality: FilterQuality.high,
     );
-    if (widget.style == FilmBackdropStyle.graph) {
-      return ClipRect(
-        child: ImageFiltered(
-          imageFilter: ui.ImageFilter.blur(
-            sigmaX: 45,
-            sigmaY: 45,
-            tileMode: TileMode.clamp,
-          ),
-          child: sharp(BoxFit.cover),
-        ),
-      );
-    }
     if (layout.mode == AdaptiveBackdropMode.cover) return sharp(BoxFit.cover);
     return Stack(
       fit: StackFit.expand,
@@ -597,18 +574,6 @@ class AdaptiveFilmBackdropState extends State<AdaptiveFilmBackdrop>
   }
 
   List<Widget> _gradients(ThemeData theme, Size viewport) {
-    if (widget.style == FilmBackdropStyle.graph) {
-      return const [
-        DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: RadialGradient(
-              radius: .86,
-              colors: [Color(0x8C000000), Color(0xE0000000)],
-            ),
-          ),
-        ),
-      ];
-    }
     if (widget.style == FilmBackdropStyle.showcase) {
       return [
         const DecoratedBox(
