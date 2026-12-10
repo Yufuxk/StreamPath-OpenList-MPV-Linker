@@ -4,6 +4,12 @@ import 'dart:math' as math;
 class SmoothWheelMotion {
   static const _distanceScale = 1.3;
 
+  /// 起点速度按积压行程除以该时间常数取值，与 Folia 墙面滚轮的 80ms 追赶一致。
+  static const _catchUpMs = 80.0;
+
+  /// 积压行程的速度上限：更长的积压按距离延长时间，而不是在固定时间内瞬移。
+  static const _maxVelocity = 14000.0;
+
   double _start = 0;
   double _initialSlope = 0;
   Duration _startTime = Duration.zero;
@@ -30,11 +36,13 @@ class SmoothWheelMotion {
     final continuing = pendingMotion && _direction == delta.sign;
     final reversing = pendingMotion && _direction == -delta.sign;
     final previousTarget = _target;
+    // 同向续接取曲线在事件时刻的位置，未渲染的位移留在新曲线上；反向和首次输入从实际位置起步。
+    final start = continuing ? positionAt(elapsed) : pixels;
     final base = continuing ? previousTarget : pixels;
     final step = delta * _distanceScale;
     final pending = math.max(step.abs(), maxPending);
     final target = (base + step)
-        .clamp(pixels - pending, pixels + pending)
+        .clamp(start - pending, start + pending)
         .clamp(minExtent, maxExtent);
     final interval = _lastEventTime == null
         ? null
@@ -48,43 +56,39 @@ class SmoothWheelMotion {
               const Duration(milliseconds: 36)) {
         return;
       }
-      _retarget(pixels, target, elapsed, 36, velocityAt(elapsed));
+      _retarget(start, target, elapsed, 36, velocityAt(elapsed));
       return;
     }
 
     _direction = delta.sign;
-    final extraDistance = math.max(
-      0.0,
-      (target - pixels).abs() / _distanceScale - delta.abs(),
-    );
     final quick =
         interval != null &&
         interval > Duration.zero &&
         interval < const Duration(milliseconds: 50);
     final baseDuration = math.min(105.0, 68 + delta.abs() * .37);
-    final durationMs =
-        (baseDuration + math.min(28, extraDistance / 12) - (quick ? 12 : 0))
-            .round();
-    // 新一格从非零切线起步，反向时从当前像素重新加速。
-    final initialVelocity = continuing
-        ? velocityAt(elapsed)
-        : reversing
+    final distance = (target - start).abs();
+    final durationMs = math.max(
+      (baseDuration - (quick ? 12 : 0)).round(),
+      (distance / _maxVelocity * 1000).round(),
+    );
+    // 反向从零速度重新加速；同向和首次输入按积压行程起步，积压越大首帧越快。
+    final initialVelocity = reversing
         ? 0.0
-        : (target - pixels) * .9 / (durationMs / 1000);
-    _retarget(pixels, target, elapsed, durationMs, initialVelocity);
+        : delta.sign * math.min(distance * 1000 / _catchUpMs, _maxVelocity);
+    _retarget(start, target, elapsed, durationMs, initialVelocity);
   }
 
   void _retarget(
-    double pixels,
+    double start,
     double target,
     Duration elapsed,
     int durationMs,
     double velocity,
   ) {
-    _start = pixels;
+    _start = start;
     _target = target;
     _startTime = elapsed;
-    final distance = target - pixels;
+    final distance = target - start;
     _duration = distance == 0
         ? Duration.zero
         : Duration(milliseconds: durationMs);

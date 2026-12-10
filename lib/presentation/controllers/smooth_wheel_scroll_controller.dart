@@ -183,7 +183,7 @@ class _WheelScrollActivity extends ScrollActivity with WidgetsBindingObserver {
       delta: delta,
       minExtent: _position.minScrollExtent,
       maxExtent: _position.maxScrollExtent,
-      maxPending: 720,
+      maxPending: 2400,
       elapsed: _clock.elapsed,
       eventTime: eventTime,
     );

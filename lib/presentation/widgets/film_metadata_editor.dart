@@ -1053,28 +1053,35 @@ class _MetadataEditorState extends State<_MetadataEditor> {
                     padding: const EdgeInsets.only(top: 4),
                     child: Wrap(
                       spacing: 8,
+                      runSpacing: 8,
                       children: [
-                        TextButton(
+                        SPButton.dialog(
+                          minimumHeight: 36,
+                          icon: const Icon(SPIcons.video, size: 16),
                           onPressed: _busy
                               ? null
                               : () => _switch(FilmMetadataTarget.work(work.id)),
-                          child: Text(tr('编辑所属作品')),
+                          label: Text(tr('编辑所属作品')),
                         ),
                         if (r.type == FilmMediaType.tv &&
                             work.type == FilmMediaType.tv &&
                             r.availability == 'present')
-                          TextButton(
+                          SPButton.dialog(
                             key: const Key('edit-resource-episode-mapping'),
+                            minimumHeight: 36,
+                            icon: const Icon(SPIcons.checklist, size: 16),
                             onPressed: _busy
                                 ? null
                                 : () => _switch(
                                     FilmMetadataTarget.work(work.id),
                                     mappingResource: r.id,
                                   ),
-                            child: Text(tr('季集调整')),
+                            label: Text(tr('季集调整')),
                           ),
                         if (r.season != null)
-                          TextButton(
+                          SPButton.dialog(
+                            minimumHeight: 36,
+                            icon: const Icon(SPIcons.layers, size: 16),
                             onPressed: _busy
                                 ? null
                                 : () => _switch(
@@ -1083,10 +1090,12 @@ class _MetadataEditorState extends State<_MetadataEditor> {
                                       r.season,
                                     ),
                                   ),
-                            child: Text(tr('编辑所属季')),
+                            label: Text(tr('编辑所属季')),
                           ),
                         if (r.season != null && r.episode != null)
-                          TextButton(
+                          SPButton.dialog(
+                            minimumHeight: 36,
+                            icon: const Icon(SPIcons.list, size: 16),
                             onPressed: _busy
                                 ? null
                                 : () => _switch(
@@ -1096,7 +1105,7 @@ class _MetadataEditorState extends State<_MetadataEditor> {
                                       r.episode,
                                     ),
                                   ),
-                            child: Text(tr('编辑共享单集')),
+                            label: Text(tr('编辑共享单集')),
                           ),
                       ],
                     ),
@@ -1107,9 +1116,11 @@ class _MetadataEditorState extends State<_MetadataEditor> {
                     padding: const EdgeInsets.only(top: 4),
                     child: Align(
                       alignment: AlignmentDirectional.centerStart,
-                      child: TextButton(
+                      child: SPButton.dialog(
+                        minimumHeight: 36,
+                        icon: const Icon(SPIcons.edit, size: 16),
                         onPressed: _busy ? null : () => _switch(widget.target),
-                        child: Text(tr('编辑当前资源')),
+                        label: Text(tr('编辑当前资源')),
                       ),
                     ),
                   ),

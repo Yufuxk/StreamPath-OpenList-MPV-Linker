@@ -40,6 +40,7 @@ import 'package:streampath/presentation/widgets/directory_scroll_view.dart';
 import 'package:streampath/presentation/widgets/film_artwork.dart';
 import 'package:streampath/presentation/widgets/film_detail_buttons.dart';
 import 'package:streampath/presentation/widgets/film_playlist_dialog.dart';
+import 'package:streampath/presentation/widgets/sp_controls.dart';
 import 'package:streampath/presentation/widgets/sp_menu.dart';
 import 'package:streampath/presentation/widgets/sp_reorderable.dart';
 
@@ -907,13 +908,10 @@ void main() {
       final title = find.text('Series').first;
       await tester.tap(title);
       await tester.pump(const Duration(milliseconds: 350));
-      final row = find
-          .ancestor(of: title, matching: find.byType(Material))
-          .first;
-      expect(
-        tester.widget<Material>(row).color,
-        AppTheme.dark().colorScheme.primary.withValues(alpha: .12),
-      );
+      // 单击不再留下选中底色，悬浮表面仍由共享行组件提供。
+      final row = find.ancestor(of: title, matching: find.byType(SPTile)).first;
+      expect(tester.widget<SPTile>(row).selected, isFalse);
+      expect(tester.widget<SPTile>(row).onSecondaryTapDown, isNotNull);
       await tester.tap(title);
       await tester.pump(const Duration(milliseconds: 100));
       await tester.tap(title);
@@ -941,6 +939,74 @@ void main() {
       });
     }
   });
+  testWidgets(
+    'playlist members are selected from the row menu and removed in bulk',
+    (tester) async {
+      final (app, catalog, id, dir, _, progress) = (await tester.runAsync(
+        _fixture,
+      ))!;
+      try {
+        await tester.pumpWidget(
+          _frame(
+            app,
+            FilmPlaylistPage(
+              catalog: catalog,
+              playlistId: id,
+              onPlay: (_, index, {bool loop = false}) async {},
+            ),
+          ),
+        );
+        await _settle(tester);
+        final menu = find
+            .descendant(
+              of: find.byType(ReorderableListView),
+              matching: find.byType(SPPopupMenuButton<String>),
+            )
+            .first;
+        await tester.tap(menu);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('选择'));
+        await tester.pumpAndSettle();
+        expect(find.text('已选 1 项'), findsOneWidget);
+        expect(
+          tester
+              .widget<SPTile>(
+                find
+                    .ancestor(
+                      of: find.text('Series').first,
+                      matching: find.byType(SPTile),
+                    )
+                    .first,
+              )
+              .selected,
+          isTrue,
+        );
+
+        // 选择模式下点击行内任意非按钮位置切换选中。
+        await tester.tap(find.text('Series').last);
+        await _settle(tester);
+        expect(find.text('已选 2 项'), findsOneWidget);
+
+        await tester.tap(find.widgetWithText(SPButton, '移除成员'));
+        await tester.pump();
+        expect(find.text('从播放列表移除选中的 2 项？'), findsOneWidget);
+        await tester.tap(find.text('移除'));
+        await _settle(tester);
+        expect(find.text('已选 2 项'), findsNothing);
+        expect(find.text('Series'), findsNothing);
+        expect(find.text('Movie'), findsOneWidget);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _settle(tester);
+        await tester.runAsync(() async {
+          app.dispose();
+          await catalog.close();
+          await progress.close();
+          await dir.delete(recursive: true);
+        });
+      }
+    },
+  );
   for (final locale in [
     const Locale('zh', 'CN'),
     const Locale('zh', 'TW'),

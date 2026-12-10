@@ -10,6 +10,7 @@ import '../controllers/film_catalog_controller.dart';
 import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
 import '../theme/app_theme.dart';
+import '../theme/glass_tokens.dart';
 import '../controllers/smooth_wheel_scroll_controller.dart';
 import '../widgets/directory_scroll_view.dart';
 import '../widgets/cinematic_states.dart';
@@ -23,6 +24,7 @@ import '../widgets/film_metadata_editor.dart';
 import '../../data/models/film_metadata_edit.dart';
 import '../widgets/film_watch_overlay.dart';
 import '../widgets/glass_dialog.dart';
+import '../widgets/glass_surface.dart';
 import '../widgets/sp_controls.dart';
 import '../widgets/sp_dialog.dart';
 import '../widgets/sp_icons.dart';
@@ -57,7 +59,8 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
   List<FilmPlaylist> _lists = [];
   FilmPlaylistSnapshot? _snapshot;
   List<FilmPlaylistEntry>? _entriesBeforeDrop;
-  String? _selected;
+  bool _selectionMode = false;
+  final Set<String> _selection = <String>{};
   bool _loading = false, _actionBusy = false;
   bool _pending = false, _dragging = false;
   bool _dragProxyBuilt = false;
@@ -108,6 +111,11 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
     }, onError: (code) => loadError = code);
     if (!mounted) return;
     final shouldReport = loadError != null && loadError != _error;
+    // 刷新后丢弃已不存在的成员，选择模式随选择清空结束。
+    _selection.removeWhere(
+      (id) => !(_snapshot?.entries.any((entry) => entry.id == id) ?? false),
+    );
+    if (_selection.isEmpty) _selectionMode = false;
     setState(() {
       _loading = false;
       _loaded = true;
@@ -197,6 +205,60 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
   Future<void> _play(int index) async {
     if (_busy || _reordering) return;
     await _start(entryId: _snapshot!.entries[index].id);
+  }
+
+  void _beginSelection(String entryId) => setState(() {
+    _selection
+      ..clear()
+      ..add(entryId);
+    _selectionMode = true;
+  });
+
+  void _toggleSelection(String entryId) => setState(() {
+    if (!_selection.remove(entryId)) _selection.add(entryId);
+    _selectionMode = _selection.isNotEmpty;
+  });
+
+  void _clearSelection() => setState(() {
+    _selection.clear();
+    _selectionMode = false;
+  });
+
+  Future<void> _removeSelected() async {
+    final snapshot = _snapshot;
+    if (snapshot == null || _selection.isEmpty) return;
+    final ids = _selection.toList();
+    final yes = await showGlassDialog<bool>(
+      context: context,
+      builder: (ctx) => SPDialog(
+        title: const AppText('移除成员'),
+        content: Text(
+          ctx.l10n.format('从播放列表移除选中的 {count} 项？', {'count': ids.length}),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const AppText('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const AppText('移除'),
+          ),
+        ],
+      ),
+    );
+    if (yes != true || !mounted) return;
+    final ok = await _mutate(() async {
+      for (final id in ids) {
+        await widget.catalog.store.removePlaylistEntry(
+          snapshot.playlist.id,
+          id,
+        );
+      }
+    });
+    if (!mounted) return;
+    if (ok) _clearSelection();
+    await _load();
   }
 
   Future<void> _playAll({bool shuffle = false}) async {
@@ -383,6 +445,14 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
           ),
         ),
         if (entryId == null || !list.readOnly) const PopupMenuDivider(),
+        if (entryId != null && !list.readOnly && !_selectionMode)
+          const PopupMenuItem(
+            value: 'select',
+            child: SPMenuItemContent(
+              icon: SPIcons.checklist,
+              child: AppText('选择'),
+            ),
+          ),
         if (entryId == null)
           ..._actions(list)
         else if (!list.readOnly)
@@ -433,6 +503,8 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
           if (work != null) await widget.catalog.matcher.refresh(work);
         }
       });
+    } else if (action == 'select') {
+      _beginSelection(entryId!);
     } else if (action == 'remove') {
       await _mutate(
         () => widget.catalog.store.removePlaylistEntry(list.id, entryId!),
@@ -645,6 +717,9 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
                         ),
                       ],
                     ),
+                    bottomNavigationBar: _selection.isEmpty
+                        ? null
+                        : _selectionBar(),
                   ),
           ),
         ],
@@ -887,6 +962,53 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
     child: KeyedSubtree(key: ValueKey(_reordering), child: child),
   );
 
+  /// 选择模式的底部操作条沿用播放条的全宽玻璃表面与顶部分隔线。
+  Widget _selectionBar() => GlassSurface(
+    level: GlassSurfaceLevel.raised,
+    automaticBorder: false,
+    showShadow: false,
+    border: Border(
+      top: BorderSide(color: Theme.of(context).glass.dividerColor),
+    ),
+    child: Padding(
+      padding: EdgeInsets.fromLTRB(widget.sidebarInset + 16, 10, 16, 10),
+      child: _selectionFooter(),
+    ),
+  );
+
+  Widget _selectionFooter() => Wrap(
+    alignment: WrapAlignment.spaceBetween,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    spacing: 12,
+    runSpacing: 8,
+    children: [
+      Text(
+        context.l10n.format('已选 {count} 项', {'count': _selection.length}),
+        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      ),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          SPButton(
+            kind: SPButtonKind.secondary,
+            minimumHeight: 36,
+            onPressed: _busy ? null : _clearSelection,
+            label: const AppText('取消选择'),
+          ),
+          SPButton(
+            kind: SPButtonKind.primary,
+            minimumHeight: 36,
+            onPressed: _busy ? null : _removeSelected,
+            label: const AppText('移除成员'),
+          ),
+        ],
+      ),
+    ],
+  );
+
   Widget _row(FilmPlaylistSnapshot snapshot, int index) {
     final entry = snapshot.entries[index];
     final versions = entry.currentVersions ?? entry.versions;
@@ -898,15 +1020,23 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
       if (!entry.available) context.l10n.text('不可用'),
     ].join(' · ');
     final episode = entry.display['episodeTitle'] as String?;
+    final selected = _selection.contains(entry.id);
     return Material(
       key: ValueKey(entry.id),
-      color: entry.id == _selected
-          ? Theme.of(context).colorScheme.primary.withValues(alpha: .12)
-          : Colors.transparent,
+      color: Colors.transparent,
       borderRadius: AppTheme.controlRadius,
       clipBehavior: Clip.antiAlias,
       child: SPTile(
-        onTap: () => setState(() => _selected = entry.id),
+        selected: selected,
+        selectedColor: Theme.of(
+          context,
+        ).colorScheme.primary.withValues(alpha: .12),
+        onTap: _selectionMode ? () => _toggleSelection(entry.id) : null,
+        onSecondaryTapDown: (details) => _coverMenu(
+          snapshot.playlist,
+          details.globalPosition,
+          entryId: entry.id,
+        ),
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 72),
           child: Padding(
@@ -916,12 +1046,10 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
                 Expanded(
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
-                    onDoubleTap: _busy ? null : () => _play(index),
-                    onSecondaryTapDown: (details) => _coverMenu(
-                      snapshot.playlist,
-                      details.globalPosition,
-                      entryId: entry.id,
-                    ),
+                    // 选择模式下单击用于切换选中，双击不再播放。
+                    onDoubleTap: _busy || _selectionMode
+                        ? null
+                        : () => _play(index),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 9),
                       child: Row(
@@ -1002,6 +1130,14 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
                   SPPopupMenuButton<String>(
                     icon: const Icon(SPIcons.more),
                     itemBuilder: (_) => [
+                      if (!_selectionMode)
+                        const PopupMenuItem(
+                          value: 'select',
+                          child: SPMenuItemContent(
+                            icon: SPIcons.checklist,
+                            child: AppText('选择'),
+                          ),
+                        ),
                       const PopupMenuItem(
                         value: 'remove',
                         child: SPMenuItemContent(
@@ -1010,7 +1146,11 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
                         ),
                       ),
                     ],
-                    onSelected: (_) async {
+                    onSelected: (value) async {
+                      if (value == 'select') {
+                        _beginSelection(entry.id);
+                        return;
+                      }
                       await _mutate(
                         () => widget.catalog.store.removePlaylistEntry(
                           snapshot.playlist.id,
@@ -1022,7 +1162,7 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
                   ),
                   SPReorderHandle(
                     index: index,
-                    enabled: !_busy && !_reordering,
+                    enabled: !_busy && !_reordering && !_selectionMode,
                     tooltip: context.l10n.text('拖动排序'),
                   ),
                 ],

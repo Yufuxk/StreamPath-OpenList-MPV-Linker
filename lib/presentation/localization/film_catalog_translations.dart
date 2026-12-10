@@ -348,6 +348,12 @@ const filmCatalogTranslations = <String, List<String>>{
     "Cleared {count} selections after changing sources",
   ],
   "取消选择": ["取消選取", "選択を解除", "Clear selection"],
+  "选择": ["選取", "選択", "Select"],
+  "从播放列表移除选中的 {count} 项？": [
+    "從播放清單移除選取的 {count} 項？",
+    "プレイリストから選択した {count} 件を削除しますか？",
+    "Remove the {count} selected items from the playlist?",
+  ],
   "匹配选中": ["配對選取項目", "選択したファイルを照合", "Match selected"],
   "批量映射季集": ["批次對應季集", "シーズン・話数の一括設定", "Map episodes in bulk"],
   "仅可同时匹配同一目录、同一类型的可整理资源": [
