@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../data/models/media_source.dart';
 
 import '../../data/local/film_catalog_store.dart';
 import '../../data/models/film_relation.dart';
@@ -10,14 +11,21 @@ import '../controllers/film_catalog_controller.dart';
 import '../state/app_state.dart';
 import 'transition_content.dart';
 
-Set<String>? activeFilmRelationSources(AppState? app) => app == null
+Set<String>? activeFilmRelationSources(
+  AppState? app, {
+  bool mainLibrary = false,
+}) => app == null
     ? null
     : {
         ...app.configStore.current.mountedProfileIds,
         for (final root in app.localRoots)
           if (root.enabled) root.sourceId,
         for (final connection in app.mediaConnections)
-          if (connection.enabled) connection.id,
+          if (connection.enabled &&
+              (!mainLibrary ||
+                  !connection.kind.isMediaServer ||
+                  connection.includeInMainLibrary))
+            connection.id,
       };
 
 class FilmRelationData extends StatelessWidget {
@@ -42,7 +50,7 @@ class FilmRelationData extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final sources = context.select<AppState?, Set<String>?>(
-      activeFilmRelationSources,
+      (app) => activeFilmRelationSources(app, mainLibrary: catalog.mainLibrary),
     );
     return _FilmRelationLoader(
       key: ObjectKey(catalog),

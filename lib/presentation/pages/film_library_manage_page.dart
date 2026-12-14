@@ -146,7 +146,7 @@ class _FilmLibraryManagePageState extends State<FilmLibraryManagePage>
   }
 
   Future<void> _scanMultiple() async {
-    final selected = <int>{...widget.catalog.roots.map((r) => r.id)};
+    final selected = <int>{...widget.catalog.managementRoots.map((r) => r.id)};
     var incremental = false;
     var fullSpeed = false;
     final start = await showGlassDialog<bool>(
@@ -162,7 +162,7 @@ class _FilmLibraryManagePageState extends State<FilmLibraryManagePage>
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    for (final root in widget.catalog.roots)
+                    for (final root in widget.catalog.managementRoots)
                       CheckboxListTile(
                         title: Text(root.displayName),
                         subtitle: Text(root.path),
@@ -222,7 +222,7 @@ class _FilmLibraryManagePageState extends State<FilmLibraryManagePage>
       ),
     );
     if (start == true) {
-      final roots = widget.catalog.roots
+      final roots = widget.catalog.managementRoots
           .where((r) => selected.contains(r.id))
           .toList();
       if (fullSpeed && mounted) {
@@ -397,82 +397,90 @@ class _FilmLibraryManagePageState extends State<FilmLibraryManagePage>
               spacing: 4,
               runSpacing: 4,
               children: [
-                TextButton.icon(
-                  onPressed: c.busy || c.scraping
-                      ? null
-                      : () => showFilmRootEditor(context, c, root: root),
-                  icon: const Icon(SPIcons.edit),
-                  label: const AppText('编辑影视目录'),
-                ),
-                TextButton.icon(
-                  onPressed: () =>
-                      showFilmArtworkPicker(context, c, rootId: root.id),
-                  icon: const Icon(SPIcons.video),
-                  label: const AppText('修改图片'),
-                ),
-                TextButton.icon(
-                  onPressed: c.busy ? null : () => c.scan(root),
-                  icon: const Icon(SPIcons.refresh),
-                  label: const AppText('手动扫描'),
-                ),
-                TextButton.icon(
-                  onPressed: c.busy
-                      ? null
-                      : () async {
-                          final path = await showGlassDialog<String>(
-                            context: context,
-                            builder: (_) => FilmDirectoryDialog(
-                              source: c.sourceFor(root),
-                              initialPath: root.path,
-                              boundaryPath: root.path,
-                            ),
-                          );
-                          if (path != null && mounted) {
-                            await c.scan(
-                              root,
-                              scope: FilmScanScope(root.id, path),
+                if (root.sourceKind.isMediaServer)
+                  TextButton.icon(
+                    onPressed: c.busy ? null : () => c.scan(root),
+                    icon: const Icon(SPIcons.refresh),
+                    label: const AppText('同步服务器影视库'),
+                  )
+                else ...[
+                  TextButton.icon(
+                    onPressed: c.busy || c.scraping
+                        ? null
+                        : () => showFilmRootEditor(context, c, root: root),
+                    icon: const Icon(SPIcons.edit),
+                    label: const AppText('编辑影视目录'),
+                  ),
+                  TextButton.icon(
+                    onPressed: () =>
+                        showFilmArtworkPicker(context, c, rootId: root.id),
+                    icon: const Icon(SPIcons.video),
+                    label: const AppText('修改图片'),
+                  ),
+                  TextButton.icon(
+                    onPressed: c.busy ? null : () => c.scan(root),
+                    icon: const Icon(SPIcons.refresh),
+                    label: const AppText('手动扫描'),
+                  ),
+                  TextButton.icon(
+                    onPressed: c.busy
+                        ? null
+                        : () async {
+                            final path = await showGlassDialog<String>(
+                              context: context,
+                              builder: (_) => FilmDirectoryDialog(
+                                source: c.sourceFor(root),
+                                initialPath: root.path,
+                                boundaryPath: root.path,
+                              ),
                             );
-                          }
-                        },
-                  icon: const Icon(SPIcons.folder),
-                  label: const AppText('指定扫描'),
-                ),
-                TextButton.icon(
-                  onPressed: c.busy
-                      ? null
-                      : () => c.scan(root, incremental: true),
-                  icon: const Icon(SPIcons.add),
-                  label: const AppText('增量扫描'),
-                ),
-                TextButton.icon(
-                  onPressed: c.isScrapingRoot(root.id)
-                      ? null
-                      : () => c.scrape(root),
-                  icon: const Icon(SPIcons.refresh),
-                  label: const AppText('刮削元数据'),
-                ),
-                TextButton.icon(
-                  onPressed:
-                      root.sourceKind.isMediaServer || c.busy || c.scraping
-                      ? null
-                      : () => showFilmFastTaskOptions(context, c, root),
-                  icon: const Icon(SPIcons.sync),
-                  label: const AppText('全速扫描/刮削'),
-                ),
-                TextButton.icon(
-                  onPressed:
-                      root.type == FilmMediaType.movie ||
-                          c.isScrapingRoot(root.id)
-                      ? null
-                      : () => c.scrape(root, incremental: true),
-                  icon: const Icon(SPIcons.refresh),
-                  label: const AppText('增量刮削'),
-                ),
-                TextButton.icon(
-                  onPressed: () => _remove(root),
-                  icon: const Icon(SPIcons.delete),
-                  label: const AppText('移除'),
-                ),
+                            if (path != null && mounted) {
+                              await c.scan(
+                                root,
+                                scope: FilmScanScope(root.id, path),
+                              );
+                            }
+                          },
+                    icon: const Icon(SPIcons.folder),
+                    label: const AppText('指定扫描'),
+                  ),
+                  TextButton.icon(
+                    onPressed: c.busy
+                        ? null
+                        : () => c.scan(root, incremental: true),
+                    icon: const Icon(SPIcons.add),
+                    label: const AppText('增量扫描'),
+                  ),
+                  TextButton.icon(
+                    onPressed: c.isScrapingRoot(root.id)
+                        ? null
+                        : () => c.scrape(root),
+                    icon: const Icon(SPIcons.refresh),
+                    label: const AppText('刮削元数据'),
+                  ),
+                  TextButton.icon(
+                    onPressed:
+                        root.sourceKind.isMediaServer || c.busy || c.scraping
+                        ? null
+                        : () => showFilmFastTaskOptions(context, c, root),
+                    icon: const Icon(SPIcons.sync),
+                    label: const AppText('全速扫描/刮削'),
+                  ),
+                  TextButton.icon(
+                    onPressed:
+                        root.type == FilmMediaType.movie ||
+                            c.isScrapingRoot(root.id)
+                        ? null
+                        : () => c.scrape(root, incremental: true),
+                    icon: const Icon(SPIcons.refresh),
+                    label: const AppText('增量刮削'),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => _remove(root),
+                    icon: const Icon(SPIcons.delete),
+                    label: const AppText('移除'),
+                  ),
+                ],
               ],
             ),
           ],
@@ -540,7 +548,7 @@ class _FilmLibraryManagePageState extends State<FilmLibraryManagePage>
                         spacing: 16,
                         runSpacing: 12,
                         children: [
-                          for (final root in c.roots)
+                          for (final root in c.managementRoots)
                             SizedBox(
                               width: width,
                               child: _rootCard(context, root),

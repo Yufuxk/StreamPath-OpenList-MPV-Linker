@@ -28,19 +28,35 @@ abstract class MediaServerApi {
     this.dio.options
       ..connectTimeout = const Duration(seconds: 15)
       ..receiveTimeout = const Duration(seconds: 30)
-      ..followRedirects = false
-      ..headers['X-Emby-Authorization'] =
-          'MediaBrowser Client="StreamPath", Device="Windows", DeviceId="${sha256.convert(utf8.encode(config.id)).toString().substring(0, 24)}", Version="0.1"';
+      ..followRedirects = false;
     token = credentials?['token'] as String?;
     userId = credentials?['userId'] as String?;
     serverId = credentials?['serverId'] as String?;
-    if (token != null) this.dio.options.headers['X-Emby-Token'] = token;
   }
   final MediaConnection config;
   final Dio dio;
+  late final _deviceAuthorization =
+      'MediaBrowser Client="StreamPath", Device="Windows", DeviceId="${sha256.convert(utf8.encode(config.id)).toString().substring(0, 24)}", Version="0.1"';
   String? token, userId, serverId;
   bool authenticationFailed = false;
   bool _closed = false;
+  Map<String, String> authenticationHeaders({bool includeToken = true}) {
+    final accessToken = includeToken ? token : null;
+    return config.kind == MediaSourceKind.jellyfin
+        ? {
+            'Authorization': accessToken == null
+                ? _deviceAuthorization
+                : '$_deviceAuthorization, Token="$accessToken"',
+          }
+        : {
+            'X-Emby-Authorization': _deviceAuthorization,
+            'X-Emby-Token': ?accessToken,
+          };
+  }
+
+  String? get accountIdentity =>
+      serverId == null || userId == null ? null : '$serverId:$userId';
+
   String endpoint(String path) =>
       '${config.url.replaceAll(RegExp(r'/+$'), '')}/$path';
   Future<Response<dynamic>> request(
@@ -51,16 +67,16 @@ abstract class MediaServerApi {
     bool playlistAccess = false,
   }) async {
     if (_closed) throw const FilmCatalogException('cancelled');
-    if (authenticationFailed) {
-      throw const FilmCatalogException('serverAuthenticationFailed');
-    }
     try {
-      return await dio.request(
+      final response = await dio.request(
         endpoint(path),
         data: data,
         queryParameters: query,
         options: Options(
           method: method,
+          headers: authenticationHeaders(
+            includeToken: path != 'Users/AuthenticateByName',
+          ),
           validateStatus: playlistAccess
               ? (status) =>
                     status != null &&
@@ -70,11 +86,23 @@ abstract class MediaServerApi {
               : null,
         ),
       );
+      if (response.statusCode case final int status
+          when status >= 200 && status < 300) {
+        authenticationFailed = false;
+      }
+      return response;
     } on DioException catch (error) {
       if (_closed) throw const FilmCatalogException('cancelled');
-      if ([401, 403].contains(error.response?.statusCode)) {
+      if (error.response?.statusCode == 401) {
         authenticationFailed = true;
         throw const FilmCatalogException('serverAuthenticationFailed');
+      }
+      if (error.response?.statusCode == 403) {
+        throw FilmCatalogException(
+          path == 'Users/AuthenticateByName'
+              ? 'serverAuthenticationFailed'
+              : 'serverPermissionDenied',
+        );
       }
       throw const FilmCatalogException('serverConnectionFailed');
     }
@@ -93,7 +121,6 @@ abstract class MediaServerApi {
     token = row['AccessToken'] as String;
     userId = (row['User'] as Map)['Id'] as String;
     serverId = row['ServerId'] as String;
-    dio.options.headers['X-Emby-Token'] = token;
     return {
       'password': password,
       'token': token,
@@ -124,8 +151,10 @@ abstract class MediaServerApi {
           'Recursive': recursive,
           'StartIndex': offset,
           'Limit': 100,
-          'Fields':
-              'ProviderIds,Overview,People,MediaSources,Path,OriginalTitle,Genres,Studios,ProductionLocations,DateCreated,ParentId',
+          'Fields': types == 'Movie,Episode'
+              ? ''
+              : 'ProviderIds,Overview,People,MediaSources,MediaStreams,Path,OriginalTitle,Genres,Studios,ProductionLocations,DateCreated,ParentId,OfficialRating,CommunityRating',
+          if (types == 'Movie,Episode') 'EnableImages': false,
           'EnableUserData': true,
           'ParentId': ?parentId,
         },
@@ -139,7 +168,7 @@ abstract class MediaServerApi {
           .map((item) => Map<String, dynamic>.from(item as Map))
           .toList();
       if (page.isEmpty) {
-        if (types == 'Playlist' && offset < (row['TotalRecordCount'] as int)) {
+        if (offset < (row['TotalRecordCount'] as int)) {
           throw const FilmCatalogException('serverConnectionFailed');
         }
         return;
@@ -154,6 +183,19 @@ abstract class MediaServerApi {
       Map<String, dynamic>.from(
         (await request('Users/$userId/Items/$id')).data as Map,
       );
+
+  Future<List<Map<String, dynamic>>> views() async {
+    final result = await request('Users/$userId/Views', playlistAccess: true);
+    if (result.statusCode == 404) return const [];
+    if (result.statusCode == 403) {
+      throw const FilmCatalogException('serverPermissionDenied');
+    }
+    final row = result.data as Map;
+    return (row['Items'] as List? ?? [])
+        .map((item) => Map<String, dynamic>.from(item as Map))
+        .toList();
+  }
+
   Stream<List<Map<String, dynamic>>> playlistItems(String id) async* {
     var offset = 0;
     while (true) {
@@ -200,6 +242,8 @@ abstract class MediaServerApi {
                 'UserId': userId,
                 'StartTimeTicks': startTicks,
                 'MediaSourceId': ?mediaSourceId,
+                // 外挂由播放器单独读取，服务端直放时不烧录字幕。
+                'SubtitleStreamIndex': -1,
                 'EnableDirectPlay': true,
                 'EnableDirectStream': false,
                 'EnableTranscoding': false,
@@ -234,15 +278,16 @@ abstract class MediaServerApi {
               },
             )).data
             as Map;
-    final sources = (info['MediaSources'] as List).whereType<Map>();
+    final sources = (info['MediaSources'] as List? ?? []).whereType<Map>();
     final source = sources
         .where(
           (row) =>
               row['SupportsDirectPlay'] == true &&
+              row['RequiresOpening'] != true &&
               (mediaSourceId == null || row['Id'] == mediaSourceId),
         )
         .firstOrNull;
-    if (source == null || source['RequiresOpening'] == true) {
+    if (source == null) {
       throw const FilmCatalogException('serverDirectPlayUnavailable');
     }
     final id = source['Id'] as String;
@@ -290,32 +335,66 @@ abstract class MediaServerApi {
     String type,
     String tag, {
     String? index,
+  }) => _smallAsset(
+    'Items/$itemId/Images/$type${index == null ? '' : '/$index'}',
+    query: {'tag': tag},
+    limit: 10 * 1024 * 1024,
+    error: 'invalidImage',
+    tooLarge: 'imageTooLarge',
+  );
+
+  Future<Uint8List> subtitle(
+    String item,
+    String version,
+    int index,
+    String format,
+  ) => _smallAsset(
+    'Videos/${Uri.encodeComponent(item)}/${Uri.encodeComponent(version)}/Subtitles/$index/Stream.$format',
+    limit: 2 * 1024 * 1024,
+    error: 'sourceReadFailed',
+    tooLarge: 'sourceReadFailed',
+  );
+
+  Future<Uint8List> _smallAsset(
+    String path, {
+    Map<String, String>? query,
+    required int limit,
+    required String error,
+    required String tooLarge,
   }) async {
+    if (_closed) throw const FilmCatalogException('cancelled');
     try {
       final response = await dio.get<ResponseBody>(
-        endpoint('Items/$itemId/Images/$type${index == null ? '' : '/$index'}'),
-        queryParameters: {'tag': tag},
-        options: Options(responseType: ResponseType.stream),
+        endpoint(path),
+        queryParameters: query,
+        options: Options(
+          responseType: ResponseType.stream,
+          headers: authenticationHeaders(),
+        ),
       );
       final body = response.data!;
       final output = BytesBuilder(copy: false);
-      if (body.contentLength > 10 * 1024 * 1024) {
+      if (body.contentLength > limit) {
         await body.stream.listen((_) {}).cancel();
-        throw const FilmCatalogException('imageTooLarge');
+        throw FilmCatalogException(tooLarge);
       }
       await for (final chunk in body.stream) {
         output.add(chunk);
-        if (output.length > 10 * 1024 * 1024) {
-          throw const FilmCatalogException('imageTooLarge');
+        if (output.length > limit) {
+          throw FilmCatalogException(tooLarge);
         }
       }
       return output.takeBytes();
-    } on DioException catch (error) {
-      if ([401, 403].contains(error.response?.statusCode)) {
+    } on DioException catch (cause) {
+      if (_closed) throw const FilmCatalogException('cancelled');
+      if (cause.response?.statusCode == 401) {
         authenticationFailed = true;
         throw const FilmCatalogException('serverAuthenticationFailed');
       }
-      throw const FilmCatalogException('invalidImage');
+      if (cause.response?.statusCode == 403) {
+        throw const FilmCatalogException('serverPermissionDenied');
+      }
+      throw FilmCatalogException(error);
     }
   }
 

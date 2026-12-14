@@ -110,26 +110,16 @@ void main() {
           expect(first.entries.last.id, isNot(first.entries.first.id));
           final copy = await store.copyPlaylist(list.id, 'Copy');
           secondPageFails = true;
-          await expectLater(
-            library.refresh(),
-            throwsA(
-              isA<FilmCatalogException>().having(
-                (e) => e.code,
-                'code',
-                'serverConnectionFailed',
-              ),
-            ),
-          );
+          await library.refresh();
+          expect(library.auxiliaryError, 'serverConnectionFailed');
           expect(
             (await store.playlistSnapshot(list.id)).entries.map((e) => e.id),
             first.entries.map((e) => e.id),
           );
           secondPageFails = false;
           emptySecondPage = true;
-          await expectLater(
-            library.refresh(),
-            throwsA(isA<FilmCatalogException>()),
-          );
+          await library.refresh();
+          expect(library.auxiliaryError, 'serverConnectionFailed');
           expect((await store.playlistSnapshot(list.id)).entries.length, 137);
           emptySecondPage = false;
           for (final denied in [403, 404]) {
@@ -146,27 +136,21 @@ void main() {
           await library.refresh();
           expect((await store.playlist(list.id)).error, isNull);
           enumerateFails = true;
-          await expectLater(
-            library.refresh(),
-            throwsA(isA<FilmCatalogException>()),
-          );
+          await library.refresh();
+          expect(library.auxiliaryError, 'serverConnectionFailed');
           expect((await store.playlists()).length, 2);
           enumerateFails = false;
           for (final denied in [403, 404]) {
             enumerateStatus = denied;
-            await expectLater(
-              library.refresh(),
-              throwsA(isA<FilmCatalogException>()),
-            );
+            await library.refresh();
+            expect(library.auxiliaryError, 'serverPlaylistUnavailable');
             expect(api.authenticationFailed, isFalse);
             expect((await store.playlists()).length, 2);
           }
           enumerateStatus = 200;
           incompleteEnumeration = true;
-          await expectLater(
-            library.refresh(),
-            throwsA(isA<FilmCatalogException>()),
-          );
+          await library.refresh();
+          expect(library.auxiliaryError, 'serverConnectionFailed');
           expect((await store.playlists()).length, 2);
           incompleteEnumeration = false;
           remoteDeleted = true;

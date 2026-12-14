@@ -17,11 +17,13 @@ class MediaConnection {
     this.readOnly = false,
     this.writeBack = false,
     this.localMetadata = false,
+    this.includeInMainLibrary = false,
   });
   final String id, name, url, username, domain;
   final MediaSourceKind kind;
   final int uid, gid, nfsVersion;
   final bool passive, enabled, readOnly, writeBack, localMetadata;
+  final bool includeInMainLibrary;
   bool get canWrite =>
       !kind.isMediaServer &&
       kind != MediaSourceKind.ftp &&
@@ -75,6 +77,7 @@ class MediaConnection {
     'readOnly': readOnly,
     'writeBack': writeBack,
     'localMetadata': localMetadata,
+    if (kind.isMediaServer) 'includeInMainLibrary': includeInMainLibrary,
   };
   factory MediaConnection.fromJson(Map<String, dynamic> json) =>
       MediaConnection(
@@ -92,5 +95,6 @@ class MediaConnection {
         readOnly: json['readOnly'] as bool? ?? false,
         writeBack: json['writeBack'] as bool? ?? false,
         localMetadata: json['localMetadata'] as bool? ?? false,
+        includeInMainLibrary: json['includeInMainLibrary'] as bool? ?? false,
       );
 }

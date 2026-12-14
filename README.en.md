@@ -49,7 +49,7 @@ Enable **Tray mode** under **Settings → General → Window behavior**. After s
    - **WebDAV:** Click Add under **Folders → Network Storage**, select WebDAV as the source type, and enter a name, server address, and account credentials. You can optionally specify a default directory. Leave the password blank if the server allows it.
    - **Local Folders:** Add a directory under **Folders → Local Folders**.
    - **SMB, FTP/FTPS, NFS:** Select the corresponding protocol in the same **Add Network Storage** dialog and enter the protocol address and credentials. Configure the SMB domain, NFS version, and UID/GID as needed.
-   - **Jellyfin, Emby:** Add a server and account under **Folders → Media Servers**, then select the server at the top of the media library to browse titles and play available versions.
+   - **Jellyfin, Emby:** Add a server and account under **Folders → Media Servers**. Choose **Separate library** for a server entry at the top of the film library, or **Include in main library** to browse the server's titles and libraries alongside your other sources.
 4. Open **Folders**, navigate to your media directory, and click a video, audio, or STRM file to play it.
 
 Supported media formats depend on the configured player. When playing STRM files hosted on OpenList, enabling **Enable Signing** in the corresponding storage settings is recommended.
@@ -72,7 +72,7 @@ Updates preserve the current copy's data. Installed and portable versions use se
 
 ## Getting Started with the Media Library
 
-1. Add media sources first. **Main library** aggregates enabled directories. You can also select Jellyfin or Emby from the dropdown at the top.
+1. Add media sources first. **Main library** includes enabled directories and servers set to join it. Use the dropdown at the top to open separate server libraries.
 2. Open **Folders → Film library** and add a movie, TV, or mixed directory. Choose **Mixed** if the directory contains both movies and TV series.
 
    Use **Edit film folder** to change an existing directory to **Mixed** in place and retain its cataloged titles, episode mappings, and playback history. Local and WebDAV directories also support metadata reading, write-back, and read-only settings.

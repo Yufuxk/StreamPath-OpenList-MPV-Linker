@@ -1,5 +1,5 @@
 import 'package:streampath/presentation/widgets/film_extra_controls.dart';
-import 'package:streampath/presentation/widgets/adaptive_film_backdrop.dart';
+import 'package:streampath/presentation/widgets/film_detail_backdrop.dart';
 import 'package:streampath/presentation/widgets/sp_menu.dart';
 import 'package:streampath/data/models/video_queue.dart';
 import 'dart:async';
@@ -860,7 +860,7 @@ void main() {
     expect(find.text('Show.S00E01.mkv'), findsNothing);
     expect(find.text('调整季集'), findsNothing);
     expect(find.byKey(const Key('film-detail-backdrop')), findsOneWidget);
-    final backdrop = tester.widget<AdaptiveFilmBackdrop>(
+    final backdrop = tester.widget<FilmDetailBackdrop>(
       find.byKey(const Key('film-detail-backdrop')),
     );
     expect(backdrop.path, '/backdrop.jpg');

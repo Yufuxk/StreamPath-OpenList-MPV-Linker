@@ -130,11 +130,16 @@ class FilmRelationShelf extends StatelessWidget {
             key: ValueKey(target.identity),
             child: FilmWorkCard(
               store: catalog.store,
-              sourceIds: activeFilmRelationSources(context.read<AppState?>())
-                  ?.where(
-                    (id) => catalog.sourceId == null || id == catalog.sourceId,
-                  )
-                  .toSet(),
+              sourceIds:
+                  activeFilmRelationSources(
+                        context.read<AppState?>(),
+                        mainLibrary: catalog.mainLibrary,
+                      )
+                      ?.where(
+                        (id) =>
+                            catalog.sourceId == null || id == catalog.sourceId,
+                      )
+                      .toSet(),
               work: item,
               cache: catalog.images,
               onTap: () => onOpen(target, verified),
@@ -168,7 +173,10 @@ Future<void> openFilmRelationWork(
     work = await catalog.store.availableRelationWork(
       target.identity,
       sourceId: catalog.sourceId,
-      sourceIds: activeFilmRelationSources(context.read<AppState?>()),
+      sourceIds: activeFilmRelationSources(
+        context.read<AppState?>(),
+        mainLibrary: catalog.mainLibrary,
+      ),
       verified: verified,
     );
   }, onError: (code) => error = filmCatalogErrorText(code));
@@ -274,7 +282,10 @@ class _FilmSeriesPageState extends State<FilmSeriesPage> {
         scope: (
           anchor: widget.work.identity,
           sourceId: _catalog.sourceId,
-          sourceIds: activeFilmRelationSources(context.read<AppState?>()),
+          sourceIds: activeFilmRelationSources(
+            context.read<AppState?>(),
+            mainLibrary: _catalog.mainLibrary,
+          ),
           visible: visibleIds,
         ),
       ),

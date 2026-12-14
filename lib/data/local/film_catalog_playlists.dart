@@ -82,6 +82,7 @@ extension FilmCatalogPlaylists on FilmCatalogStore {
   Future<List<FilmPlaylist>> playlists({
     String? sourceId,
     bool editableOnly = false,
+    bool mainLibrary = false,
   }) async => (await _db.rawQuery(
     '''SELECT p.*,
       (SELECT COUNT(*) FROM film_playlist_items i WHERE i.playlist_id=p.id AND i.excluded=0) AS member_count,
@@ -95,6 +96,10 @@ extension FilmCatalogPlaylists on FilmCatalogStore {
         AND json_extract(i.display_json,'\$.artwork') IS NOT NULL
         AND json_extract(i.display_json,'\$.artwork')<>'' ORDER BY i.position LIMIT 1)
       WHERE 1=1 ${sourceId == null ? '' : 'AND p.source_id=?'}
+      ${mainLibrary ? '''AND NOT EXISTS (SELECT 1 FROM catalog_roots c
+        WHERE c.source_id=p.source_id AND NOT ${FilmCatalogStore._mainLibrarySql})''' : ''}
+      AND NOT EXISTS (SELECT 1 FROM catalog_preferences q
+        WHERE q.key='server_enabled:' || p.source_id AND q.value_json='false')
       ${editableOnly ? "AND p.kind='custom'" : ''} ORDER BY p.created_at DESC,p.id''',
     [?sourceId],
   )).map(FilmPlaylist.fromRow).toList();

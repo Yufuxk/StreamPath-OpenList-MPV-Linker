@@ -1774,6 +1774,21 @@ const filmCatalogTranslations = <String, List<String>>{
     '認証に失敗しました。再ログインしてください',
     'Server authentication failed. Sign in again',
   ],
+  '当前账号无权访问服务器内容': [
+    '目前帳號無權存取伺服器內容',
+    'このアカウントにはサーバーのコンテンツを利用する権限がありません',
+    'This account cannot access the server content',
+  ],
+  '服务器媒体地址发生重定向，请检查连接地址': [
+    '伺服器媒體網址發生重新導向，請檢查連線位址',
+    'メディアの URL がリダイレクトされました。接続先を確認してください',
+    'The server redirected the media request. Check the connection address',
+  ],
+  '在影视库中显示': ['在影視庫中顯示', 'ライブラリでの表示', 'Show in film library'],
+  '独立影视库': ['獨立影視庫', '独立したライブラリ', 'Separate library'],
+  '同步服务器影视库': ['同步伺服器影視庫', 'サーバーのライブラリを同期', 'Sync server library'],
+  '并入主影视库': ['併入主影視庫', 'メインライブラリに統合', 'Include in main library'],
+  '正在同步服务器影视库…': ['正在同步伺服器影視庫…', 'サーバーのライブラリを同期中…', 'Syncing server library…'],
   '服务器未提供可直接播放的版本': [
     '伺服器未提供可直接播放的版本',
     '直接再生できるバージョンがありません',

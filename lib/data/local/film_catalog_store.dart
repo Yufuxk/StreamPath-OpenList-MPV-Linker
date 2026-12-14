@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../models/film_catalog_item.dart';
@@ -44,8 +45,32 @@ part 'film_catalog_discovery.dart';
 
 /// 永久影视目录；远端操作始终在写事务外完成。
 class FilmCatalogStore extends ChangeNotifier {
-  FilmCatalogStore._(this._db);
+  FilmCatalogStore._(this._db, this._factory);
   final Database _db;
+  final DatabaseFactory _factory;
+  Database? _serverSnapshotReader;
+  Future<void>? _openingServerSnapshot;
+  Database get _readDb => _serverSnapshotReader ?? _db;
+
+  Future<void> _openServerSnapshot() {
+    if (_db.path == inMemoryDatabasePath) return Future.value();
+    return _openingServerSnapshot ??=
+        () async {
+          // 目录事务提交前，播放器仍能读取上次提交的资源和版本。
+          final mode = await _db.rawQuery('PRAGMA journal_mode=WAL');
+          if (mode.single.values.single != 'wal') {
+            throw const FilmCatalogException('catalogStorageFailed');
+          }
+          _serverSnapshotReader = await _factory.openDatabase(
+            _db.path,
+            options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
+          );
+        }().onError<Exception>((error, stack) {
+          _openingServerSnapshot = null;
+          Error.throwWithStackTrace(error, stack);
+        });
+  }
+
   int _maxFavoritesPerSource = MediaLibraryConfig.defaultMaxFavoritesPerSource;
   FilmExtraRules extraRules = const FilmExtraRules();
   Future<void>? _extraTask;
@@ -561,14 +586,16 @@ class FilmCatalogStore extends ChangeNotifier {
     String path, {
     DatabaseFactory? factory,
   }) async {
-    final db = await (factory ?? (Platform.isWindows ? databaseFactoryFfi : databaseFactory)).openDatabase(
+    final owner =
+        factory ?? (Platform.isWindows ? databaseFactoryFfi : databaseFactory);
+    final db = await owner.openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 18,
+        version: 19,
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
           final version = await db.getVersion();
-          if (version > 0 && version < 18 && path != inMemoryDatabasePath) {
+          if (version > 0 && version < 19 && path != inMemoryDatabasePath) {
             final backup =
                 '$path.before-v${version + 1}-${DateTime.now().microsecondsSinceEpoch}.bak';
             await db.execute("VACUUM INTO '${backup.replaceAll("'", "''")}'");
@@ -591,6 +618,7 @@ class FilmCatalogStore extends ChangeNotifier {
           for (final statement in _phase5Schema) {
             await db.execute(statement);
           }
+          await _upgradeServerCatalog(db);
           for (final statement in _playlistSchema) {
             await db.execute(statement);
           }
@@ -755,6 +783,7 @@ class FilmCatalogStore extends ChangeNotifier {
               await db.execute(statement);
             }
           }
+          if (oldVersion < 19) await _upgradeServerCatalog(db);
         },
         onOpen: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
@@ -780,7 +809,7 @@ class FilmCatalogStore extends ChangeNotifier {
       }, where: "status IN ('running','stopping')");
       await txn.execute(_resetRunningFastJobs);
     });
-    final store = FilmCatalogStore._(db);
+    final store = FilmCatalogStore._(db, owner);
     for (final row in await db.query(
       'catalog_preferences',
       where: "key LIKE 'logo_override:%'",
@@ -824,6 +853,8 @@ class FilmCatalogStore extends ChangeNotifier {
     await Future.wait(_activeWatchReads);
     if (_watchReads.isNotEmpty) await _flushWatchReads();
     await _filmDiscoveryInputs.close();
+    await _openingServerSnapshot;
+    await _serverSnapshotReader?.close();
     await _db.close();
     _watchChanges.dispose();
     _dataChanges.dispose();
@@ -835,11 +866,43 @@ class FilmCatalogStore extends ChangeNotifier {
 
   static const _rootEnabledSql =
       '''NOT EXISTS (SELECT 1 FROM catalog_preferences p
-    WHERE p.key='library_enabled:' || c.id AND p.value_json='false')''';
+    WHERE p.key IN ('library_enabled:' || c.id, 'server_enabled:' || c.source_id)
+    AND p.value_json='false')''';
   static const _rootSelect =
       'SELECT c.*, ($_rootEnabledSql) AS enabled FROM catalog_roots c';
+  static const _mainLibrarySql =
+      '''(c.source_kind NOT IN ('jellyfin','emby') OR EXISTS (
+      SELECT 1 FROM catalog_preferences p WHERE p.key='server_main:' || c.source_id AND p.value_json='true'))''';
+  static const _requestedRootSql =
+      '''(r.root_id=? OR EXISTS (SELECT 1 FROM server_library_members lm
+      WHERE lm.resource_id=r.id AND lm.root_id=?))''';
+  static const _libraryMembershipEnabledSql =
+      '''(NOT EXISTS (SELECT 1 FROM server_library_members lm WHERE lm.resource_id=r.id)
+      OR EXISTS (SELECT 1 FROM server_library_members lm WHERE lm.resource_id=r.id
+      AND NOT EXISTS (SELECT 1 FROM catalog_preferences p
+        WHERE p.key='library_enabled:' || lm.root_id AND p.value_json='false')))''';
 
-  Future<List<FilmCatalogRoot>> roots() async => (await _db.rawQuery(
+  Future<List<FilmCatalogRoot>> browseRoots({
+    String? sourceId,
+    bool mainLibrary = false,
+  }) async => (await _db.rawQuery(
+    '''$_rootSelect WHERE $_rootEnabledSql
+      ${sourceId == null ? '' : 'AND c.source_id=?'}
+      ${mainLibrary ? 'AND $_mainLibrarySql' : ''}
+      AND (c.source_kind NOT IN ('jellyfin','emby') OR
+        CASE WHEN c.root_path LIKE 'libraries/%' THEN EXISTS (
+          SELECT 1 FROM server_library_members lm JOIN resources r ON r.id=lm.resource_id
+          WHERE lm.root_id=c.id AND r.availability='present'
+          AND NOT EXISTS (SELECT 1 FROM catalog_preferences p
+            WHERE p.key='library_enabled:' || r.root_id AND p.value_json='false'))
+        ELSE EXISTS (SELECT 1 FROM resources r WHERE r.root_id=c.id AND r.availability='present'
+          AND NOT EXISTS (SELECT 1 FROM server_library_members lm WHERE lm.resource_id=r.id))
+        END)
+      ORDER BY c.id''',
+    [?sourceId],
+  )).map(FilmCatalogRoot.fromRow).toList();
+
+  Future<List<FilmCatalogRoot>> roots() async => (await _readDb.rawQuery(
     '$_rootSelect ORDER BY c.created_at, c.id',
   )).map(FilmCatalogRoot.fromRow).toList();
 
@@ -861,8 +924,13 @@ class FilmCatalogStore extends ChangeNotifier {
   ) async {
     final resource = await resourceAt(sourceId, version.path);
     if (resource == null) return version.rootId == null;
-    return resource.availability == 'present' &&
-        (await root(resource.rootId))?.enabled == true;
+    final rows = await _readDb.rawQuery(
+      '''SELECT 1 FROM resources r JOIN catalog_roots c ON c.id=r.root_id
+      WHERE r.id=? AND r.availability='present' AND $_rootEnabledSql
+      AND $_libraryMembershipEnabledSql''',
+      [resource.id],
+    );
+    return rows.isNotEmpty;
   }
 
   Future<FilmDirectoryExclusions> directoryExclusions() async {
@@ -1086,28 +1154,30 @@ class FilmCatalogStore extends ChangeNotifier {
   }
 
   Future<int> beginScan(int id) async {
-    final generation = await _db.transaction((txn) async {
-      final rows = await txn.query(
-        'catalog_roots',
-        where: 'id = ?',
-        whereArgs: [id],
-      );
-      if (rows.isEmpty) throw const FilmCatalogException('staleScan');
-      final generation = (rows.single['scan_generation'] as int) + 1;
-      await txn.delete('scan_entries', where: 'root_id = ?', whereArgs: [id]);
-      await txn.update(
-        'catalog_roots',
-        {
-          'scan_generation': generation,
-          'scan_status': 'running',
-          'last_error': null,
-        },
-        where: 'id = ?',
-        whereArgs: [id],
-      );
-      return generation;
-    });
+    final generation = await _db.transaction((txn) => _beginScan(txn, id));
     notifyListeners();
+    return generation;
+  }
+
+  Future<int> _beginScan(DatabaseExecutor txn, int id) async {
+    final rows = await txn.query(
+      'catalog_roots',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    if (rows.isEmpty) throw const FilmCatalogException('staleScan');
+    final generation = (rows.single['scan_generation'] as int) + 1;
+    await txn.delete('scan_entries', where: 'root_id = ?', whereArgs: [id]);
+    await txn.update(
+      'catalog_roots',
+      {
+        'scan_generation': generation,
+        'scan_status': 'running',
+        'last_error': null,
+      },
+      where: 'id = ?',
+      whereArgs: [id],
+    );
     return generation;
   }
 
@@ -1210,57 +1280,16 @@ class FilmCatalogStore extends ChangeNotifier {
     String? scopePath,
     Set<int> discoveryWorkIds = const {},
   }) async {
-    await _db.transaction((txn) async {
-      await _checkScan(txn, id, generation);
-      if (cancelled()) throw const FilmCatalogException('cancelled');
-      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-      if (!incremental) {
-        final roots = await txn.query(
-          'catalog_roots',
-          where: 'id=?',
-          whereArgs: [id],
-        );
-        final root = FilmCatalogRoot.fromRow(roots.single);
-        final scope = scopePath == null
-            ? null
-            : filmPathKey(scopePath, root.sourceKind);
-        if (scope != null &&
-            !filmPathWithin(scope, filmPathKey(root.path, root.sourceKind))) {
-          throw const FilmCatalogException('invalidPath');
-        }
-        await txn.update(
-          'resources',
-          {'availability': 'missing'},
-          where:
-              'root_id = ? AND last_seen_generation <> ? ${scope == null || scope.isEmpty ? '' : "AND (path_key=? OR substr(path_key,1,?)=?)"}',
-          whereArgs: [
-            id,
-            generation,
-            if (scope != null && scope.isNotEmpty) ...[
-              scope,
-              scope.length + 1,
-              '$scope/',
-            ],
-          ],
-        );
-      }
-      if (cancelled()) throw const FilmCatalogException('cancelled');
-      await txn.update(
-        'catalog_roots',
-        {
-          'scan_status': 'completed',
-          'last_success_at': now,
-          'last_error': null,
-        },
-        where: 'id = ?',
-        whereArgs: [id],
-      );
-      await txn.delete(
-        'scan_entries',
-        where: 'root_id = ? AND generation = ?',
-        whereArgs: [id, generation],
-      );
-    });
+    await _db.transaction(
+      (txn) => _commitScan(
+        txn,
+        id,
+        generation,
+        cancelled: cancelled,
+        incremental: incremental,
+        scopePath: scopePath,
+      ),
+    );
     if (discoveryWorkIds.isNotEmpty) {
       _notifyFilmDiscovery((
         rootId: id,
@@ -1269,6 +1298,61 @@ class FilmCatalogStore extends ChangeNotifier {
       ));
     }
     notifyListeners();
+  }
+
+  Future<void> _commitScan(
+    DatabaseExecutor txn,
+    int id,
+    int generation, {
+    required bool Function() cancelled,
+    bool incremental = false,
+    String? scopePath,
+  }) async {
+    await _checkScan(txn, id, generation);
+    if (cancelled()) throw const FilmCatalogException('cancelled');
+    final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+    if (!incremental) {
+      final roots = await txn.query(
+        'catalog_roots',
+        where: 'id=?',
+        whereArgs: [id],
+      );
+      final root = FilmCatalogRoot.fromRow(roots.single);
+      final scope = scopePath == null
+          ? null
+          : filmPathKey(scopePath, root.sourceKind);
+      if (scope != null &&
+          !filmPathWithin(scope, filmPathKey(root.path, root.sourceKind))) {
+        throw const FilmCatalogException('invalidPath');
+      }
+      await txn.update(
+        'resources',
+        {'availability': 'missing'},
+        where:
+            'root_id = ? AND last_seen_generation <> ? ${scope == null || scope.isEmpty ? '' : "AND (path_key=? OR substr(path_key,1,?)=?)"}',
+        whereArgs: [
+          id,
+          generation,
+          if (scope != null && scope.isNotEmpty) ...[
+            scope,
+            scope.length + 1,
+            '$scope/',
+          ],
+        ],
+      );
+    }
+    if (cancelled()) throw const FilmCatalogException('cancelled');
+    await txn.update(
+      'catalog_roots',
+      {'scan_status': 'completed', 'last_success_at': now, 'last_error': null},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    await txn.delete(
+      'scan_entries',
+      where: 'root_id = ? AND generation = ?',
+      whereArgs: [id, generation],
+    );
   }
 
   static const _normalScrapeSchema = '''CREATE TABLE normal_scrape_jobs (
@@ -1693,15 +1777,19 @@ class FilmCatalogStore extends ChangeNotifier {
     String? sourceId,
     bool pending = false,
     bool enabledOnly = false,
+    bool mainLibrary = false,
     int? limit,
     int offset = 0,
   }) async {
     final clauses = <String>["r.availability = 'present'"];
-    if (enabledOnly) clauses.add(_rootEnabledSql);
+    if (enabledOnly) {
+      clauses.addAll([_rootEnabledSql, _libraryMembershipEnabledSql]);
+    }
+    if (mainLibrary) clauses.add(_mainLibrarySql);
     final args = <Object?>[];
     if (rootId != null) {
-      clauses.add('r.root_id = ?');
-      args.add(rootId);
+      clauses.add(_requestedRootSql);
+      args.addAll([rootId, rootId]);
     }
     if (workId != null) {
       clauses.add('r.work_id = ?');
@@ -1714,7 +1802,7 @@ class FilmCatalogStore extends ChangeNotifier {
     if (pending) {
       clauses.add(_pendingResourceSql);
     }
-    final rows = await _db.rawQuery(
+    final rows = await _readDb.rawQuery(
       '$_resourceSelect ${clauses.isEmpty ? '' : 'WHERE ${clauses.join(' AND ')}'} '
       'ORDER BY ${rootId != null || pending ? 'r.id' : 'r.season_number, r.episode_number, r.relative_path, r.id'} '
       '${limit == null ? '' : 'LIMIT ? OFFSET ?'}',
@@ -1759,10 +1847,15 @@ class FilmCatalogStore extends ChangeNotifier {
     }
   }
 
-  Future<int> pendingCount({String? sourceId, int? rootId}) async {
+  Future<int> pendingCount({
+    String? sourceId,
+    int? rootId,
+    bool mainLibrary = false,
+  }) async {
     final page = await pendingResources(
       sourceId: sourceId,
       rootId: rootId,
+      mainLibrary: mainLibrary,
       limit: 0,
     );
     return page.total;
@@ -1781,6 +1874,7 @@ class FilmCatalogStore extends ChangeNotifier {
   pendingResources({
     String? sourceId,
     int? rootId,
+    bool mainLibrary = false,
     required int limit,
     String query = '',
     FilmPendingReason? reason,
@@ -1806,9 +1900,15 @@ class FilmCatalogStore extends ChangeNotifier {
         WHERE $_pendingResourceSql AND r.availability = 'present'
           AND $_rootEnabledSql AND r.id > ?
           ${sourceId == null ? '' : 'AND c.source_id = ?'}
-          ${rootId == null ? '' : 'AND c.id = ?'}
+          ${rootId == null ? '' : 'AND $_requestedRootSql'}
+          ${mainLibrary ? 'AND $_mainLibrarySql' : ''}
+          AND $_libraryMembershipEnabledSql
         ORDER BY r.id LIMIT $batchSize''',
-        [afterId, ?sourceId, ?rootId],
+        [
+          afterId,
+          ?sourceId,
+          if (rootId != null) ...[rootId, rootId],
+        ],
       );
       for (final row in rows) {
         final id = row['id'] as int;
@@ -1903,7 +2003,10 @@ class FilmCatalogStore extends ChangeNotifier {
     );
   });
 
-  Future<FilmLibraryStatistics> statistics({String? sourceId}) async {
+  Future<FilmLibraryStatistics> statistics({
+    String? sourceId,
+    bool mainLibrary = false,
+  }) async {
     final row = (await _db.rawQuery(
       '''WITH classified AS (
         SELECT r.work_id, CASE
@@ -1913,7 +2016,8 @@ class FilmCatalogStore extends ChangeNotifier {
           ELSE 'other' END AS kind
         FROM resources r JOIN catalog_roots c ON c.id = r.root_id
         LEFT JOIN works w ON w.id = r.work_id
-        WHERE r.availability = 'present' AND $_rootEnabledSql
+        WHERE r.availability = 'present' AND $_rootEnabledSql AND $_libraryMembershipEnabledSql
+        ${mainLibrary ? 'AND $_mainLibrarySql' : ''}
         ${sourceId == null ? '' : 'AND c.source_id = ?'}
       ) SELECT COUNT(CASE WHEN kind = 'episode' THEN 1 END) AS episodes,
         COUNT(DISTINCT CASE WHEN kind = 'episode' THEN work_id END) AS series,
@@ -1945,8 +2049,17 @@ class FilmCatalogStore extends ChangeNotifier {
     Set<String>? sourceIds,
     String? sectionId,
     Set<int>? workIds,
+    bool mainLibrary = false,
   }) async {
-    final daily = sectionId == 'daily' ? await dailySelection() : null;
+    final daily = sectionId == 'daily'
+        ? await dailySelection(sourceId: sourceId, mainLibrary: mainLibrary)
+        : null;
+    final visible = _visibleFilmRows(
+      sourceId: sourceId,
+      sourceIds: sourceIds,
+      rootId: rootId,
+      mainLibrary: mainLibrary,
+    );
     final direction = sortDirection == FilmCatalogSortDirection.ascending
         ? 'ASC'
         : 'DESC';
@@ -1955,24 +2068,20 @@ class FilmCatalogStore extends ChangeNotifier {
     final orderBy = switch (sortMode) {
       FilmCatalogSortMode.title =>
         "COALESCE(NULLIF(json_extract(w.metadata_json, '\$.sort_title'), ''), w.title) COLLATE NOCASE $direction, w.id ASC",
-      FilmCatalogSortMode.added => 'MAX(r.created_at) $direction, w.id ASC',
+      FilmCatalogSortMode.added =>
+        "MAX(COALESCE(unixepoch(json_extract(w.metadata_json, '\$.server_date_created'))*1000, r.created_at)) $direction, w.id ASC",
       FilmCatalogSortMode.year =>
         '(w.year IS NULL) ASC, w.year $direction, w.id ASC',
       FilmCatalogSortMode.rating =>
         '($rating <= 0) ASC, $rating $direction, w.id ASC',
     };
-    final rows = await _db.rawQuery(
-      '''SELECT w.*, COUNT(r.id) AS resource_count,
+    final rows = await _readDb.rawQuery(
+      '''${visible.sql} SELECT w.*, COUNT(r.id) AS resource_count,
       COUNT(DISTINCT r.season_number) AS season_count
-      FROM works w JOIN resources r ON r.work_id = w.id
-      JOIN catalog_roots c ON c.id = r.root_id
+      FROM projected w JOIN eligible r ON r.work_id = w.id
       WHERE (? IS NULL OR w.media_type = ?) AND (instr(lower(w.title), lower(?)) > 0
         OR instr(lower(w.original_title), lower(?)) > 0)
-      AND r.availability = 'present'
-      AND $_rootEnabledSql
-      ${sourceId == null ? '' : 'AND c.source_id = ?'}
-      ${rootId == null ? '' : 'AND c.id = ?'}
-      ${sectionId?.startsWith('genre:') == true ? "AND EXISTS (SELECT 1 FROM json_each(w.metadata_json, '\$.genres') WHERE value = ?)" : ''}
+      ${sectionId?.startsWith('genre:') == true ? "AND EXISTS (SELECT 1 FROM json_each(w.metadata_json, '\$.genres') WHERE CASE WHEN type='object' THEN json_extract(value,'\$.name') ELSE value END = ?)" : ''}
       ${sectionId?.startsWith('country:') == true ? "AND EXISTS (SELECT 1 FROM json_each(w.metadata_json, '\$.origin_country') WHERE value = ?)" : ''}
       ${sectionId?.startsWith('decade:') == true ? 'AND w.year >= ? AND w.year < ?' : ''}
       ${sectionId?.startsWith('rating:') == true ? "AND COALESCE(NULLIF(TRIM(json_extract(w.metadata_json, '\$.certification')), ''), 'NR') = ?" : ''}
@@ -1984,11 +2093,6 @@ class FilmCatalogStore extends ChangeNotifier {
           : daily.isEmpty
           ? 'AND 0'
           : 'AND w.id IN (${List.filled(daily.length, '?').join(',')})'}
-      ${sourceIds == null
-          ? ''
-          : sourceIds.isEmpty
-          ? 'AND 0'
-          : 'AND c.source_id IN (${List.filled(sourceIds.length, '?').join(',')})'}
       ${workIds == null
           ? ''
           : workIds.isEmpty
@@ -1997,12 +2101,11 @@ class FilmCatalogStore extends ChangeNotifier {
       GROUP BY w.id ORDER BY $orderBy
       LIMIT ? OFFSET ?''',
       [
+        ...visible.args,
         type?.name,
         type?.name,
         query,
         query,
-        ?sourceId,
-        ?rootId,
         if (sectionId?.startsWith('genre:') == true ||
             sectionId?.startsWith('country:') == true)
           sectionId!.substring(sectionId.indexOf(':') + 1),
@@ -2014,7 +2117,6 @@ class FilmCatalogStore extends ChangeNotifier {
         ?collectionId,
         ?personId,
         ...?daily,
-        ...?sourceIds,
         ...?workIds,
         limit,
         offset,
@@ -2023,7 +2125,7 @@ class FilmCatalogStore extends ChangeNotifier {
     final result = <FilmWork>[];
     final decoding = Stopwatch()..start();
     for (final row in rows) {
-      result.add(FilmWork.fromRow(row));
+      result.add(_visibleFilmWork(row));
       // 多页完整资料分批解析，让帧回调有机会执行。
       if (result.length < rows.length && decoding.elapsedMicroseconds >= 2000) {
         await Future<void>.delayed(Duration.zero);
@@ -2039,6 +2141,24 @@ class FilmCatalogStore extends ChangeNotifier {
   Future<FilmWork?> work(int id) async {
     final rows = await _db.query('works', where: 'id = ?', whereArgs: [id]);
     return rows.isEmpty ? null : FilmWork.fromRow(rows.single);
+  }
+
+  Future<FilmWork?> visibleWork(
+    int id, {
+    String? sourceId,
+    bool mainLibrary = false,
+  }) async {
+    final visible = _visibleFilmRows(
+      sourceId: sourceId,
+      mainLibrary: mainLibrary,
+      workId: id,
+    );
+    final rows = await _readDb.rawQuery(
+      '''${visible.sql}
+      SELECT w.* FROM projected w WHERE w.id=? AND EXISTS (SELECT 1 FROM eligible r WHERE r.work_id=w.id)''',
+      [...visible.args, id],
+    );
+    return rows.isEmpty ? null : _visibleFilmWork(rows.single);
   }
 
   Future<bool> isFavorite(int workId) async => (await _db.query(
@@ -2113,13 +2233,15 @@ class FilmCatalogStore extends ChangeNotifier {
       whereArgs: [rootId],
     );
     final lastId = previous.firstOrNull?['work_id'];
+    final visible = _visibleFilmRows(rootId: rootId);
     final rows = await _db.rawQuery(
-      '''SELECT DISTINCT w.* FROM works w JOIN resources r ON r.work_id = w.id WHERE r.root_id = ? AND r.availability = 'present' AND w.poster_path IS NOT NULL ORDER BY CASE WHEN w.id = ? THEN 1 ELSE 0 END, RANDOM()''',
-      [rootId, lastId],
+      '''${visible.sql} SELECT DISTINCT w.* FROM projected w JOIN eligible r
+      ON r.work_id=w.id WHERE w.poster_path IS NOT NULL ORDER BY CASE WHEN w.id = ? THEN 1 ELSE 0 END, RANDOM()''',
+      [...visible.args, lastId],
     );
     FilmWork? work;
     for (final row in rows) {
-      final candidate = FilmWork.fromRow(row);
+      final candidate = _visibleFilmWork(row);
       if (isCached == null || await isCached(candidate)) {
         work = candidate;
         break;
@@ -2205,17 +2327,22 @@ class FilmCatalogStore extends ChangeNotifier {
     ];
   }
 
-  Future<List<FilmCategory>> categories({String? sourceId}) async {
+  Future<List<FilmCategory>> categories({
+    String? sourceId,
+    bool mainLibrary = false,
+  }) async {
+    final visible = _visibleFilmRows(
+      sourceId: sourceId,
+      mainLibrary: mainLibrary,
+    );
     final rows = await _db.rawQuery(
-      '''SELECT DISTINCT w.id, w.year,
+      '''${visible.sql} SELECT DISTINCT w.id, w.year,
         w.backdrop_path, w.poster_path,
         json_extract(w.metadata_json, '\$.genres') AS genres_json,
         json_extract(w.metadata_json, '\$.origin_country') AS countries_json,
         COALESCE(NULLIF(TRIM(json_extract(w.metadata_json, '\$.certification')), ''), 'NR') AS certification
-        FROM works w JOIN resources r ON r.work_id = w.id
-        JOIN catalog_roots c ON c.id = r.root_id
-        WHERE $_rootEnabledSql AND r.availability = 'present' ${sourceId == null ? '' : 'AND c.source_id = ?'}''',
-      [?sourceId],
+        FROM projected w JOIN eligible r ON r.work_id = w.id''',
+      visible.args,
     );
     final counts = <String, int>{};
     final artworkCounts = <String, int>{};
@@ -2226,6 +2353,7 @@ class FilmCatalogStore extends ChangeNotifier {
       final ids = <String>{
         for (final genre
             in (jsonDecode(row['genres_json'] as String? ?? '[]') as List)
+                .map((value) => value is Map ? value['name'] : value)
                 .whereType<String>())
           'genre:$genre',
         for (final country
@@ -2372,7 +2500,7 @@ class FilmCatalogStore extends ChangeNotifier {
   }
 
   Future<FilmResource?> resourceAt(String sourceId, String path) async {
-    final rows = await _db.rawQuery(
+    final rows = await _readDb.rawQuery(
       '$_resourceSelect WHERE c.source_id = ? AND r.path_key = ?',
       [sourceId, sourceId.startsWith('local:') ? path.toLowerCase() : path],
     );

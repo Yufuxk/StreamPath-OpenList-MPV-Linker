@@ -1,6 +1,7 @@
 import '../widgets/sp_menu.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../data/models/media_source.dart';
 
 import '../../data/models/media_library_config.dart';
 import '../../data/models/media_library_item.dart';
@@ -84,7 +85,11 @@ class _GlobalMediaLibraryPageState extends State<GlobalMediaLibraryPage>
         : app.filmMediaLibraryStore;
     final names = <String, String>{
       for (final connection in app.mediaConnections.where((row) => row.enabled))
-        connection.id: connection.name,
+        if (widget.filmCenter ||
+            widget.filmCatalog?.mainLibrary != true ||
+            !connection.kind.isMediaServer ||
+            connection.includeInMainLibrary)
+          connection.id: connection.name,
       for (final root in app.localRoots.where((root) => root.enabled))
         root.sourceId: root.displayName,
       for (final profile in config.profiles.where(

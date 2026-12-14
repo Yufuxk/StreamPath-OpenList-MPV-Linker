@@ -71,6 +71,7 @@ class _FilmFeaturedPageState extends State<FilmFeaturedPage>
         type: null,
         collectionId: widget.collection!.id,
         sourceId: widget.catalog.sourceId,
+        mainLibrary: widget.catalog.mainLibrary,
         limit: -1,
       );
       if (mounted && generation == _memberGeneration) {

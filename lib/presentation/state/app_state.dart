@@ -225,13 +225,15 @@ class AppState extends ChangeNotifier {
           if (row == null) throw const VideoCacheException('缓存来源文件不存在');
           final info = await api.playback(
             row['item_id'] as String,
-            mediaSourceId: row['media_source_id'] as String,
+            mediaSourceId: row['media_source_id'] == ''
+                ? null
+                : row['media_source_id'] as String,
           );
           return {
             'kind': 'http',
             'url': info.url,
             'origin': connection.url,
-            'headers': {'X-Emby-Token': api.token!},
+            'headers': api.authenticationHeaders(),
             'identity': identity,
             'progress': PlaybackProgressService.logicalTarget(id, path),
           };
@@ -1113,7 +1115,6 @@ class AppState extends ChangeNotifier {
         await probe.withPlaybackPriority(operation);
       }
     } finally {
-      catalogWritesSuspended = _closing;
       try {
         if (nativeLocked) {
           await const MethodChannel(
@@ -1216,8 +1217,12 @@ class AppState extends ChangeNotifier {
     } finally {
       catalogWritesSuspended = _closing;
       try {
-        if (!_closing) await catalog.refresh();
+        if (!_closing) {
+          await _applyServerCatalogConfiguration(catalog.store);
+          await catalog.refresh();
+        }
       } finally {
+        catalogWritesSuspended = _closing;
         finished.complete();
         _filmImportFinished = null;
       }
@@ -1231,24 +1236,121 @@ class AppState extends ChangeNotifier {
   final _serverSources = <String, MediaServerSource>{};
   final _serverLibraries = <String, MediaServerLibrary>{};
   final _serverSync = <String, MediaServerSync>{};
+  final _serverRefreshes = <String, Future<void>>{};
+  final _serverRefreshErrors = <String, String>{};
+  final _serverMetadataAt = <String, DateTime>{};
   MediaServerSource? serverSource(String id) => _serverSources[id];
-  String? serverSyncError(String id) => _serverSync[id]?.error;
+  String? serverSyncError(String id) =>
+      _serverRefreshErrors[id] ??
+      _serverLibraries[id]?.auxiliaryError ??
+      _serverSync[id]?.error;
+  bool mediaServerRefreshing(String id) => _serverRefreshes.containsKey(id);
+  bool mediaServerMetadataDue(String id) =>
+      _serverMetadataAt[id] == null ||
+      DateTime.now().difference(_serverMetadataAt[id]!) >=
+          const Duration(minutes: 10);
   bool mediaSourcesVisible = false;
-  Future<void> refreshMediaServer(String id, {bool metadata = true}) async {
-    await mountMediaConnection(id);
-    if (catalogWritesSuspended) return;
-    if (metadata) {
-      await _serverSync[id]!.flushPending();
-      if (catalogWritesSuspended) return;
-      await _serverLibraries[id]!.refresh();
-      if (!catalogWritesSuspended) await _serverSync[id]!.refresh();
-    } else {
-      await _serverSync[id]!.refresh();
+  Future<void> refreshMediaServer(String id, {bool metadata = true}) {
+    if (!metadata) return _refreshMediaServer(id, metadata: false);
+    return _serverRefreshes.putIfAbsent(id, () {
+      final task = _refreshMediaServer(id, metadata: true);
+      return task.whenComplete(() {
+        _serverRefreshes.remove(id);
+        if (!_disposed) notifyListeners();
+      });
+    });
+  }
+
+  Future<void> _refreshMediaServer(String id, {required bool metadata}) async {
+    try {
+      await _refreshMountedMediaServer(id, metadata: metadata);
+      _serverRefreshErrors.remove(id);
+    } on FilmCatalogException catch (error) {
+      if (error.code != 'cancelled' && error.code != 'sourceUnavailable') {
+        _serverRefreshErrors[id] = error.code;
+      }
+      rethrow;
+    } finally {
+      if (!_disposed) notifyListeners();
     }
-    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> _refreshMountedMediaServer(
+    String id, {
+    required bool metadata,
+  }) async {
+    await mountMediaConnection(id);
+    if (_disposed || catalogWritesSuspended) return;
+    final sync = _serverSync[id];
+    final library = _serverLibraries[id];
+    if (sync == null || library == null) {
+      throw const FilmCatalogException('sourceUnavailable');
+    }
+    if (metadata && !await anyPlaybackActive()) {
+      if (_serverApis[id]?.authenticationFailed == true) {
+        await verifyMediaServer(id);
+      }
+      await sync.flushPending();
+      if (catalogWritesSuspended || _serverLibraries[id] != library) return;
+      await library.refresh();
+      if (_serverLibraries[id] == library) {
+        _serverMetadataAt[id] = DateTime.now();
+      }
+    }
+    if (!catalogWritesSuspended && _serverSync[id] == sync) {
+      await sync.refresh();
+    }
+  }
+
+  final _serverVerifying = <String, Future<void>>{};
+  Future<void> verifyMediaServer(String id) => _serverVerifying.putIfAbsent(
+    id,
+    () => _verifyMediaServer(id).whenComplete(() {
+      _serverVerifying.remove(id);
+    }),
+  );
+
+  Future<void> _verifyMediaServer(String id) async {
+    await mountMediaConnection(id);
+    final api = _serverApis[id];
+    if (api == null) throw const FilmCatalogException('sourceUnavailable');
+    try {
+      await api.verify();
+    } on FilmCatalogException catch (error) {
+      if (error.code != 'serverAuthenticationFailed') rethrow;
+      final store = await getMediaConnections();
+      final identity = api.accountIdentity;
+      final credentials = await store.secrets(id);
+      final password = credentials['password'] as String?;
+      if (password == null) rethrow;
+      final candidate = mediaServerApi(api.config);
+      try {
+        final authenticated = await candidate.authenticate(password);
+        if (candidate.accountIdentity != identity || _serverApis[id] != api) {
+          rethrow;
+        }
+        final current = store.connections.singleWhere((row) => row.id == id);
+        await store.save(current, secrets: authenticated);
+        api.token = candidate.token;
+        api.authenticationFailed = false;
+      } finally {
+        candidate.close();
+      }
+    }
   }
 
   MediaServerApi? serverApi(String id) => _serverApis[id];
+  Future<bool> refreshServerWork(String id, int workId) async {
+    if (catalogWritesSuspended) return false;
+    final store = await getFilmCatalogStore();
+    if (await store.serverWorkItem(id, workId) == null) return false;
+    await mountMediaConnection(id);
+    final library = _serverLibraries[id];
+    if (library == null) throw const FilmCatalogException('sourceUnavailable');
+    await library.refreshWork(workId);
+    return true;
+  }
+
   final _nativeMounting = <String, Future<void>>{};
   final _nativeConnectingSources = <String, NativeStorageSource>{};
   List<MediaConnection> get mediaConnections =>
@@ -1321,7 +1423,22 @@ class AppState extends ChangeNotifier {
                 }
                 await store.save(config, secrets: authenticated);
               } else {
-                await api.verify();
+                try {
+                  await api.verify();
+                } on FilmCatalogException catch (error) {
+                  final password = secrets['password'] as String?;
+                  if (error.code != 'serverAuthenticationFailed' ||
+                      password == null) {
+                    rethrow;
+                  }
+                  final identity = api.accountIdentity;
+                  final authenticated = await api.authenticate(password);
+                  if (identity != api.accountIdentity ||
+                      !store.connections.contains(config)) {
+                    rethrow;
+                  }
+                  await store.save(config, secrets: authenticated);
+                }
               }
               if (_disposed) {
                 api.close();
@@ -1347,7 +1464,13 @@ class AppState extends ChangeNotifier {
               }
               _serverApis[id] = api;
               _serverSources[id] = source;
-              _serverLibraries[id] = MediaServerLibrary(catalog, api);
+              _serverLibraries[id] = MediaServerLibrary(
+                catalog,
+                api,
+                canPublish: () =>
+                    !catalogWritesSuspended && _downloadPreparation == 0,
+                playbackActive: () => anyPlaybackActive(),
+              );
               _serverSync[id] = MediaServerSync(
                 catalog,
                 source,
@@ -1459,22 +1582,91 @@ class AppState extends ChangeNotifier {
   Future<void> saveMediaConnection(
     MediaConnection config, {
     Map<String, dynamic>? secrets,
+    bool syncAfterSave = false,
   }) async {
     final store = await getMediaConnections();
+    final previous = store.connections
+        .where((row) => row.id == config.id)
+        .firstOrNull;
+    if (config.kind.isMediaServer &&
+        previous != null &&
+        previous.enabled == config.enabled &&
+        previous.url == config.url &&
+        previous.username == config.username &&
+        secrets == null) {
+      await store.save(config);
+      await (await getFilmCatalogStore()).setServerLibraryMode(config);
+      if (!_disposed) notifyListeners();
+      return;
+    }
     if ((_nativeSources.containsKey(config.id) ||
             _serverSources.containsKey(config.id)) &&
         await anyPlaybackActive()) {
       throw const FilmCatalogException('sourcePlaybackActive');
     }
-    await store.save(config, secrets: secrets);
-    _nativeConnectingSources[config.id]?.reader.cancelCurrent();
-    _serverApis[config.id]?.close();
-    await _nativeSources.remove(config.id)?.close();
-    await _serverLibraries.remove(config.id)?.close();
-    await _serverSync.remove(config.id)?.close();
-    await _serverSources.remove(config.id)?.close();
-    _serverApis.remove(config.id)?.close();
+    final oldSecrets =
+        config.kind.isMediaServer && previous != null && secrets != null
+        ? await store.secrets(config.id)
+        : null;
+    final replaces =
+        oldSecrets != null &&
+        (oldSecrets['userId'] != secrets!['userId'] ||
+            oldSecrets['serverId'] != secrets['serverId']);
+    final saved = replaces
+        ? MediaConnection.fromJson({
+            ...config.toJson(),
+            'id': MediaConnection.newId(config.kind),
+          })
+        : config;
+    if (replaces) {
+      // 先隔离旧账号的目录，避免编辑后的首轮请求失败时仍可见。
+      await (await getFilmCatalogStore()).setServerEnabled(config.id, false);
+    }
+    try {
+      await store.save(
+        saved,
+        secrets: secrets,
+        replaces: replaces ? config.id : null,
+      );
+    } on Exception {
+      if (replaces && store.connections.contains(previous)) {
+        await (await getFilmCatalogStore()).setServerEnabled(
+          config.id,
+          previous!.enabled,
+        );
+      }
+      rethrow;
+    }
+    await _closeMediaConnection(config.id);
+    if (config.kind.isMediaServer) {
+      final catalog = await getFilmCatalogStore();
+      if (replaces) {
+        await catalog.removeServerData(config.id, preservePending: true);
+      }
+      await catalog.setServerLibraryMode(saved);
+      await catalog.setServerEnabled(saved.id, saved.enabled);
+      if (saved.enabled && syncAfterSave) {
+        await mountMediaConnection(saved.id);
+        unawaited(
+          refreshMediaServer(saved.id).onError<FilmCatalogException>((_, _) {}),
+        );
+      }
+    }
     if (!_disposed) notifyListeners();
+  }
+
+  Future<void> _closeMediaConnection(String id) async {
+    _nativeConnectingSources[id]?.reader.cancelCurrent();
+    _serverApis.remove(id)?.close();
+    final library = _serverLibraries.remove(id);
+    final sync = _serverSync.remove(id);
+    final source = _serverSources.remove(id);
+    _serverMetadataAt.remove(id);
+    _serverRefreshErrors.remove(id);
+    await _nativeSources.remove(id)?.close();
+    await library?.close();
+    await sync?.close();
+    await source?.close();
   }
 
   Future<void> removeMediaConnection(String id) async {
@@ -1487,13 +1679,7 @@ class AppState extends ChangeNotifier {
       (row) => row.id == id && row.kind.isMediaServer,
     );
     await connections.remove(id);
-    _nativeConnectingSources[id]?.reader.cancelCurrent();
-    _serverApis[id]?.close();
-    await _nativeSources.remove(id)?.close();
-    await _serverLibraries.remove(id)?.close();
-    await _serverSync.remove(id)?.close();
-    await _serverSources.remove(id)?.close();
-    _serverApis.remove(id)?.close();
+    await _closeMediaConnection(id);
     if (server) await (await getFilmCatalogStore()).removeServerData(id);
     if (!_disposed) notifyListeners();
   }
@@ -1703,11 +1889,7 @@ class AppState extends ChangeNotifier {
       }(),
   ]);
 
-  Future<FilmCatalogController> getFilmCatalog() => _filmCatalog ??= () async {
-    await getMediaConnections();
-    await initializeFilmPlayback();
-    final cache = await AppPaths.cacheDirectory();
-    final store = await getFilmCatalogStore();
+  Future<void> _applyServerCatalogConfiguration(FilmCatalogStore store) async {
     final connections = await getMediaConnections();
     final servers = connections.connections
         .where((row) => row.kind.isMediaServer)
@@ -1716,12 +1898,24 @@ class AppState extends ChangeNotifier {
     for (final server in servers) {
       final identity = await connections.secrets(server.id);
       if (identity['serverId'] is String && identity['userId'] is String) {
-        await store.rememberServerIdentity(
-          server.id,
-          '${identity['serverId']}:${identity['userId']}',
-        );
+        final current = '${identity['serverId']}:${identity['userId']}';
+        final previous = await store.preference('server_identity:${server.id}');
+        if (previous != null && previous != current) {
+          await store.removeServerData(server.id, preservePending: true);
+        }
+        await store.rememberServerIdentity(server.id, current);
       }
+      await store.setServerLibraryMode(server);
+      await store.setServerEnabled(server.id, server.enabled);
     }
+  }
+
+  Future<FilmCatalogController> getFilmCatalog() => _filmCatalog ??= () async {
+    await getMediaConnections();
+    await initializeFilmPlayback();
+    final cache = await AppPaths.cacheDirectory();
+    final store = await getFilmCatalogStore();
+    await _applyServerCatalogConfiguration(store);
     final tmdb = TmdbMetadataService();
     final discovery = FilmRelationDiscovery(
       store: store,
@@ -1828,6 +2022,7 @@ class AppState extends ChangeNotifier {
         }
       },
       serverRefresh: (root) => refreshMediaServer(root.sourceId),
+      mainLibrary: true,
       filesFor: (root) async {
         if (root.sourceKind.isMediaServer) return null;
         final config = mediaConnections

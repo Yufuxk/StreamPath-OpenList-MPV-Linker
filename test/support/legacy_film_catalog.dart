@@ -1,6 +1,25 @@
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+Future<void> restoreVersion18Fixture(Database db) async {
+  await db.execute('ALTER TABLE server_items DROP COLUMN subtitles_json');
+  for (final table in [
+    'server_library_members',
+    'server_season_metadata',
+    'server_work_metadata',
+  ]) {
+    await db.execute('DROP TABLE $table');
+  }
+  await db.execute(
+    'ALTER TABLE server_sync_pending RENAME TO server_sync_pending_v19',
+  );
+  await db.execute('''CREATE TABLE server_sync_pending (
+    source_id TEXT NOT NULL, item_id TEXT NOT NULL,
+    state_json TEXT NOT NULL, PRIMARY KEY(source_id,item_id))''');
+  await db.execute('DROP TABLE server_sync_pending_v19');
+}
+
 Future<void> restoreVersion15Fixture(Database db) async {
+  await restoreVersion18Fixture(db);
   for (final table in [
     'film_discovery_entities',
     'film_discovery_mappings',
@@ -82,6 +101,7 @@ Future<void> restoreVersion6Fixture(Database db) async {
 }
 
 Future<void> restoreVersion17Fixture(Database db) async {
+  await restoreVersion18Fixture(db);
   await db.execute(
     "DELETE FROM catalog_preferences WHERE key LIKE '%discovery_due:%'",
   );

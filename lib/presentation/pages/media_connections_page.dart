@@ -112,10 +112,18 @@ class _MediaConnectionsPageState extends State<MediaConnectionsPage> {
 
   Future<void> _verify(MediaConnection row) => _run(row.id, () async {
     final app = context.read<AppState>();
-    await app.mountMediaConnection(row.id);
     if (row.kind.isMediaServer) {
-      await app.serverApi(row.id)!.verify();
+      final retrySync = app.serverSyncError(row.id) != null;
+      await app.verifyMediaServer(row.id);
+      if (mounted && retrySync) {
+        unawaited(
+          app
+              .refreshMediaServer(row.id)
+              .onError<FilmCatalogException>((_, _) {}),
+        );
+      }
     } else {
+      await app.mountMediaConnection(row.id);
       await app.nativeSource(row.id)!.fetchDirectory('', forceRefresh: true);
     }
     if (mounted) {
@@ -165,12 +173,17 @@ class _MediaConnectionsPageState extends State<MediaConnectionsPage> {
           title: Text('${row.name} · ${row.kind.name.toUpperCase()}'),
           subtitle: _busy[row.id] == true
               ? const AppText('正在连接…')
+              : row.enabled && app.mediaServerRefreshing(row.id)
+              ? const AppText('正在同步服务器影视库…')
+              : row.enabled && app.serverSyncError(row.id) != null
+              ? AppText(filmCatalogErrorText(app.serverSyncError(row.id)!))
               : row.enabled && _failedConnections.contains(row.id)
               ? const AppText('连接失败，点击重试')
               : Text(row.url),
           onTap: !row.enabled || _busy.containsKey(row.id)
               ? null
-              : _failedConnections.contains(row.id)
+              : _failedConnections.contains(row.id) ||
+                    app.serverSyncError(row.id) != null
               ? () => _verify(row)
               : widget.servers
               ? null
@@ -196,6 +209,7 @@ class _MediaConnectionsPageState extends State<MediaConnectionsPage> {
                               ...row.toJson(),
                               'enabled': value,
                             }),
+                            syncAfterSave: value && row.kind.isMediaServer,
                           ),
                         ),
                 ),
@@ -284,6 +298,7 @@ class _ConnectionEditorState extends State<_ConnectionEditor> {
       _uid = TextEditingController(),
       _gid = TextEditingController();
   late MediaSourceKind _kind;
+  bool _includeInMainLibrary = false;
   bool _readOnly = false,
       _writeBack = false,
       _local = false,
@@ -313,6 +328,7 @@ class _ConnectionEditorState extends State<_ConnectionEditor> {
     _local = c?.localMetadata ?? false;
     _passive = c?.passive ?? true;
     _nfsVersion = c?.nfsVersion ?? 3;
+    _includeInMainLibrary = c?.includeInMainLibrary ?? false;
   }
 
   @override
@@ -404,8 +420,19 @@ class _ConnectionEditorState extends State<_ConnectionEditor> {
       readOnly: _readOnly,
       writeBack: _kind != MediaSourceKind.ftp && !_readOnly && _writeBack,
       localMetadata: _local,
+      includeInMainLibrary: _includeInMainLibrary,
     );
     c.validate();
+    final previous = widget.config;
+    if (c.kind.isMediaServer &&
+        previous != null &&
+        previous.url == c.url &&
+        previous.username == c.username &&
+        _password.text.isEmpty &&
+        c.includeInMainLibrary != previous.includeInMainLibrary) {
+      await app.saveMediaConnection(c);
+      return;
+    }
     final saved = widget.config == null
         ? <String, dynamic>{}
         : await (await app.getMediaConnections()).secrets(c.id);
@@ -429,8 +456,14 @@ class _ConnectionEditorState extends State<_ConnectionEditor> {
       }
       secrets = {'password': password};
     }
-    await app.saveMediaConnection(c, secrets: secrets);
-    if (c.enabled) await app.mountMediaConnection(c.id);
+    await app.saveMediaConnection(
+      c,
+      secrets: secrets,
+      syncAfterSave: c.kind.isMediaServer,
+    );
+    if (c.enabled && !c.kind.isMediaServer) {
+      await app.mountMediaConnection(c.id);
+    }
   }
 
   Widget _field(
@@ -495,6 +528,21 @@ class _ConnectionEditorState extends State<_ConnectionEditor> {
               ],
               if (_kind == MediaSourceKind.webdav)
                 _field(_directory, '默认目录', SPIcons.folder),
+              if (_kind.isMediaServer)
+                SPDropdownButtonFormField<bool>(
+                  initialValue: _includeInMainLibrary,
+                  decoration: InputDecoration(
+                    labelText: context.l10n.text('在影视库中显示'),
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: false, child: AppText('独立影视库')),
+                    DropdownMenuItem(value: true, child: AppText('并入主影视库')),
+                  ],
+                  onChanged: _saving
+                      ? null
+                      : (value) =>
+                            setState(() => _includeInMainLibrary = value!),
+                ),
               if (_kind == MediaSourceKind.smb)
                 _field(_domain, '域（可选）', SPIcons.globe),
               if (_kind == MediaSourceKind.nfs) ...[

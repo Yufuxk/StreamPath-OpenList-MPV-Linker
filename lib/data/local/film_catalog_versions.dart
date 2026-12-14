@@ -76,14 +76,20 @@ extension FilmCatalogVersions on FilmCatalogStore {
     int resourceId, {
     String? path,
     String? name,
+    DatabaseExecutor? transaction,
   }) async {
-    final existing = await _db.query(
+    final db = transaction ?? _db;
+    final existing = await db.query(
       'film_resource_versions',
       where: 'resource_id=?',
       whereArgs: [resourceId],
     );
     if (existing.firstOrNull?['origin'] == 'manual') return;
-    final r = (await resource(resourceId))!;
+    final rows = await db.rawQuery(
+      '${FilmCatalogStore._resourceSelect} WHERE r.id=?',
+      [resourceId],
+    );
+    final r = FilmResource.fromRow(rows.single);
     // 远端 URL 可能带凭据，只把普通文件路径用于资源包识别。
     final filePath = path != null && !path.contains('://') ? path : null;
     final descriptor = automaticFilmVersion(
@@ -91,7 +97,7 @@ extension FilmCatalogVersions on FilmCatalogStore {
       sourcePath: filePath,
       sourceName: name,
     );
-    await _db.insert('film_resource_versions', {
+    await db.insert('film_resource_versions', {
       'resource_id': resourceId,
       'family_key': descriptor.key,
       'family_name': descriptor.name,

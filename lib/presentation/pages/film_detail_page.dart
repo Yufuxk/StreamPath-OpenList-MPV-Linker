@@ -113,6 +113,7 @@ Future<void> playRecommendedFilmWork(
     final resources = await catalog.store.resources(
       workId: work.id,
       sourceId: catalog.sourceId,
+      mainLibrary: catalog.mainLibrary,
       enabledOnly: true,
     );
     if (!context.mounted) return;
@@ -634,9 +635,15 @@ class _FilmDetailPageState extends State<FilmDetailPage>
     final generation = playbackOnly ? _generation : ++_generation;
     final continueGeneration = ++_continueGeneration;
     await widget.catalog.run(() async {
-      final work = playbackOnly
+      var work = playbackOnly
           ? _work
-          : await widget.catalog.store.work(widget.workId);
+          : widget.catalog.sourceId == null && !widget.catalog.mainLibrary
+          ? await widget.catalog.store.work(widget.workId)
+          : await widget.catalog.store.visibleWork(
+              widget.workId,
+              sourceId: widget.catalog.sourceId,
+              mainLibrary: widget.catalog.mainLibrary,
+            );
       final favorite = playbackOnly
           ? _favorite
           : await widget.catalog.store.isFavorite(widget.workId);
@@ -647,6 +654,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
               await widget.catalog.store.resources(
                 workId: widget.workId,
                 sourceId: widget.catalog.sourceId,
+                mainLibrary: widget.catalog.mainLibrary,
                 enabledOnly: true,
               ),
             );
@@ -758,6 +766,17 @@ class _FilmDetailPageState extends State<FilmDetailPage>
         }
         return;
       }
+      if (selection != null && work != null) {
+        final source = versions.selected(selection).firstOrNull;
+        if (source?.sourceKind.isMediaServer == true) {
+          work =
+              await widget.catalog.store.visibleWork(
+                widget.workId,
+                sourceId: source!.sourceId,
+              ) ??
+              work;
+        }
+      }
       final episodes = <(int?, int?), Map>{};
       final seasonNames = <int, String>{};
       final probes = await widget.catalog.store.probes(
@@ -765,10 +784,14 @@ class _FilmDetailPageState extends State<FilmDetailPage>
       );
       for (final number
           in resources.map((r) => r.season).whereType<int>().toSet()) {
-        final metadata = await widget.catalog.store.season(
-          widget.workId,
-          number,
-        );
+        final source = work?.metadata['server_source_id'] as String?;
+        final metadata = source == null
+            ? await widget.catalog.store.season(widget.workId, number)
+            : await widget.catalog.store.serverSeason(
+                source,
+                widget.workId,
+                number,
+              );
         final manualTitle =
             ((metadata?['_manual'] as Map?)?['patch'] as Map?)?['title'];
         if (manualTitle is String && manualTitle.isNotEmpty) {
@@ -910,7 +933,10 @@ class _FilmDetailPageState extends State<FilmDetailPage>
 
   Future<void> _refresh() async {
     setState(() => _refreshing = true);
-    await widget.catalog.run(() => widget.catalog.matcher.refresh(_work!));
+    final app = context.read<AppState>();
+    await widget.catalog.run(
+      () => refreshFilmWork(app, widget.catalog, _work!),
+    );
     if (mounted) setState(() => _refreshing = false);
     await _load();
   }
@@ -2139,7 +2165,9 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                                                   work: work,
                                                   onShowAll: (series) =>
                                                       series == null
-                                                      ? _openRelationCanvas(work)
+                                                      ? _openRelationCanvas(
+                                                          work,
+                                                        )
                                                       : _openSeries(
                                                           work,
                                                           series,
@@ -2494,9 +2522,17 @@ class FilmEpisodeCard extends StatelessWidget {
           ),
         );
       case _FilmFileAction.refresh:
+        final app = context.read<AppState>();
         await catalog.run(() async {
           final work = await catalog.store.work(resource.workId!);
-          if (work != null) await catalog.matcher.refresh(work);
+          if (work != null) {
+            await refreshFilmWork(
+              app,
+              catalog,
+              work,
+              sourceId: resource.sourceId,
+            );
+          }
         });
         await onChanged();
       case _FilmFileAction.match:

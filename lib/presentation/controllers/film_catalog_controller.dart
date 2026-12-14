@@ -35,6 +35,7 @@ class FilmCatalogController extends ChangeNotifier {
     this.ownedRelationDiscovery,
     this.serverRefresh,
     this.sourceId,
+    this.mainLibrary = false,
     this.ownsResources = true,
     this.taskOwner,
     this.fullSpeedGuard,
@@ -67,6 +68,7 @@ class FilmCatalogController extends ChangeNotifier {
       _taskOwner.ownedRelationDiscovery;
   final Future<void> Function(FilmCatalogRoot)? serverRefresh;
   final String? sourceId;
+  final bool mainLibrary;
   final bool ownsResources;
   final FilmCatalogController? taskOwner;
   final Future<void> Function(Future<void> Function())? fullSpeedGuard;
@@ -375,6 +377,26 @@ class FilmCatalogController extends ChangeNotifier {
         .._collectionBackdrops = _collectionBackdrops;
   List<FilmWork> works = [];
   List<FilmCatalogRoot> roots = [];
+  List<FilmCatalogRoot> browseRoots = [];
+  List<FilmCatalogRoot> get managementRoots {
+    final projected = {
+      for (final root in roots)
+        if (root.sourceKind.isMediaServer &&
+            root.path.startsWith('libraries/') &&
+            root.status == 'completed')
+          root.sourceId,
+    };
+    return roots
+        .where(
+          (root) =>
+              !root.sourceKind.isMediaServer ||
+              (root.path.startsWith('libraries/')
+                  ? root.status == 'completed'
+                  : !projected.contains(root.sourceId)),
+        )
+        .toList();
+  }
+
   FilmDirectoryExclusions _directoryExclusions =
       const FilmDirectoryExclusions();
   List<FilmCatalogRoot> get enabledRoots =>
@@ -432,6 +454,7 @@ class FilmCatalogController extends ChangeNotifier {
       final members = await store.works(
         type: null,
         sourceId: sourceId,
+        mainLibrary: mainLibrary,
         collectionId: collectionId,
         limit: -1,
       );
@@ -645,12 +668,19 @@ class FilmCatalogController extends ChangeNotifier {
       final rootList = (await store.roots())
           .where((root) => sourceId == null || root.sourceId == sourceId)
           .toList();
+      final visibleRoots = await store.browseRoots(
+        sourceId: sourceId,
+        mainLibrary: mainLibrary,
+      );
       final exclusions = await store.directoryExclusions();
       final statistics = more
           ? this.statistics
-          : await store.statistics(sourceId: sourceId);
+          : await store.statistics(
+              sourceId: sourceId,
+              mainLibrary: mainLibrary,
+            );
       if (_closed || generation != _queryGeneration) return;
-      if (rootId != null && !rootList.any((r) => r.id == rootId && r.enabled)) {
+      if (rootId != null && !visibleRoots.any((r) => r.id == rootId)) {
         rootId = null;
       }
       final filter = (type, query, rootId, sortMode, sortDirection, sectionId);
@@ -660,6 +690,7 @@ class FilmCatalogController extends ChangeNotifier {
           : 60;
       final page = await store.works(
         sourceId: sourceId,
+        mainLibrary: mainLibrary,
         type: type,
         query: query,
         rootId: rootId,
@@ -673,6 +704,7 @@ class FilmCatalogController extends ChangeNotifier {
       works = more ? [...works, ...page] : page;
       _loadedFilter = filter;
       roots = rootList;
+      browseRoots = visibleRoots;
       this.statistics = statistics;
       _directoryExclusions = exclusions;
       hasMore = page.length == limit;
@@ -682,9 +714,11 @@ class FilmCatalogController extends ChangeNotifier {
       final count = await store.pendingCount(
         rootId: rootId,
         sourceId: sourceId,
+        mainLibrary: mainLibrary,
       );
       final recent = await store.works(
         type: null,
+        mainLibrary: mainLibrary,
         sortMode: FilmCatalogSortMode.added,
         sortDirection: FilmCatalogSortDirection.descending,
         limit: 30,
@@ -692,11 +726,13 @@ class FilmCatalogController extends ChangeNotifier {
       );
       final filmMovies = await store.works(
         sourceId: sourceId,
+        mainLibrary: mainLibrary,
         type: FilmMediaType.movie,
         limit: 30,
       );
       final filmSeries = await store.works(
         type: FilmMediaType.tv,
+        mainLibrary: mainLibrary,
         limit: 30,
         sourceId: sourceId,
       );
@@ -707,22 +743,26 @@ class FilmCatalogController extends ChangeNotifier {
       )) {
         extraWorks[section.id] = await store.works(
           sourceId: sourceId,
+          mainLibrary: mainLibrary,
           type: null,
           sectionId: section.id,
           limit: 30,
         );
       }
       final categoryList = sections.any((s) => s.enabled && s.isCategoryGroup)
-          ? await store.categories(sourceId: sourceId)
+          ? await store.categories(sourceId: sourceId, mainLibrary: mainLibrary)
           : <FilmCategory>[];
-      final filmCollections = await store.collections(sourceId: sourceId);
+      final filmCollections = await store.collections(
+        sourceId: sourceId,
+        mainLibrary: mainLibrary,
+      );
       for (final collection in filmCollections) {
         collectionCovers[collection.id] = await store.collectionArtwork(
           collection,
         );
       }
       final background = await store.backgroundPath();
-      for (final root in rootList.where((root) => root.enabled)) {
+      for (final root in visibleRoots) {
         final custom = await store.customRootCover(root.id);
         if (custom != null) {
           _customCovers[root.id] = custom;
@@ -763,10 +803,7 @@ class FilmCatalogController extends ChangeNotifier {
         }
       }
       if (_closed || generation != _queryGeneration) return;
-      final rootIds = rootList
-          .where((root) => root.enabled)
-          .map((root) => root.id)
-          .toSet();
+      final rootIds = visibleRoots.map((root) => root.id).toSet();
       rootCovers.removeWhere((id, _) => !rootIds.contains(id));
       rootCoverFiles.removeWhere((id, _) => !rootIds.contains(id));
       _customCovers.removeWhere((id, _) => !rootIds.contains(id));
@@ -876,6 +913,7 @@ class FilmCatalogController extends ChangeNotifier {
     _beginScrapeInput();
     final task = () async {
       try {
+        final syncedServers = <String>{};
         for (final selected in roots) {
           if (cancelling || _closed) break;
           final root = await store.root(selected.id);
@@ -885,7 +923,7 @@ class FilmCatalogController extends ChangeNotifier {
           _notify();
           await run(() async {
             if (root.sourceKind.isMediaServer) {
-              await serverRefresh!(root);
+              if (syncedServers.add(root.sourceId)) await serverRefresh!(root);
               return;
             }
             final source = sourceFor(root);
@@ -1379,6 +1417,8 @@ String filmCatalogErrorText(String code) => switch (code) {
   'sourceFileMissing' ||
   'sourceListingUnsupported' => '来源文件读取失败',
   'serverAuthenticationFailed' => '服务器认证失败，请重新登录',
+  'serverPermissionDenied' => '当前账号无权访问服务器内容',
+  'serverRedirectUnsupported' => '服务器媒体地址发生重定向，请检查连接地址',
   'serverDirectPlayUnavailable' => '服务器未提供可直接播放的版本',
   'sourcePlaybackActive' => '来源正在播放，请结束播放后修改连接',
   'directoryReadFailed' => '读取目录失败，已保留上一份完整清单',

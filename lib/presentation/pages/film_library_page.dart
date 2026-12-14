@@ -99,21 +99,30 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
         ? null
         : context.read<AppState>().serverSyncError(_sourceId!);
     _catalog = _loadCatalog(_sourceId);
+    _serverTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      final c = _controller;
+      if (c != null &&
+          context.read<AppState>().filmLibraryActive.value &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        unawaited(_refreshVisibleServers(c));
+      }
+    });
   }
 
-  Future<FilmCatalogController> _loadCatalog(String? source) {
+  Future<FilmCatalogController> _loadCatalog(String? source, {int? openRoot}) {
     final generation = ++_catalogGeneration;
     return context.read<AppState>().getFilmCatalog().then((base) async {
       _baseCatalog = base;
       final c = source == null ? base : base.forSource(source);
       final initialError = c.error;
+      if (openRoot != null) c.rootId = openRoot;
       await c.refresh();
       if (!mounted || generation != _catalogGeneration) {
         if (source != null) await c.close();
         return c;
       }
       _backgroundReady = c.backgroundFile == null;
-      _browse = false;
+      _browse = openRoot != null && c.rootId != null;
       _search.clear();
       if (_homeScroll.hasClients) _homeScroll.jumpTo(0);
       if (_scroll.hasClients) _scroll.jumpTo(0);
@@ -135,32 +144,39 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
           unawaited(previous!.close());
         });
       }
-      if (source != null) {
-        unawaited(_refreshServer(c, metadata: true));
-        _serverTimer = Timer.periodic(const Duration(minutes: 1), (_) {
-          if (context.read<AppState>().filmLibraryActive.value &&
-              ModalRoute.of(context)?.isCurrent == true) {
-            unawaited(_refreshServer(c, metadata: false));
-          }
-        });
-      }
+      unawaited(_refreshVisibleServers(c));
       return c;
     });
   }
 
-  Future<void> _refreshServer(
-    FilmCatalogController c, {
-    required bool metadata,
-  }) async {
-    if (c.sourceId != _sourceId || !_syncing.add(c.sourceId!)) return;
+  Future<void> _refreshVisibleServers(FilmCatalogController c) async {
     final app = context.read<AppState>();
-    try {
-      if (app.catalogWritesSuspended) return;
-      await c.run(
-        () => app.refreshMediaServer(c.sourceId!, metadata: metadata),
-      );
-    } finally {
-      _syncing.remove(c.sourceId!);
+    final ids = app.mediaConnections
+        .where(
+          (row) =>
+              row.enabled &&
+              row.kind.isMediaServer &&
+              (c.sourceId == null
+                  ? row.includeInMainLibrary
+                  : row.id == c.sourceId),
+        )
+        .map((row) => row.id)
+        .toList();
+    for (final id in ids) {
+      if (!mounted || c != _controller || app.catalogWritesSuspended) return;
+      if (!_syncing.add(id)) continue;
+      try {
+        await c.run(
+          () => app.refreshMediaServer(
+            id,
+            metadata: app.mediaServerMetadataDue(id),
+          ),
+          clearError: false,
+          onError: (_) {},
+        );
+      } finally {
+        _syncing.remove(id);
+      }
     }
   }
 
@@ -182,10 +198,9 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  void _selectLibrary(String value) {
+  void _selectLibrary(String value, {int? openRoot}) {
     final source = value.isEmpty ? null : value;
     if (source == _sourceId) return;
-    _serverTimer?.cancel();
     _lastLoadError = null;
     _lastSyncError = source == null
         ? null
@@ -200,14 +215,16 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
     }
     setState(() {
       _sourceId = source;
-      _catalog = _loadCatalog(source);
+      _catalog = _loadCatalog(source, openRoot: openRoot);
     });
   }
 
   Widget _librarySelector({bool expands = false}) {
     final app = context.watch<AppState>();
     final servers = app.mediaConnections.where((row) {
-      if (!row.enabled || !row.kind.isMediaServer) return false;
+      if (!row.enabled || !row.kind.isMediaServer || row.includeInMainLibrary) {
+        return false;
+      }
       final roots = _baseCatalog?.roots
           .where((root) => root.sourceId == row.id)
           .toList();
@@ -219,7 +236,16 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
         !servers.any((row) => row.id == _sourceId) &&
         ModalRoute.of(context)?.isCurrent != false) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _selectLibrary('');
+        if (!mounted) return;
+        final include = app.mediaConnections.any(
+          (row) =>
+              row.id == _sourceId && row.enabled && row.includeInMainLibrary,
+        );
+        final current = _controller;
+        final root = include
+            ? current?.rootId ?? current?.browseRoots.firstOrNull?.id
+            : null;
+        _selectLibrary('', openRoot: root);
       });
     }
     return SizedBox(
@@ -424,11 +450,11 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
-                            for (final root in c.enabledRoots)
+                            for (final root in c.browseRoots)
                               DropdownMenuItem(
                                 value: root.id,
                                 child: Text(
-                                  root.displayName,
+                                  _sourceTitle(root),
                                   overflow: TextOverflow.ellipsis,
                                   maxLines: 1,
                                 ),
@@ -844,7 +870,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                                                   ),
                                                 if (!c.loading &&
                                                     c.works.isEmpty &&
-                                                    c.enabledRoots.isEmpty)
+                                                    c.browseRoots.isEmpty)
                                                   const SliverToBoxAdapter(
                                                     child: ImmersiveEmptyState(
                                                       icon: SPIcons.movies,
@@ -1166,6 +1192,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
     FilmCollection collection,
     Offset position,
   ) async {
+    if (collection.id.startsWith('server:')) return;
     final action = await _menu(position, const [
       PopupMenuItem(
         value: 'rename',
@@ -1216,13 +1243,18 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
     }
   }
 
+  String _sourceTitle(FilmCatalogRoot root) =>
+      root.sourceKind.isMediaServer && !root.path.startsWith('libraries/')
+      ? '${root.displayName} · ${context.l10n.text(root.type == FilmMediaType.movie ? '电影' : '剧集')}'
+      : root.displayName;
+
   Widget _sourceShelf(FilmCatalogController c) => FilmShelf(
     title: '媒体来源',
-    count: c.enabledRoots.length,
+    count: c.browseRoots.length,
     height: 188,
     itemWidth: 280,
     builder: (_, i) {
-      final root = c.enabledRoots[i];
+      final root = c.browseRoots[i];
       final cover = c.rootCoverFiles[root.id];
       return GestureDetector(
         onSecondaryTapUp: (details) =>
@@ -1284,7 +1316,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                           child: Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             child: Text(
-                              root.displayName,
+                              _sourceTitle(root),
                               textAlign: TextAlign.center,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
@@ -1299,7 +1331,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                   Padding(
                     padding: const EdgeInsets.all(10),
                     child: Text(
-                      root.displayName,
+                      _sourceTitle(root),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.titleSmall,

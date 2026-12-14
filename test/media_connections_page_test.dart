@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:streampath/data/local/film_catalog_store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -95,6 +96,9 @@ class _Fixture {
       } else if (request.uri.path == '/Users/test-user') {
         fixture.verifications++;
         request.response.write('{}');
+      } else if (request.uri.path == '/Users/test-user/Items' ||
+          request.uri.path == '/Users/test-user/Views') {
+        request.response.write('{"Items":[],"TotalRecordCount":0}');
       } else {
         request.response.statusCode = 404;
       }
@@ -140,6 +144,48 @@ void main() {
       expect(fixture.app.serverSource(c.id), isNotNull);
     },
     skip: !Platform.isWindows,
+  );
+
+  test(
+    'replacing the server account rotates the playback source and retains the old pending state only under the old account',
+    () async {
+      final fixture = await _Fixture.open();
+      addTearDown(fixture.close);
+      final config = MediaConnection(
+        id: 'jellyfin:account-change',
+        kind: MediaSourceKind.jellyfin,
+        name: 'Fixture',
+        url: 'http://127.0.0.1:${fixture.server.port}',
+        username: 'Before',
+      );
+      await fixture.app.saveMediaConnection(
+        config,
+        secrets: {
+          'serverId': 'test-server',
+          'userId': 'test-user',
+          'token': 'before',
+        },
+      );
+      final store = await fixture.app.getFilmCatalogStore();
+      await store.rememberServerIdentity(config.id, 'test-server:test-user');
+      await store.queueServerState(config.id, 'shared-item', {'watched': true});
+      await fixture.app.saveMediaConnection(
+        MediaConnection.fromJson({...config.toJson(), 'username': 'After'}),
+        secrets: {
+          'serverId': 'test-server',
+          'userId': 'next-user',
+          'token': 'after',
+        },
+      );
+      final next = fixture.app.mediaConnections.single;
+      expect(next.id, isNot(config.id));
+      expect(next.username, 'After');
+      expect(await store.pendingServerStates(next.id), isEmpty);
+      await store.rememberServerIdentity(config.id, 'test-server:test-user');
+      expect((await store.pendingServerStates(config.id)).single['state'], {
+        'watched': true,
+      });
+    },
   );
 
   for (final authenticate in [false, true]) {
@@ -206,6 +252,7 @@ void main() {
         HttpOverrides.global = null;
         final fixture = (await tester.runAsync(_Fixture.open))!;
         await tester.runAsync(() => fixture.app.getMediaConnections());
+        await tester.runAsync(() => fixture.app.getFilmCatalogStore());
         fixture.rejectLogin = reject;
         try {
           await tester.pumpWidget(
@@ -259,15 +306,29 @@ void main() {
               fixture.app.serverSource(fixture.app.mediaConnections.single.id),
               isNotNull,
             );
+            await tester.runAsync(
+              () => fixture.app.refreshMediaServer(
+                fixture.app.mediaConnections.single.id,
+              ),
+            );
+            await tester.pumpAndSettle();
             final verified = fixture.verifications;
             await tester.tap(find.text('Fixture · JELLYFIN'));
             await tester.pumpAndSettle();
             expect(fixture.verifications, verified);
             await tester.runAsync(() async {
               await tester.tap(find.byTooltip('验证连接'));
-              await Future<void>.delayed(const Duration(milliseconds: 100));
+              final end = DateTime.now().add(const Duration(seconds: 2));
+              while (fixture.verifications == verified &&
+                  DateTime.now().isBefore(end)) {
+                await Future<void>.delayed(const Duration(milliseconds: 20));
+              }
             });
-            await tester.pumpAndSettle();
+            await pumpUntil(
+              tester,
+              () => find.text('连接成功').evaluate().isNotEmpty,
+              reason: 'Verification feedback must arrive',
+            );
             expect(fixture.verifications, verified + 1);
             expect(find.text('连接成功'), findsOneWidget);
           }

@@ -102,6 +102,7 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
       if (widget.playlistId == null) {
         _lists = await widget.catalog.store.playlists(
           sourceId: widget.catalog.sourceId,
+          mainLibrary: widget.catalog.mainLibrary,
         );
       } else {
         _snapshot = await widget.catalog.store.playlistSnapshot(

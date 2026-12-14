@@ -748,6 +748,7 @@ String _relationAvailability(
 }) =>
     '''EXISTS (SELECT 1 FROM resources r JOIN catalog_roots c ON c.id=r.root_id
       WHERE r.work_id=$workAlias.id AND r.availability='present' AND ${FilmCatalogStore._rootEnabledSql}
+      AND ${FilmCatalogStore._libraryMembershipEnabledSql}
       ${verified ? 'AND r.review_required=0' : ''}
       ${rootId == null ? '' : 'AND c.id=?'}
       ${sourceId == null ? '' : 'AND c.source_id=?'}

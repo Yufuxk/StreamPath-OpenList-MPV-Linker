@@ -92,8 +92,10 @@ class _FilmRelationDialogState extends State<_FilmRelationDialog> {
   Timer? _searchTimer;
 
   FilmCatalogController get _catalog => widget.catalog;
-  Set<String>? get _sources =>
-      activeFilmRelationSources(context.read<AppState?>());
+  Set<String>? get _sources => activeFilmRelationSources(
+    context.read<AppState?>(),
+    mainLibrary: _catalog.mainLibrary,
+  );
   String get _anchor => widget.work.identity;
   bool get _dirty =>
       _edges.isNotEmpty ||

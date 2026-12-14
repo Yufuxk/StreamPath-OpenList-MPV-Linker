@@ -95,6 +95,7 @@ class _FilmRelatedPageState extends State<FilmRelatedPage>
         collectionId: widget.collection?.id,
         personId: widget.personId,
         sourceId: widget.catalog.sourceId,
+        mainLibrary: widget.catalog.mainLibrary,
         offset: more ? _works.length : 0,
         limit: more ? 60 : (_works.length < 60 ? 60 : _works.length),
       );

@@ -362,6 +362,12 @@ class FilmLibraryShellState extends State<FilmLibraryShell> {
   ) async {
     final app = context.read<AppState>();
     try {
+      if (item.sourceKind.isMediaServer &&
+          !app.mediaConnections.any(
+            (row) => row.id == item.sourceId && row.enabled,
+          )) {
+        throw const FilmCatalogException('sourceUnavailable');
+      }
       await app.restoreVideoCache();
       final cached = await app.cachedTarget(
         item.sourceId,

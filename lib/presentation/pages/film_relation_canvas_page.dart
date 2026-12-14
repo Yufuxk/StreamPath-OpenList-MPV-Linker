@@ -95,7 +95,10 @@ class _FilmRelationCanvasPageState extends State<FilmRelationCanvasPage> {
     super.didChangeDependencies();
     if (_started) return;
     _started = true;
-    _sources = activeFilmRelationSources(context.read<AppState?>());
+    _sources = activeFilmRelationSources(
+      context.read<AppState?>(),
+      mainLibrary: widget.catalog.mainLibrary,
+    );
     widget.catalog.store.filmRelationChanges.addListener(_scheduleRefresh);
     _load();
   }
@@ -175,6 +178,7 @@ class _FilmRelationCanvasPageState extends State<FilmRelationCanvasPage> {
       final resources = await origin.store.resources(
         workId: work.source.id,
         sourceId: origin.sourceId,
+        mainLibrary: origin.mainLibrary,
         enabledOnly: true,
       );
       // 跨来源作品仍在全局画布上，详情需能读取实际可用的资源。

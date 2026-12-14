@@ -247,7 +247,7 @@ Future<void> _mergeWork(DatabaseExecutor db, int oldId, int newId) async {
 
 extension FilmCatalogPhase5 on FilmCatalogStore {
   Future<Object?> preference(String key) async {
-    final rows = await _db.query(
+    final rows = await _readDb.query(
       'catalog_preferences',
       where: 'key=?',
       whereArgs: [key],
@@ -302,14 +302,19 @@ extension FilmCatalogPhase5 on FilmCatalogStore {
     conflictAlgorithm: ConflictAlgorithm.replace,
   );
 
-  Future<List<int>> dailySelection({DateTime? now}) => _db.transaction((
-    txn,
-  ) async {
+  Future<List<int>> dailySelection({
+    DateTime? now,
+    String? sourceId,
+    bool mainLibrary = false,
+  }) => _db.transaction((txn) async {
     final date = (now ?? DateTime.now()).toIso8601String().substring(0, 10);
+    final key = sourceId != null
+        ? 'daily_selection:$sourceId'
+        : (mainLibrary ? 'daily_selection:main' : 'daily_selection');
     final rows = await txn.query(
       'catalog_preferences',
       where: 'key=?',
-      whereArgs: ['daily_selection'],
+      whereArgs: [key],
     );
     if (rows.isNotEmpty) {
       final value = jsonDecode(rows.single['value_json'] as String) as Map;
@@ -318,11 +323,15 @@ extension FilmCatalogPhase5 on FilmCatalogStore {
     final selected = await txn.rawQuery(
       '''SELECT DISTINCT r.work_id FROM resources r JOIN catalog_roots c ON c.id=r.root_id
       WHERE r.work_id IS NOT NULL AND r.availability='present' AND ${FilmCatalogStore._rootEnabledSql}
+      AND ${FilmCatalogStore._libraryMembershipEnabledSql}
+      ${sourceId == null ? '' : 'AND c.source_id=?'}
+      ${mainLibrary ? 'AND ${FilmCatalogStore._mainLibrarySql}' : ''}
       ORDER BY RANDOM() LIMIT 10''',
+      [?sourceId],
     );
     final ids = selected.map((r) => r['work_id'] as int).toList();
     await txn.insert('catalog_preferences', {
-      'key': 'daily_selection',
+      'key': key,
       'value_json': jsonEncode({'date': date, 'ids': ids}),
     }, conflictAlgorithm: ConflictAlgorithm.replace);
     return ids;
@@ -330,13 +339,15 @@ extension FilmCatalogPhase5 on FilmCatalogStore {
   Future<List<FilmCollection>> collections({
     bool customOnly = false,
     String? sourceId,
+    bool mainLibrary = false,
   }) async {
     final rows = await _db.rawQuery(
       '''SELECT c.*,COUNT(DISTINCT CASE WHEN r.id IS NOT NULL THEN m.work_id END) AS member_count
       FROM film_collections c LEFT JOIN collection_members m ON m.collection_id=c.id
       LEFT JOIN resources r ON r.work_id=m.work_id AND r.availability='present'
         AND r.root_id IN (SELECT c.id FROM catalog_roots c WHERE ${FilmCatalogStore._rootEnabledSql}
-          ${sourceId == null ? '' : 'AND c.source_id=?'})
+          ${sourceId == null ? '' : 'AND c.source_id=?'}
+          ${mainLibrary ? 'AND ${FilmCatalogStore._mainLibrarySql}' : ''})
         AND (c.id NOT LIKE 'server:%' OR EXISTS (SELECT 1 FROM catalog_roots owner
           WHERE owner.id=r.root_id AND substr(c.id,1,length(owner.source_id)+8)='server:' || owner.source_id || ':'))
       ${customOnly ? "WHERE c.tmdb_id IS NULL AND c.id LIKE 'custom:%'" : ''}

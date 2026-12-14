@@ -38,6 +38,7 @@ class MediaConnectionStore {
   Future<void> save(
     MediaConnection connection, {
     Map<String, dynamic>? secrets,
+    String? replaces,
   }) => _enqueue(() async {
     connection.validate();
     final credentials = credential(connection.id);
@@ -46,7 +47,9 @@ class MediaConnectionStore {
       await credential(connection.id).write(jsonEncode(secrets));
     }
     final rows = [...connections];
-    final index = rows.indexWhere((row) => row.id == connection.id);
+    final index = rows.indexWhere(
+      (row) => row.id == (replaces ?? connection.id),
+    );
     if (index < 0) {
       rows.add(connection);
     } else {
@@ -56,13 +59,18 @@ class MediaConnectionStore {
       await _write(rows);
     } catch (_) {
       if (secrets != null) {
-        if (previous == null) { await credentials.delete(); } else { await credentials.write(previous); }
+        if (previous == null) {
+          await credentials.delete();
+        } else {
+          await credentials.write(previous);
+        }
       }
       rethrow;
     }
     connections
       ..clear()
       ..addAll(rows);
+    if (replaces != null) await credential(replaces).delete();
   });
   Future<void> remove(String id) => _enqueue(() async {
     final rows = connections.where((row) => row.id != id).toList();

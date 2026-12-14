@@ -9,10 +9,13 @@ import 'film_watch_menu.dart';
 import 'film_playlist_dialog.dart';
 import '../../data/models/film_playlist.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../../data/models/media_source.dart';
 
 import '../../data/models/film_catalog_item.dart';
 import '../controllers/film_catalog_controller.dart';
 import '../localization/app_text.dart';
+import '../state/app_state.dart';
 import '../theme/app_theme.dart';
 import 'sp_notice.dart';
 import 'film_match_dialog.dart';
@@ -30,6 +33,23 @@ enum _WorkAction {
   playlist,
   addPlaylist,
   remove,
+}
+
+Future<void> refreshFilmWork(
+  AppState app,
+  FilmCatalogController catalog,
+  FilmWork work, {
+  String? sourceId,
+}) async {
+  final owner =
+      sourceId ??
+      catalog.sourceId ??
+      work.metadata['server_source_id'] as String?;
+  if (owner != null && app.mediaSourceKind(owner).isMediaServer) {
+    if (await app.refreshServerWork(owner, work.id)) return;
+    throw const FilmCatalogException('sourceFileMissing');
+  }
+  await catalog.matcher.refresh(work);
 }
 
 /// 作品封面共用原资源菜单的材质与作品操作。
@@ -53,6 +73,7 @@ Future<void> showFilmWorkMenu(
     final resources = await catalog.store.resources(
       workId: work.id,
       sourceId: catalog.sourceId,
+      mainLibrary: catalog.mainLibrary,
     );
     cacheable = resources.any(
       (r) => !r.sourceId.startsWith('local:') && r.availability == 'present',
@@ -221,7 +242,12 @@ Future<void> showFilmWorkMenu(
     return;
   }
   if (action == _WorkAction.watched || action == _WorkAction.unwatched) {
-    final resources = await catalog.store.resources(workId: work.id);
+    final resources = await catalog.store.resources(
+      workId: work.id,
+      sourceId: catalog.sourceId,
+      mainLibrary: catalog.mainLibrary,
+      enabledOnly: true,
+    );
     if (context.mounted) {
       await markFilmWatch(context, resources, action == _WorkAction.watched);
     }
@@ -230,7 +256,12 @@ Future<void> showFilmWorkMenu(
   if (action == _WorkAction.correct) {
     List<FilmResource> resources = [];
     final ok = await catalog.run(() async {
-      resources = await catalog.store.resources(workId: work.id);
+      resources = await catalog.store.resources(
+        workId: work.id,
+        sourceId: catalog.sourceId,
+        mainLibrary: catalog.mainLibrary,
+        enabledOnly: true,
+      );
     });
     if (!context.mounted) return;
     if (!ok) {
@@ -256,7 +287,7 @@ Future<void> showFilmWorkMenu(
   final ok = await catalog.run(
     () => action == _WorkAction.favorite
         ? catalog.store.setFavorite(work.id, !favorite)
-        : catalog.matcher.refresh(work),
+        : refreshFilmWork(context.read<AppState>(), catalog, work),
   );
   if (!ok && context.mounted) {
     ScaffoldMessenger.of(context).showSnackBar(

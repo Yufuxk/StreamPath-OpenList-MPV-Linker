@@ -202,6 +202,7 @@ class _PendingWorkbenchState extends State<_PendingWorkbench>
       final page = await _catalog.store.pendingResources(
         rootId: rootId,
         sourceId: _catalog.sourceId,
+        mainLibrary: _catalog.mainLibrary,
         query: query,
         reason: reason,
         sort: sort,

@@ -22,9 +22,15 @@ class MediaServerSync {
   final _sessions =
       <String, (ServerPlaybackInfo, VideoProgressUpdate, DateTime)>{};
   Future<void> _tail = Future.value();
+  Future<void>? _pull;
+  int _localRevision = 0;
   bool _closed = false;
   String? error;
-  Future<void> waitForIdle() => _tail;
+  Future<void> waitForIdle() async {
+    await _pull;
+    await _tail;
+  }
+
   Future<void> flushPending() => _enqueue(() => _flush());
   Future<void> _enqueue(Future<void> Function() operation) {
     if (_closed) return Future.value();
@@ -55,6 +61,7 @@ class MediaServerSync {
     'PlayMethod': 'DirectPlay',
   };
   Future<void> progress(VideoProgressUpdate update) => _enqueue(() async {
+    _localRevision++;
     final row = await store.serverResource(update.sourceId, update.path);
     if (row == null) return;
     final item = row['item_id'] as String;
@@ -108,6 +115,7 @@ class MediaServerSync {
   });
   Future<void> watched(List<FilmResource> resources, bool value) =>
       _enqueue(() async {
+        _localRevision++;
         for (final resource in resources) {
           final row = await store.serverResource(
             resource.sourceId,
@@ -124,6 +132,12 @@ class MediaServerSync {
         await _flush();
       });
   Future<void> _flush({Set<String> reported = const {}}) async {
+    final account = source.api.accountIdentity;
+    if (account != null &&
+        await store.preference('server_identity:${source.api.config.id}') !=
+            account) {
+      return;
+    }
     for (final pending in await store.pendingServerStates(
       source.api.config.id,
     )) {
@@ -153,25 +167,46 @@ class MediaServerSync {
     }
   }
 
-  Future<void> refresh() => _enqueue(() async {
-    await _flush();
-    await for (final page in source.api.items(types: 'Movie,Episode')) {
-      await store.withBatchedChanges(() async {
-        for (final item in page) {
-          if (_closed) return;
-          if (_sessions.containsKey(item['Id'])) continue;
-          final applied = await store.applyServerUserData(
-            source.api.config.id,
-            item['Id'] as String,
-            Map<String, dynamic>.from(item['UserData'] as Map? ?? {}),
-          );
-          if (applied) await onUserData?.call(item);
-        }
-      });
+  Future<void> refresh() =>
+      _pull ??= _refresh().whenComplete(() => _pull = null);
+
+  Future<void> _refresh() async {
+    if (_closed) return;
+    await flushPending();
+    if (_closed || error != null) return;
+    final revision = _localRevision;
+    try {
+      await for (final page in source.api.items(types: 'Movie,Episode')) {
+        if (_closed || revision != _localRevision) return;
+        await _enqueue(
+          () => store.withBatchedChanges(() async {
+            if (_closed || revision != _localRevision) return;
+            for (final item in page) {
+              if (_closed) return;
+              if (_sessions.containsKey(item['Id']) ||
+                  item['UserData'] is! Map) {
+                continue;
+              }
+              final applied = await store.applyServerUserData(
+                source.api.config.id,
+                item['Id'] as String,
+                Map<String, dynamic>.from(item['UserData'] as Map),
+              );
+              if (applied) await onUserData?.call(item);
+            }
+          }),
+        );
+      }
+    } on FilmCatalogException catch (cause) {
+      if (!_closed && cause.code != 'cancelled' && error != cause.code) {
+        error = cause.code;
+        onErrorChanged?.call();
+      }
     }
-  });
+  }
+
   Future<void> close() async {
     _closed = true;
-    await _tail;
+    await waitForIdle();
   }
 }
