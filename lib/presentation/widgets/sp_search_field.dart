@@ -17,6 +17,7 @@ class SPSearchField extends StatelessWidget {
     this.buttonTooltip,
     this.buttonKey,
     this.keyboardType = TextInputType.text,
+    this.borderless = false,
   });
 
   final TextEditingController controller;
@@ -26,6 +27,7 @@ class SPSearchField extends StatelessWidget {
   final String? buttonTooltip;
   final Key? buttonKey;
   final TextInputType keyboardType;
+  final bool borderless;
 
   @override
   Widget build(BuildContext context) {
@@ -57,6 +59,12 @@ class SPSearchField extends StatelessWidget {
         prefixIconConstraints: iconConstraints,
         suffixIcon: trailingButton ? button : null,
         suffixIconConstraints: iconConstraints,
+        border: borderless ? InputBorder.none : null,
+        enabledBorder: borderless ? InputBorder.none : null,
+        focusedBorder: borderless ? InputBorder.none : null,
+        filled: borderless ? false : null,
+        isDense: borderless ? true : null,
+        contentPadding: borderless ? EdgeInsets.zero : null,
       ),
       onSubmitted: onSearch,
     );

@@ -25,6 +25,61 @@ const _relationSchema = [
 ];
 
 extension FilmCatalogRelations on FilmCatalogStore {
+  /// 读取人工边与通过审核口径的自动边，供画布按 identity 匹配可见作品。
+  Future<List<({String first, String second, String type})>>
+  allFilmRelationEdges({Set<String>? sourceIds}) async {
+    final rows = await _db.rawQuery(
+      '''WITH ${_effectiveDiscoveryPairsSql(null, sourceIds)}
+      SELECT first_identity,second_identity,type FROM film_relation_edges
+      UNION ALL
+      SELECT first,second,directed FROM effective_pairs WHERE types=1''',
+      [for (var i = 0; i < 2; i++) ..._relationScopeArgs(null, sourceIds)],
+    );
+    return [
+      for (final row in rows)
+        (
+          first: row['first_identity'] as String,
+          second: row['second_identity'] as String,
+          type: row['type'] as String,
+        ),
+    ];
+  }
+
+  /// 批量读取合集及具名作品系列的成员，避免为每个系列重复读取影片资料。
+  Future<List<({String id, String name, int workId})>>
+  filmRelationSeriesMemberships({Set<String>? sourceIds}) async {
+    final rows = await _db.rawQuery(
+      '''SELECT c.id,c.name,w.id AS work_id,0 AS priority
+      FROM collection_members m JOIN film_collections c ON c.id=m.collection_id
+      JOIN works w ON w.id=m.work_id
+      LEFT JOIN film_series_members o ON o.series_id=c.id AND o.work_identity=w.identity_key
+      WHERE COALESCE(o.excluded,0)=0
+      UNION
+      SELECT o.series_id,COALESCE(c.name,s.name,e.series_label),w.id,
+        CASE WHEN c.id IS NOT NULL THEN 0 WHEN s.id IS NOT NULL THEN 1 ELSE 2 END
+      FROM film_series_members o JOIN works w ON w.identity_key=o.work_identity
+      LEFT JOIN film_collections c ON c.id=o.series_id AND c.tmdb_id>0
+      LEFT JOIN film_series s ON s.id=o.series_id
+      LEFT JOIN film_discovery_entities e ON o.series_id='auto:' || e.provider || ':' || e.external_id
+      WHERE o.excluded=0 AND COALESCE(c.name,s.name,e.series_label) IS NOT NULL
+      UNION
+      SELECT a.series_id,a.name,w.id,2 FROM ($_discoverySeriesMembers) a
+      JOIN works w ON w.identity_key=a.work_identity
+      LEFT JOIN film_series_members o ON o.series_id=a.series_id AND o.work_identity=a.work_identity
+      WHERE COALESCE(o.excluded,0)=0 AND ${_relationAvailability(null, sourceIds, verified: true)}
+      ORDER BY priority,name COLLATE NOCASE,id''',
+      _relationScopeArgs(null, sourceIds),
+    );
+    return [
+      for (final row in rows)
+        (
+          id: row['id'] as String,
+          name: row['name'] as String,
+          workId: row['work_id'] as int,
+        ),
+    ];
+  }
+
   Future<void> setFilmRelationPreference(String key, bool value) async {
     await _db.insert('catalog_preferences', {
       'key': key,

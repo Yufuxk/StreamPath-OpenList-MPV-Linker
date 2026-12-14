@@ -531,7 +531,8 @@ extension FilmCatalogDiscovery on FilmCatalogStore {
             );
           }
         }
-        if (cancelled() || accepted.length != jobs.length) return <String>{};
+        if (cancelled()) throw const _FilmDiscoveryInvalidated();
+        if (accepted.length != jobs.length) return <String>{};
         final keys = {
           for (final entity in result.entities) entity.id,
           for (final entity in result.entities)
@@ -665,7 +666,7 @@ extension FilmCatalogDiscovery on FilmCatalogStore {
             });
           }
         }
-        if (cancelled()) return <String>{};
+        if (cancelled()) throw const _FilmDiscoveryInvalidated();
         await batch.commit(noResult: true);
         affected.addAll(await _affectedDiscoveryWorks(txn, provider, keys));
         for (final entry in accepted.entries) {
@@ -677,7 +678,6 @@ extension FilmCatalogDiscovery on FilmCatalogStore {
             now.add(Duration(days: hit ? 21 : 5)),
           );
         }
-        if (cancelled()) throw const FilmCatalogException('cancelled');
         if (cancelled()) throw const _FilmDiscoveryInvalidated();
         return affected;
       });
@@ -725,7 +725,7 @@ String _reverseDiscoveryTypeSql(String type) =>
 String _discoveryStrongCount(String reason, String type) =>
     "COUNT(DISTINCT CASE WHEN $reason='automatic' THEN $type END)";
 
-String _discoveryReviewSql(String? sourceId, Set<String>? sourceIds) =>
+String _effectiveDiscoveryPairsSql(String? sourceId, Set<String>? sourceIds) =>
     '''
   pairs AS (
     SELECT MIN(a.identity,b.identity) AS first, MAX(a.identity,b.identity) AS second,
@@ -733,23 +733,30 @@ String _discoveryReviewSql(String? sourceId, Set<String>? sourceIds) =>
       CASE WHEN a.identity<b.identity THEN ${_discoveryTypeSql('c')}
         ELSE ${_reverseDiscoveryTypeSql(_discoveryTypeSql('c'))} END AS directed
     FROM film_discovery_claims c
-    JOIN film_discovery_mappings a ON a.provider=c.provider AND a.external_id=c.owner
-    JOIN film_discovery_mappings b ON b.provider=c.provider AND b.external_id=c.target
-    JOIN film_discovery_entities e ON e.provider=c.provider AND e.external_id=c.owner
-    JOIN works aw ON aw.identity_key=a.identity
-    JOIN works w ON w.identity_key=b.identity
+    -- 固定由声明驱动，其余表按主键或 (provider, external_id) 索引逐条取；
+    -- 交给优化器自由排序会退化成 mappings 全扫乘全扫。
+    CROSS JOIN film_discovery_mappings a ON a.provider=c.provider AND a.external_id=c.owner
+    CROSS JOIN film_discovery_mappings b ON b.provider=c.provider AND b.external_id=c.target
+    CROSS JOIN film_discovery_entities e ON e.provider=c.provider AND e.external_id=c.owner
+    CROSS JOIN works aw ON aw.identity_key=a.identity
+    CROSS JOIN works w ON w.identity_key=b.identity
     WHERE c.fact<>'membership' AND a.identity<>b.identity
       AND ${_discoveryChoiceAllowed('a')} AND ${_discoveryChoiceAllowed('b')}
       AND ${_relationAvailability(sourceId, sourceIds, verified: true)}
       AND ${_relationAvailability(sourceId, sourceIds, verified: true, workAlias: 'aw')}
   ), effective_pairs AS (
-    SELECT p.first,p.second,${_discoveryStrongCount('p.reason', 'p.directed')} AS types FROM pairs p
+    SELECT p.first,p.second,${_discoveryStrongCount('p.reason', 'p.directed')} AS types,
+      MIN(CASE WHEN p.reason='automatic' THEN p.directed END) AS directed FROM pairs p
     WHERE NOT EXISTS (SELECT 1 FROM film_relation_edges e
       WHERE e.first_identity=p.first AND e.second_identity=p.second)
     AND NOT EXISTS (SELECT 1 FROM film_relation_rejections r
       WHERE r.first_identity=p.first AND r.second_identity=p.second)
     GROUP BY p.first,p.second
-  ), review_details AS (
+  )
+''';
+
+String _discoveryReviewSql(String? sourceId, Set<String>? sourceIds) =>
+    '''${_effectiveDiscoveryPairsSql(sourceId, sourceIds)}, review_details AS (
     SELECT e.first AS anchor,e.second AS target,p.provider,
       CASE WHEN e.types>1 AND p.reason='automatic' THEN 'conflict' ELSE p.reason END AS reason
     FROM effective_pairs e JOIN pairs p ON p.first=e.first AND p.second=e.second

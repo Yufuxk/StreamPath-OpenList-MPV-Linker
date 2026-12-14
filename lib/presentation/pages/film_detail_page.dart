@@ -9,6 +9,7 @@ import '../widgets/sp_menu.dart';
 import '../widgets/film_continue_card.dart';
 import '../widgets/film_card_glass.dart';
 import 'film_related_page.dart';
+import 'film_relation_canvas_page.dart';
 import 'film_series_page.dart';
 import '../controllers/smooth_wheel_scroll_controller.dart';
 import '../widgets/directory_scroll_view.dart';
@@ -54,6 +55,7 @@ import '../widgets/film_text_styles.dart';
 import '../widgets/film_certification_badge.dart';
 import '../widgets/film_information_pill.dart';
 import '../widgets/film_detail_buttons.dart';
+import '../widgets/window_title_bar.dart';
 import '../widgets/film_match_dialog.dart';
 import '../widgets/sp_icons.dart';
 import '../widgets/film_shelf.dart';
@@ -828,6 +830,35 @@ class _FilmDetailPageState extends State<FilmDetailPage>
     }, clearError: false);
     if (mounted && generation == _generation && _loading) {
       setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _openRelationCanvas(FilmWork work) async {
+    if (_relatedRoute != null) return;
+    final chrome = context.read<ValueNotifier<double?>?>();
+    final previous = chrome?.value;
+    chrome?.value = 0;
+    final route = MaterialPageRoute<void>(
+      builder: (_) => StreamPathTransitionContent(
+        shellBuilder: (_) => const StreamPathPageShell(),
+        contentBuilder: (_) => FilmRelationCanvasPage(
+          catalog: widget.catalog,
+          initialIdentity: work.identity,
+          sidebarInset: WindowTitleBar.compactSidebarWidth,
+          onOpenItem: widget.onOpenItem,
+          onContinueSelected: widget.onContinueSelected,
+          onContinueMenu: widget.onContinueMenu,
+        ),
+      ),
+    );
+    _relatedRoute = route;
+    await Navigator.of(context).push(route);
+    await route.completed;
+    if (mounted &&
+        _relatedRoute == route &&
+        ModalRoute.of(context)?.isActive == true) {
+      _relatedRoute = null;
+      chrome?.value = previous;
     }
   }
 
@@ -2107,7 +2138,12 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                                                   catalog: c,
                                                   work: work,
                                                   onShowAll: (series) =>
-                                                      _openSeries(work, series),
+                                                      series == null
+                                                      ? _openRelationCanvas(work)
+                                                      : _openSeries(
+                                                          work,
+                                                          series,
+                                                        ),
                                                   onOpen: (target, verified) =>
                                                       openFilmRelationWork(
                                                         context,

@@ -9,6 +9,7 @@ import '../widgets/sp_control_bar.dart';
 import '../widgets/sp_search_field.dart';
 import '../widgets/sp_notice.dart';
 import 'film_related_page.dart';
+import 'film_relation_canvas_page.dart';
 import 'film_featured_page.dart';
 import 'dart:async';
 import 'dart:math' as math;
@@ -303,6 +304,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
               style: Theme.of(context).textTheme.labelSmall,
             ),
       ),
+      actionWidth('作品脉络', 52),
       if (_browse) _toolbarControlHeight(context),
     ];
   }
@@ -321,8 +323,8 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
     final widths = _toolbarWidths(context, c);
     for (final width in [
       widths[0],
-      if (_browse) widths[6],
-      ...widths.skip(1).take(5),
+      if (_browse) widths[7],
+      ...widths.skip(1).take(6),
     ]) {
       final itemWidth = math.min(width, available);
       if (used > 0 && used + 12 + itemWidth > available) {
@@ -370,7 +372,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                       if (_browse)
                         SizedBox(
                           key: const ValueKey('film-toolbar-home'),
-                          width: widths[6],
+                          width: widths[7],
                           child: FilmNavigationBackButton.toolbar(
                             height: controlHeight,
                             onPressed: () {
@@ -614,6 +616,23 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                               ),
                             ],
                           ),
+                        ),
+                      ),
+
+                      SizedBox(
+                        key: const ValueKey('film-relations-button'),
+                        width: widths[6],
+                        height: controlHeight,
+                        child: SPButton(
+                          minimumHeight: controlHeight,
+                          borderRadius: AppTheme.controlRadius,
+                          icon: Icon(
+                            SPIcons.link,
+                            size: 16,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                          label: const AppText('作品脉络'),
+                          onPressed: () => _openRelationCanvas(c),
                         ),
                       ),
                     ].map(
@@ -1120,6 +1139,27 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
       );
     },
   );
+
+  Future<void> _openRelationCanvas(FilmCatalogController c) async {
+    final chrome = context.read<ValueNotifier<double?>?>();
+    final previous = chrome?.value;
+    chrome?.value = 0;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => StreamPathTransitionContent(
+          shellBuilder: (_) => const StreamPathPageShell(),
+          contentBuilder: (_) => FilmRelationCanvasPage(
+            catalog: c,
+            sidebarInset: widget.sidebarInset,
+            onOpenItem: widget.onOpenItem,
+            onContinueSelected: widget.onContinueSelected,
+            onContinueMenu: widget.onContinueMenu,
+          ),
+        ),
+      ),
+    );
+    if (mounted) chrome?.value = previous;
+  }
 
   Future<void> _collectionMenu(
     FilmCatalogController c,

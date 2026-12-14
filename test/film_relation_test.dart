@@ -247,6 +247,12 @@ void main() {
       b.identity,
     ]);
     expect(remaining.relations.single.target.identity, c.identity);
+    expect(
+      (await store.filmRelationSeriesMemberships())
+          .where((member) => member.name == 'Custom')
+          .map((member) => member.workId),
+      unorderedEquals([a.id, b.id]),
+    );
   });
 
   test('全系列排除与恢复、跨来源共用顺序、重启及新成员追加', () async {
@@ -280,6 +286,12 @@ void main() {
           .singleWhere((row) => row.target.identity == b.identity)
           .excluded,
       isTrue,
+    );
+    expect(
+      (await store.filmRelationSeriesMemberships())
+          .where((member) => member.id == id)
+          .map((member) => member.workId),
+      unorderedEquals([a.id, c.id]),
     );
     expect(
       (await store.filmRelations(b.identity, sourceId: 'local:b')).series,

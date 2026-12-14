@@ -269,6 +269,10 @@ void main() {
         ),
       );
       await settle();
+      expect(
+        find.byKey(const ValueKey('film-relations-button')),
+        findsOneWidget,
+      );
       expect(find.byType(SnackBar), findsNothing);
       expect(
         find.text(l10n.text(filmCatalogErrorText('cancelled'))),

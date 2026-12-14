@@ -23,11 +23,15 @@ class FilmPosterHover extends StatefulWidget {
     required this.child,
     this.hovered,
     this.freeze,
+    this.hold = false,
     this.borderRadius = const BorderRadius.all(Radius.circular(8)),
   });
   final Widget child;
   final bool? hovered;
   final ValueListenable<bool>? freeze;
+
+  /// 外部锁定悬停态（如画布选中），鼠标移出后不收回。
+  final bool hold;
   final BorderRadius borderRadius;
   @override
   State<FilmPosterHover> createState() => _FilmPosterHoverState();
@@ -75,10 +79,11 @@ class _FilmPosterHoverState extends State<FilmPosterHover>
 
   void _animate(bool hovered) {
     if (_menuOpen || widget.freeze?.value == true) return;
+    final target = hovered || widget.hold ? 1.0 : 0.0;
     _controller.animateTo(
-      hovered ? 1 : 0,
+      target,
       duration: AppTheme.hoverDuration,
-      curve: hovered ? Curves.easeOutCubic : Curves.easeInOutCubic,
+      curve: target == 1.0 ? Curves.easeOutCubic : Curves.easeInOutCubic,
     );
   }
 
@@ -89,6 +94,9 @@ class _FilmPosterHoverState extends State<FilmPosterHover>
       oldWidget.freeze?.removeListener(_freezeChanged);
       widget.freeze?.addListener(_freezeChanged);
       _freezeChanged();
+    }
+    if (widget.hold != oldWidget.hold) {
+      _animate(widget.hovered ?? _hovered);
     }
     if (widget.hovered != oldWidget.hovered) {
       _animate(widget.hovered ?? false);
@@ -149,6 +157,7 @@ class FilmPosterHoverSurface extends StatelessWidget {
     this.borderRadius,
     this.blurred = false,
     this.showBorder = true,
+    this.overlay,
     this.clipBehavior = Clip.antiAlias,
   });
   final Widget child;
@@ -157,6 +166,9 @@ class FilmPosterHoverSurface extends StatelessWidget {
   /// 已模糊内容沿用固定坐标的位图采样。
   final bool blurred;
   final bool showBorder;
+
+  /// 跟随海报缩放、绘制在描边之上的覆盖层；越界部分不由本组件裁剪。
+  final Widget? overlay;
   final Clip clipBehavior;
 
   @override
@@ -226,6 +238,7 @@ class FilmPosterHoverSurface extends StatelessWidget {
                         ),
                       ),
                     ),
+                  if (overlay != null) Positioned.fill(child: overlay!),
                 ],
               ),
             ),
@@ -333,6 +346,7 @@ class FilmArtwork extends StatefulWidget {
     this.fallbackPath,
     this.fallbackProvider,
     this.showCachedImmediately = false,
+    this.deferColdLoad = false,
     this.provider,
   }) : assert(logoGlyphSize == null || transparent),
        assert(!logoAutoCenter || transparent),
@@ -370,6 +384,9 @@ class FilmArtwork extends StatefulWidget {
   /// 作品与合集海报同步命中时跳过渐显，其他图片保留原策略。
   final bool showCachedImmediately;
 
+  /// 动画期间保留已开始的加载，新图片仅在已解码时显示。
+  final bool deferColdLoad;
+
   /// 共享元素在运动期间复用源封面，静止后恢复原目标尺寸。
   final ImageProvider<Object>? provider;
   @override
@@ -378,10 +395,21 @@ class FilmArtwork extends StatefulWidget {
 
 class _FilmArtworkState extends State<FilmArtwork> {
   Future<File>? _image;
-  void _load() => _image =
-      widget.path == null || widget.path == '' || widget.provider != null
-      ? null
-      : widget.cache.get(widget.path!, target: widget.target);
+  void _load() {
+    final path = widget.path;
+    if (path == null || path.isEmpty || widget.provider != null) {
+      _image = null;
+    } else if (widget.deferColdLoad) {
+      final known = widget.cache.knownFile(path, widget.target);
+      _image =
+          known != null &&
+              _isDecoded(filmArtworkProvider(known, target: widget.target))
+          ? SynchronousFuture(known)
+          : null;
+    } else {
+      _image = widget.cache.get(path, target: widget.target);
+    }
+  }
 
   @override
   void initState() {
@@ -395,7 +423,8 @@ class _FilmArtworkState extends State<FilmArtwork> {
     if (oldWidget.cache != widget.cache ||
         oldWidget.path != widget.path ||
         oldWidget.target != widget.target ||
-        oldWidget.provider != widget.provider) {
+        oldWidget.provider != widget.provider ||
+        (_image == null && oldWidget.deferColdLoad && !widget.deferColdLoad)) {
       _load();
     }
   }
@@ -410,7 +439,7 @@ class _FilmArtworkState extends State<FilmArtwork> {
         : FutureBuilder<File>(
             key: ValueKey((widget.cache, widget.path, widget.target)),
             future: _image,
-            initialData: known,
+            initialData: widget.deferColdLoad && _image == null ? null : known,
             builder: (context, state) {
               final fallback = state.hasError
                   ? null
@@ -443,10 +472,13 @@ class _FilmArtworkState extends State<FilmArtwork> {
               if (!widget.transparent &&
                   widget.path != null &&
                   !state.hasError) {
-                return const SkeletonLoadBoundary(
+                const skeleton = CinematicSkeleton(showLines: false);
+                return SkeletonLoadBoundary(
                   ready: false,
                   artwork: true,
-                  child: CinematicSkeleton(showLines: false),
+                  child: widget.deferColdLoad && _image == null
+                      ? const TickerMode(enabled: false, child: skeleton)
+                      : skeleton,
                 );
               }
               return SkeletonLoadBoundary(
@@ -489,14 +521,16 @@ class _FilmArtworkState extends State<FilmArtwork> {
     final file = widget.cache.knownFile(widget.fallbackPath, 'w342');
     if (file == null) return null;
     final provider = filmArtworkProvider(file);
+    return _isDecoded(provider) ? provider : null;
+  }
+
+  static bool _isDecoded(ImageProvider<Object> provider) {
     // FileImage 和 ResizeImage 的缓存键均同步返回。
     late ImageCacheStatus status;
     provider.obtainKey(ImageConfiguration.empty).then((key) {
       status = PaintingBinding.instance.imageCache.statusForKey(key);
     });
-    return !status.pending && (status.keepAlive || status.live)
-        ? provider
-        : null;
+    return !status.pending && (status.keepAlive || status.live);
   }
 
   Widget _renderImage(

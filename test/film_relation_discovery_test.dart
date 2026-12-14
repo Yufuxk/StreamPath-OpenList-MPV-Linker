@@ -162,7 +162,7 @@ Future<void> main() async {
 
   Future<void> record(
     FilmDiscoveryResult result, {
-    bool cancelled = false,
+    bool Function()? cancelled,
   }) async {
     final now = DateTime.now();
     await store.enqueueFilmDiscovery(
@@ -178,7 +178,7 @@ Future<void> main() async {
       jobs: {job: _a},
       result: result,
       now: now,
-      cancelled: () => cancelled,
+      cancelled: cancelled ?? () => false,
     );
   }
 
@@ -188,6 +188,7 @@ Future<void> main() async {
     await add(_c);
     await record(_facts(third: true));
     expect((await store.filmRelations(_a.identity)).relations, isEmpty);
+    expect(await store.allFilmRelationEdges(), isEmpty);
     final pending = (await store.resources()).singleWhere(
       (resource) => resource.reviewRequired,
     );
@@ -197,6 +198,15 @@ Future<void> main() async {
     expect(forward.relations.single.type, FilmRelationType.sideStory);
     expect(forward.relations.single.target.identity, _b.identity);
     expect(forward.evidence[_b.identity]!.single.property, 'P2512');
+    expect(
+      await store.allFilmRelationEdges(),
+      contains((
+        first: _b.identity,
+        second: _a.identity,
+        type: FilmRelationType.mainStory.name,
+      )),
+    );
+    expect(await store.allFilmRelationEdges(sourceIds: {'local:a'}), isEmpty);
     expect(
       forward.relations.where((edge) => edge.target.identity == _c.identity),
       isEmpty,
@@ -248,6 +258,7 @@ Future<void> main() async {
       forManagement: true,
     );
     expect(rejected.relations, isEmpty);
+    expect(await store.allFilmRelationEdges(), isEmpty);
     expect(rejected.rejected.single.identity, _b.identity);
     await store.saveFilmRelations(
       _a.identity,
@@ -277,6 +288,7 @@ Future<void> main() async {
       (await store.filmRelations(_a.identity)).relations.single.type,
       FilmRelationType.other,
     );
+    expect((await store.allFilmRelationEdges()).single.type, 'other');
     await store.saveFilmRelations(
       _a.identity,
       edges: [
@@ -310,12 +322,28 @@ Future<void> main() async {
       FilmDiscoveryDecision.conflict,
     });
     await record(_facts(revision: 3));
-    await record(_facts(edge: false, revision: 4), cancelled: true);
+    await record(_facts(edge: false, revision: 4), cancelled: () => true);
     expect((await store.filmRelations(_a.identity)).relations, hasLength(1));
     await record(_facts(edge: false, revision: 4));
     expect((await store.filmRelations(_a.identity)).relations, isEmpty);
     await record(_facts(revision: 3));
     expect((await store.filmRelations(_a.identity)).relations, isEmpty);
+  });
+
+  test('提交最后阶段取消会完整回滚，保留已确认关系和待处理任务', () async {
+    await add(_a);
+    await add(_b);
+    await record(_facts());
+    final before = await store.allFilmRelationEdges();
+    expect(before, hasLength(1));
+    var checks = 0;
+    await record(
+      _facts(edge: false, revision: 2),
+      cancelled: () => ++checks >= 4,
+    );
+    expect(checks, greaterThanOrEqualTo(4));
+    expect(await store.allFilmRelationEdges(), before);
+    expect(await store.dueFilmDiscovery(DateTime.now()), hasLength(1));
   });
 
   test('全库待确认与列表一致，按来源筛选且保留审核决定', () async {
@@ -685,10 +713,12 @@ Future<void> main() async {
     await bangumi(reversed: false);
     var snapshot = await store.filmRelations(_a.identity, forManagement: true);
     expect(snapshot.relations, hasLength(1));
+    expect(await store.allFilmRelationEdges(), hasLength(1));
     expect(snapshot.evidence[_b.identity], hasLength(2));
     await bangumi(reversed: true);
     snapshot = await store.filmRelations(_a.identity, forManagement: true);
     expect(snapshot.relations, isEmpty);
+    expect(await store.allFilmRelationEdges(), isEmpty);
     expect(
       snapshot.candidates.single.evidence.map((e) => e.decision),
       everyElement(FilmDiscoveryDecision.conflict),
@@ -700,6 +730,7 @@ Future<void> main() async {
     expect(snapshot.relations.single.target.identity, _b.identity);
     expect(snapshot.candidates.single.target.identity, _c.identity);
     expect(snapshot.candidates.single.evidence.single.ownerScope.season, 2);
+    expect(await store.allFilmRelationEdges(), hasLength(1));
     expect(await store.filmDiscoveryReview(), hasLength(1));
     await store.clearFilmDiscovery(provider: 'bangumi');
     expect((await store.filmRelations(_a.identity)).relations, hasLength(1));
@@ -971,6 +1002,12 @@ Future<void> main() async {
     await record(_facts(series: true));
     final before = await store.filmRelations(_a.identity);
     expect(before.selectedSeries?.id, 'auto:wikidata:Q9');
+    expect(
+      (await store.filmRelationSeriesMemberships()).where(
+        (member) => member.id == before.selectedSeries?.id,
+      ),
+      hasLength(2),
+    );
     expect(before.members.map((member) => member.target.identity).toSet(), {
       _a.identity,
       _b.identity,
