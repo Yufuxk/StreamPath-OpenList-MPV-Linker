@@ -17,6 +17,7 @@ import 'package:streampath/presentation/state/app_state.dart';
 import 'package:streampath/presentation/theme/app_theme.dart';
 import 'package:streampath/presentation/widgets/cinematic_states.dart';
 import 'package:streampath/presentation/widgets/film_artwork.dart';
+import 'package:streampath/presentation/widgets/film_relation_canvas/canvas_world_box.dart';
 
 import 'helpers/pump_until.dart';
 
@@ -160,5 +161,17 @@ void main() {
     expect(find.byType(FilmArtwork).evaluate().length, lessThan(90));
     expect(images.paths, contains('/poster1199.png'));
     expect(images.paths, contains('/backdrop1199.png'));
+    final world = tester.widget<CanvasWorldBox>(find.byType(CanvasWorldBox));
+    final clip = (world.child as ClipRect).clipper!.getClip(world.worldSize);
+    final poster = find.byWidgetPredicate(
+      (widget) => widget is FilmArtwork && widget.path == '/poster1199.png',
+    );
+    expect(poster.hitTestable(), findsOneWidget);
+    final centerInWorld =
+        tester.getCenter(poster) -
+        tester.getTopLeft(find.byType(CanvasWorldBox));
+    expect(clip.contains(centerInWorld), isTrue);
+    expect(clip.height, lessThan(1100));
+    expect(clip.top, greaterThan(1000));
   });
 }

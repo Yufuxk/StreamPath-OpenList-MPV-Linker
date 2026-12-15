@@ -724,30 +724,34 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
                         0,
                       ),
                       filterQuality: FilterQuality.high,
-                      child: child,
+                      child: CanvasWorldBox(
+                        worldSize: layout.worldSize,
+                        // 在高质量平移采样前限制画布范围，边缘留出滤镜采样余量。
+                        child: ClipRect(
+                          clipper: _WorldClip((-renderOffset & size).inflate(4)),
+                          child: child,
+                        ),
+                      ),
                     );
                   },
-                  child: CanvasWorldBox(
-                    worldSize: layout.worldSize,
-                    child: RepaintBoundary(
-                      child: SizedBox(
-                        width: layout.worldSize.width,
-                        height: layout.worldSize.height,
-                        child: Stack(
-                          clipBehavior: Clip.none,
-                          children: [
-                            Positioned.fill(
-                              child: CustomPaint(painter: painter),
+                  child: RepaintBoundary(
+                    child: SizedBox(
+                      width: layout.worldSize.width,
+                      height: layout.worldSize.height,
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          Positioned.fill(
+                            child: CustomPaint(painter: painter),
+                          ),
+                          ..._buildHeaders(context),
+                          Positioned.fill(child: _buildCards(layout, size)),
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: CustomPaint(painter: labelPainter),
                             ),
-                            ..._buildHeaders(context),
-                            Positioned.fill(child: _buildCards(layout, size)),
-                            Positioned.fill(
-                              child: IgnorePointer(
-                                child: CustomPaint(painter: labelPainter),
-                              ),
-                            ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -831,6 +835,28 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
   Widget _buildCards(CanvasLayout layout, Size viewport) {
     Rect? mountedWindow;
     Widget? mountedCards;
+    final cards = <int, Positioned>{};
+
+    Positioned createCard(int id) {
+      final work = widget.library.byId[id]!;
+      final position = layout.positions[id]!;
+      return Positioned(
+        key: ValueKey(id),
+        left: position.dx,
+        top: position.dy,
+        width: CanvasMetrics.posterWidth,
+        child: _CanvasCard(
+          work: work,
+          cache: widget.catalog.images,
+          selection: _selection,
+          lit: _lit,
+          freeze: _hoverFreeze,
+          deferArtwork: _deferArtwork,
+          onTap: () => _tapWork(work),
+        ),
+      );
+    }
+
     return ListenableBuilder(
       listenable: _pan,
       builder: (context, _) {
@@ -850,25 +876,17 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
           // 保留选中封面的悬停状态，镜头移出视口再返回时继续使用。
           ids.add(id);
         }
+        // 跨过缓冲区边界时，仅为新进入的作品构建卡片。
+        if (mountedCards != null &&
+            cards.length == ids.length &&
+            ids.every(cards.containsKey)) {
+          return mountedCards!;
+        }
+        cards.removeWhere((id, _) => !ids.contains(id));
         return mountedCards = Stack(
           clipBehavior: Clip.none,
           children: [
-            for (final id in ids)
-              Positioned(
-                key: ValueKey(id),
-                left: layout.positions[id]!.dx,
-                top: layout.positions[id]!.dy,
-                width: CanvasMetrics.posterWidth,
-                child: _CanvasCard(
-                  work: widget.library.byId[id]!,
-                  cache: widget.catalog.images,
-                  selection: _selection,
-                  lit: _lit,
-                  freeze: _hoverFreeze,
-                  deferArtwork: _deferArtwork,
-                  onTap: () => _tapWork(widget.library.byId[id]!),
-                ),
-              ),
+            for (final id in ids) cards.putIfAbsent(id, () => createCard(id)),
           ],
         );
       },
@@ -1065,6 +1083,18 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
       ),
     );
   }
+}
+
+class _WorldClip extends CustomClipper<Rect> {
+  const _WorldClip(this.bounds);
+
+  final Rect bounds;
+
+  @override
+  Rect getClip(Size size) => bounds;
+
+  @override
+  bool shouldReclip(_WorldClip oldClipper) => oldClipper.bounds != bounds;
 }
 
 class _CanvasBackground extends StatelessWidget {

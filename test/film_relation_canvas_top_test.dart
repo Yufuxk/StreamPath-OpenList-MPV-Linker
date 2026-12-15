@@ -154,8 +154,10 @@ void main() {
 
     // 脉络视图手动挪动后，切到全部影片应仍是全部影片的默认位置；
     // 再切回脉络应恢复刚才的自定义位置。
+    final firstCard = find.byKey(ValueKey(first.id));
+    final retained = tester.widget<Positioned>(firstCard);
     await tester.drag(
-      find.byKey(ValueKey(first.id)),
+      firstCard,
       const Offset(-100, -50),
     );
     for (var i = 0; i < 30; i++) {
@@ -165,6 +167,7 @@ void main() {
         .getTopLeft(find.byKey(ValueKey(first.id)))
         .dy;
     expect(customTop, lessThan(70));
+    expect(tester.widget<Positioned>(firstCard), same(retained));
 
     await tester.tap(find.text('全部影片'));
     for (var i = 0; i < 30; i++) {

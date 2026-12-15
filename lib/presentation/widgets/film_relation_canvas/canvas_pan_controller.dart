@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/scheduler.dart';
@@ -33,7 +34,7 @@ class CanvasPanController extends ChangeNotifier {
   Offset _min = Offset.zero;
   Offset _max = Offset.zero;
   bool _bounded = false;
-  final List<_DragSample> _dragSamples = [];
+  final _dragSamples = ListQueue<_DragSample>();
   Duration _eventClockOffset = Duration.zero;
   static const Duration _dragLatency = Duration(milliseconds: 16);
 
@@ -82,9 +83,13 @@ class CanvasPanController extends ChangeNotifier {
     _mode = _PanMode.drag;
     _dragTarget = _position;
     _velocity = Offset.zero;
+    _startDragSegment(eventTime);
+  }
+
+  void _startDragSegment(Duration? eventTime) {
+    // 静止后 Ticker 重新从零计时，指针样本也从当前镜头位置重新起算。
     _startTicker();
-    final startTime = eventTime ?? Duration.zero;
-    _eventClockOffset = -startTime;
+    _eventClockOffset = -(eventTime ?? Duration.zero);
     _dragSamples
       ..clear()
       ..add(_DragSample(Duration.zero, _position));
@@ -94,13 +99,12 @@ class CanvasPanController extends ChangeNotifier {
     if (delta == Offset.zero) return;
     final next = _clamp(_dragTarget + delta);
     if (next == _dragTarget) return;
+    if (!_ticker.isActive) _startDragSegment(eventTime);
     _dragTarget = next;
     final sampleTime = eventTime == null
         ? _lastElapsed
         : eventTime + _eventClockOffset;
     _dragSamples.add(_DragSample(sampleTime, next));
-    if (_dragSamples.length > 10) _dragSamples.removeAt(0);
-    if (!_ticker.isActive) _startTicker();
   }
 
   void dragEnd(Offset velocity) {
@@ -183,9 +187,8 @@ class CanvasPanController extends ChangeNotifier {
       final sampleTime = elapsed - _dragLatency;
       final target = _interpolateDrag(sampleTime);
       if ((target - _position).distance > 0.0001) _position = target;
-      final last = _dragSamples.isEmpty ? null : _dragSamples.last;
-      if (last != null &&
-          (last.target - _position).distance < 0.01 &&
+      final last = _dragSamples.last;
+      if ((last.target - _position).distance < 0.01 &&
           elapsed - last.time > _dragLatency) {
         _position = last.target;
         _stopTicker();
@@ -240,24 +243,19 @@ class CanvasPanController extends ChangeNotifier {
 
   Offset _interpolateDrag(Duration sampleTime) {
     final samples = _dragSamples;
-    if (samples.isEmpty) return _position;
-    if (sampleTime <= samples.first.time) return samples.first.target;
-    for (var i = samples.length - 1; i >= 0; i--) {
-      final current = samples[i];
-      if (current.time > sampleTime) continue;
-      if (i == samples.length - 1) return current.target;
-      final next = samples[i + 1];
-      final span = (next.time - current.time).inMicroseconds;
-      if (span <= 0) return next.target;
-      final t =
-          (sampleTime - current.time).inMicroseconds / span;
-      return Offset.lerp(
-        current.target,
-        next.target,
-        t.clamp(0.0, 1.0),
-      )!;
+    // 按采样时刻消费，保留插值左端点。高回报率鼠标一帧可上报数十次。
+    while (samples.length > 1 && samples.elementAt(1).time <= sampleTime) {
+      samples.removeFirst();
     }
-    return samples.first.target;
+    final current = samples.first;
+    if (samples.length == 1 || sampleTime <= current.time) {
+      return current.target;
+    }
+    final next = samples.elementAt(1);
+    final t =
+        (sampleTime - current.time).inMicroseconds /
+        (next.time - current.time).inMicroseconds;
+    return Offset.lerp(current.target, next.target, t)!;
   }
 
   @override
@@ -275,4 +273,3 @@ class _DragSample {
 }
 
 enum _PanMode { idle, drag, glide, wheel, focus }
-
