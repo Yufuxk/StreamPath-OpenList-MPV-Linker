@@ -15,6 +15,7 @@ import '../../domain/services/webdav_media_source_adapter.dart';
 import '../../domain/services/film_version_resolver.dart';
 import '../localization/app_text.dart';
 import '../localization/app_localizations.dart';
+import '../playback/playback_request_notice.dart';
 import '../widgets/glass_dialog.dart';
 import '../widgets/sp_dialog.dart';
 import '../state/app_state.dart';
@@ -297,7 +298,11 @@ class FilmLibraryShellState extends State<FilmLibraryShell> {
     return started?.sessionId;
   }
 
-  Future<void> play(MediaLibraryItem item) => _play(item);
+  Future<void> play(MediaLibraryItem item) {
+    showPlaybackRequestNotice(context);
+    return _play(item);
+  }
+
   Future<void> playPlaylist(
     FilmPlaylistSnapshot snapshot,
     int index, {
@@ -306,6 +311,7 @@ class FilmLibraryShellState extends State<FilmLibraryShell> {
     final entry = snapshot.entries[index];
     var resource = entry.resource;
     if (resource == null) return;
+    showPlaybackRequestNotice(context);
     final app = context.read<AppState>();
     if (entry.pinnedPath == null) {
       for (final version in entry.queueItem.versions) {
@@ -327,8 +333,10 @@ class FilmLibraryShellState extends State<FilmLibraryShell> {
     );
   }
 
-  Future<void> continuePlaying(MediaLibraryRecord record) =>
-      _play(record.item, resumeSessionId: record.playbackSessionId);
+  Future<void> continuePlaying(MediaLibraryRecord record) {
+    showPlaybackRequestNotice(context);
+    return _play(record.item, resumeSessionId: record.playbackSessionId);
+  }
 
   Future<void> refreshPlaybackStatuses() async {
     await _restoreFuture;
@@ -455,14 +463,11 @@ class FilmLibraryShellState extends State<FilmLibraryShell> {
                   onGenerateRoute: (_) => MaterialPageRoute<void>(
                     builder: (_) => FilmLibraryPage(
                       sourceId: widget.sourceId,
-                      onOpenItem: _play,
+                      onOpenItem: play,
                       sidebarInset: widget.sidebarInset,
                       onContinueMenu: showPlaybackMenu,
                       onRefreshPlaybackStatus: refreshPlaybackStatuses,
-                      onContinueSelected: (record) => _play(
-                        record.item,
-                        resumeSessionId: record.playbackSessionId,
-                      ),
+                      onContinueSelected: continuePlaying,
                     ),
                   ),
                 ),

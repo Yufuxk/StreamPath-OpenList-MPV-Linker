@@ -535,7 +535,9 @@ class _StreamPathAppState extends State<StreamPathApp> {
                               if (updates?.status ==
                                   AppUpdateStatus.installing) {
                                 try {
-                                  if (!await app.prepareForUpdate()) {
+                                  if (!await app.prepareForUpdate().timeout(
+                                    const Duration(seconds: 8),
+                                  )) {
                                     throw const AppUpdateBlocked();
                                   }
                                   await updates!.confirmClosePrepared();
@@ -544,7 +546,7 @@ class _StreamPathAppState extends State<StreamPathApp> {
                                   rethrow;
                                 }
                               } else {
-                                await app.prepareForClose();
+                                await app.prepareForWindowClose();
                               }
                             },
                           ),

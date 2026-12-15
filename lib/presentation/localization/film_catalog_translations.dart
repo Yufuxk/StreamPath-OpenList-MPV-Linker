@@ -969,6 +969,17 @@ const filmCatalogTranslations = <String, List<String>>{
     "ネットワーク接続の問題により再生を停止しました",
     "Playback stopped because of a network connection problem",
   ],
+  '正在准备播放…': ['正在準備播放…', '再生を準備中…', 'Preparing playback…'],
+  '网络播放超时，可从播放栏重试当前集': [
+    '網路播放逾時，可從播放列重試目前集數',
+    'ネットワーク再生がタイムアウトしました。再生バーからこの話を再試行できます',
+    'Playback timed out. Retry this episode from the playback bar',
+  ],
+  '切集未完成，请选择目标集重试': [
+    '切換集數未完成，請選擇目標集數重試',
+    '話の切り替えが完了しませんでした。もう一度選択してください',
+    'Could not switch episodes. Select the episode again to retry',
+  ],
   "视频播放列表模式": ["影片播放清單模式", "動画プレイリストモード", "Video playlist mode"],
   '按小数集号插入番外篇': [
     '按小數集號插入番外篇',

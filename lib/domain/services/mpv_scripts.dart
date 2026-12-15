@@ -728,7 +728,10 @@ local last_loaded_playlist = ""
 local entry_playlist = ""
 local entry_end_reason, entry_network_action
 local primary_network_url
-local other_network_input, primary_open_failed, transport_failed
+local other_network_input, primary_open_failed, transport_failed, retryable_transport
+local retry_at_end
+local http_load_started, http_load_ms, stalled_since, stalled_position, stalled_bytes
+local watchdog_failure, reconnect_entry_id, reconnect_position
 local end_position, end_duration, end_fps
 local last_path = ""
 local last_time_pos = -1
@@ -767,6 +770,9 @@ local function append_progress(outcome, reason, file_error, network_action)
     if network_action then
         record["network_action"] = network_action
         record["playlist_path"] = entry_playlist
+    end
+    if http_load_ms and (outcome == "loaded" or reason == "error") then
+        record["load_elapsed_ms"] = http_load_ms
     end
     local ok, line = pcall(utils.format_json, record)
     if not ok or line == nil then return end
@@ -995,6 +1001,13 @@ mp.register_event("start-file", function(event)
     file_loaded_current = false
     file_generation = file_generation + 1
     playlist_entry_id = event.playlist_entry_id
+    http_load_started, http_load_ms = nil, nil
+    stalled_since, stalled_position, stalled_bytes = nil, nil, nil
+    watchdog_failure = nil
+    retry_at_end, retryable_transport = false, false
+    if reconnect_entry_id ~= playlist_entry_id then
+        reconnect_entry_id, reconnect_position = nil, nil
+    end
     queued_entry = nil
     if QUEUE ~= "" then
         local plan = read_queue()
@@ -1060,7 +1073,7 @@ end)
 mp.register_script_message('streampath-queue-continue', function(generation, file, start)
     if not queue_hook or queue_hook.generation ~= tonumber(generation) or
         queue_hook.file_generation ~= tonumber(file) then return end
-    mp.set_property('file-local-options/start', start)
+    mp.set_property('file-local-options/start', reconnect_position and tostring(reconnect_position) or start)
     continue_queue_hook()
 end)
 mp.register_script_message('streampath-queue-abort', function()
@@ -1115,6 +1128,11 @@ mp.register_script_message('streampath-window-mode', function(mode)
 end)
 mp.register_event("file-loaded", function()
     file_loaded_current = true
+    if http_load_started then
+        http_load_ms = math.floor((mp.get_time() - http_load_started) * 1000)
+        http_load_started = nil
+    end
+    reconnect_position = nil
     if QUEUE == "" and not embedded_window then mp.set_property_native("fullscreen", true) end
     has_loaded = true
     entry_started = true
@@ -1123,7 +1141,7 @@ mp.register_event("file-loaded", function()
     -- 起播阶段的瞬时缓冲不建立临时播放点；稳定窗口结束后才启用。
     checkpoint_armed_at = mp.get_time() + 5
     write_status(false, false)
-    if QUEUE ~= "" then append_progress("loaded", nil, nil) end
+    if QUEUE ~= "" or http_load_ms then append_progress("loaded", nil, nil) end
 end)
 mp.observe_property("pause", "bool", function()
     write_status(false, false)
@@ -1156,7 +1174,11 @@ mp.register_event("end-file", function(event)
     -- 提前 EOF 只采信可归属主媒体的传输错误。
     local main_transport_failure = primary_network_url and transport_failed and
         (not other_network_input or (reason == "error" and primary_open_failed))
-    if main_transport_failure then
+    if watchdog_failure then
+        entry_network_action = NETWORK_MODE
+        reason = "error"
+        file_error = watchdog_failure
+    elseif main_transport_failure then
         local position = end_position or last_time_pos
         local duration = end_duration or last_duration
         local tolerance = math.max(0.25, end_fps and end_fps > 0 and 2 / end_fps or 0)
@@ -1167,16 +1189,31 @@ mp.register_event("end-file", function(event)
             reason = "error"
             last_time_pos = position
             last_duration = duration
+            if NETWORK_MODE == "stop" and retryable_transport and
+                primary_network_url:match("^https?://") and reconnect_entry_id ~= playlist_entry_id then
+                retry_at_end = true
+                reconnect_entry_id = playlist_entry_id
+                reconnect_position = position >= 0 and math.max(0, position - 2) or nil
+                entry_network_action = nil
+                reason = "stop"
+            end
         end
     end
     entry_end_reason = reason
     last_entry_completed = reason == "eof"
-    append_progress(last_entry_completed and "completed" or "position", reason, file_error, entry_network_action)
+    if not retry_at_end or last_time_pos > 0 then
+        append_progress(last_entry_completed and "completed" or "position", reason, file_error, entry_network_action)
+    end
     last_entry_recorded = true
 end)
 if NETWORK_MODE ~= "" or advance_season then
     -- 先处理结束结果，再让 MPV 打开后继条目。
     mp.add_hook("on_after_end_file", 0, function()
+        if retry_at_end then
+            if mp.commandv("playlist-play-index", "current") then return end
+            entry_network_action = "stop"
+            append_progress("position", "error", "HTTP media retry rejected", "stop")
+        end
         if entry_network_action == "stop" then
             mp.commandv("quit")
             return
@@ -1277,11 +1314,67 @@ local function network_url(value)
 end
 mp.add_hook("on_load", 0, function()
     primary_network_url = network_url(mp.get_property("stream-open-filename", ""))
+    if primary_network_url and primary_network_url:match("^https?://") then
+        http_load_started = mp.get_time()
+        if reconnect_position then
+            mp.set_property("file-local-options/start", tostring(reconnect_position))
+        end
+    end
     other_network_input = mp.get_property_bool("options/prefetch-playlist", false)
     for _, option in ipairs({"audio-files", "sub-files", "external-files"}) do
         for _, filename in ipairs(mp.get_property_native("options/" .. option) or {}) do
             if network_url(filename) then other_network_input = true end
         end
+    end
+end)
+-- 只约束 HTTP 主媒体；暂停、seek 和仍在供数的缓冲不触发重载。
+mp.add_periodic_timer(0.5, function()
+    if not entry_started or last_entry_recorded or watchdog_failure or
+        not primary_network_url or not primary_network_url:match("^https?://") then return end
+    local now = mp.get_time()
+    if http_load_started then
+        if now - http_load_started < 15 then return end
+        http_load_ms = math.floor((now - http_load_started) * 1000)
+        watchdog_failure = "HTTP media load timed out"
+    elseif file_loaded_current then
+        if not mp.get_property_bool("paused-for-cache", false) or
+            mp.get_property_bool("pause", false) or mp.get_property_bool("seeking", false) then
+            stalled_since, stalled_position, stalled_bytes = nil, nil, nil
+            return
+        end
+        local position = mp.get_property_number("time-pos", nil)
+        local cache = mp.get_property_native("demuxer-cache-state", {})
+        local bytes = cache["total-bytes"]
+        -- 没有新样本时 cache-speed 可能停在最后一次的非零速率。
+        local no_input = bytes and bytes == stalled_bytes or
+            not bytes and mp.get_property_number("cache-speed", -1) == 0
+        if not position or position ~= stalled_position or not no_input then
+            stalled_since, stalled_position, stalled_bytes = nil, position, bytes
+            return
+        end
+        stalled_since = stalled_since or now
+        if now - stalled_since < 12 then return end
+        if reconnect_entry_id ~= playlist_entry_id then
+            reconnect_entry_id = playlist_entry_id
+            reconnect_position = math.max(0, position - 2)
+            stalled_since = now
+            if mp.commandv("playlist-play-index", "current") then
+                mp.msg.warn("HTTP media stalled; restarting the current entry once")
+                return
+            end
+        end
+        watchdog_failure = "HTTP media stalled after retry"
+    else
+        return
+    end
+    mp.msg.warn(watchdog_failure)
+    local pos = mp.get_property_number("playlist-pos", -1)
+    if NETWORK_MODE == "stop" then
+        mp.commandv("quit")
+    elseif pos + 1 < mp.get_property_number("playlist-count", 0) then
+        mp.commandv("playlist-next")
+    else
+        mp.commandv("playlist-play-index", "none")
     end
 end)
 mp.add_hook("on_unload", 0, function()
@@ -1327,11 +1420,16 @@ mp.register_event("log-message", function(event)
     local status = tonumber(message:match("^http error (%d%d%d)"))
     if status and (status == 408 or status >= 500 and status < 600) then
         transport_failed = true
+        retryable_transport = status == 408 or status == 502 or status == 503 or status == 504
         return
     end
     for _, signal in ipairs(transport_errors) do
         if message:find(signal, 1, true) then
             transport_failed = true
+            if signal == "connection refused" or signal == "connection reset" or
+                signal:find("timed out", 1, true) or signal == "timeout was reached" then
+                retryable_transport = true
+            end
             return
         end
     end

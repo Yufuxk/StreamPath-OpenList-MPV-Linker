@@ -409,6 +409,8 @@ void main() {
     await tester.pumpWidget(buildBrowser());
     await settleBrowser(tester);
     await tester.tap(find.text('DISC.iso'));
+    await tester.pump();
+    expect(find.text('正在准备播放…'), findsOneWidget);
     await waitForWidget(tester, find.byKey(const Key('iso-streaming-dialog')));
     await waitForWidget(tester, find.text('正在探测 ISO 流式读取…'));
 

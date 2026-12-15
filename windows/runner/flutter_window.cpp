@@ -905,6 +905,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   const bool system_close = message == WM_SYSCOMMAND && (wparam & 0xfff0) == SC_CLOSE;
   constexpr UINT kCloseApproved = WM_APP + 61;
   constexpr UINT kCloseFailed = WM_APP + 62;
+  constexpr UINT_PTR kCloseDeadlineTimer = 0x5350434C;
   if (tray_hidden_ && message == taskbar_created_message_) {
     auto data = TrayIconData(hwnd);
     Shell_NotifyIconW(NIM_DELETE, &data);
@@ -924,12 +925,15 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
     return 0;
   }
-  if (message == kCloseApproved) {
+  if (message == kCloseApproved ||
+      (message == WM_TIMER && wparam == kCloseDeadlineTimer && close_requested_)) {
+    KillTimer(hwnd, kCloseDeadlineTimer);
     close_approved_ = true;
     PostMessage(hwnd, WM_CLOSE, 0, 0);
     return 0;
   }
   if (message == kCloseFailed) {
+    KillTimer(hwnd, kCloseDeadlineTimer);
     close_requested_ = false;
     if (tray_hidden_) RequestActivation();
     return 0;
@@ -939,12 +943,14 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       appearance_channel_ && !close_approved_) {
     if (!close_requested_) {
       close_requested_ = true;
+      SetTimer(hwnd, kCloseDeadlineTimer, 10000, nullptr);
       // 先等待 Dart 停止扫描和同步，再销毁窗口与引擎。
       appearance_channel_->InvokeMethod("closeRequested",
           std::make_unique<flutter::EncodableValue>(message != kExplicitClose),
           std::make_unique<flutter::MethodResultFunctions<flutter::EncodableValue>>(
-              [this, hwnd, kCloseApproved](const flutter::EncodableValue* value) {
+              [this, hwnd, kCloseApproved, kCloseDeadlineTimer](const flutter::EncodableValue* value) {
                 if (value && std::holds_alternative<flutter::EncodableMap>(*value)) {
+                  KillTimer(hwnd, kCloseDeadlineTimer);
                   close_requested_ = false;
                   if (const char* error = HideToTray(value)) {
                     appearance_channel_->InvokeMethod("trayHideFailed",

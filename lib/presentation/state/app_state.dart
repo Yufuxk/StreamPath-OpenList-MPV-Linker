@@ -1824,30 +1824,41 @@ class AppState extends ChangeNotifier {
     return true;
   }
 
-  Future<void> prepareForClose() => _closePreparation ??= _prepareForClose();
+  Future<void> prepareForClose() => _closePreparation ??= _prepareForClose()
+      .catchError((Object error, StackTrace stack) {
+        _closing = false;
+        _closePreparation = null;
+        Error.throwWithStackTrace(error, stack);
+      });
+
+  String _closeStage = 'player window';
+
+  Future<void> prepareForWindowClose() => prepareForClose().timeout(
+    const Duration(seconds: 5),
+    onTimeout: () {
+      debugPrint('Window close preparation timed out at $_closeStage');
+    },
+  );
 
   Future<void> _prepareForClose() async {
     _closing = true;
-    if (windowCoordinator != null) {
-      try {
-        await windowCoordinator!.prepareForClose();
-      } catch (_) {
-        _closing = false;
-        _closePreparation = null;
-        rethrow;
-      }
-    }
+    _closeStage = 'player window';
+    await windowCoordinator?.prepareForClose();
+    _closeStage = 'catalog task';
     await _filmCatalogValue?.pauseFastTask();
     if (_videoCacheDownloadListener case final listener?) {
       videoCache?.changes.removeListener(listener);
       _videoCacheDownloadListener = null;
     }
+    _closeStage = 'video cache';
     _downloadPlaybackTimer?.cancel();
     await _downloadPlaybackIdle?.future;
     if (_videoCache != null) await (await _videoCache!).close();
+    _closeStage = 'catalog import';
     catalogWritesSuspended = true;
     await _filmImportFinished;
     _filmScanScheduler?.stop();
+    _closeStage = 'playlist control';
     await _playerService.stopImplicitPlaybackControl();
     await _filmPlayerService?.stopImplicitPlaybackControl();
     _filmCatalogValue?.cancel();
@@ -1859,10 +1870,12 @@ class AppState extends ChangeNotifier {
     for (final source in _nativeConnectingSources.values.toList()) {
       source.reader.cancelCurrent();
     }
+    _closeStage = 'catalog scan';
     await _filmScanScheduler?.close();
     if (_filmCatalog != null) {
       await (await _filmCatalog!).withWritesSuspended(() async {});
     }
+    _closeStage = 'media sources';
     await _finishPendingNativeMounts();
     for (final library in _serverLibraries.values) {
       await library.close();

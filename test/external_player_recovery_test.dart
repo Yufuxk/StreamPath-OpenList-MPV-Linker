@@ -242,8 +242,17 @@ void main() {
 
   final realMpv = Platform.environment['STREAMPATH_PATH_MPV'];
   for (final implicit in [false, true]) {
-    for (final scenario in ['stop', 'autoSkip', 'truncated']) {
-      final mode = scenario == 'autoSkip'
+    for (final scenario in [
+      'stop',
+      'autoSkip',
+      'truncated',
+      'stalledLoad',
+      'stalledAutoSkip',
+      'transient',
+      'stalledBody',
+      if (implicit) 'stalledSwitch',
+    ]) {
+      final mode = scenario == 'autoSkip' || scenario == 'stalledAutoSkip'
           ? EpisodeNetworkFailureMode.autoSkip
           : EpisodeNetworkFailureMode.stop;
       test(
@@ -255,7 +264,7 @@ void main() {
           final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
           final origin = 'http://127.0.0.1:${server.port}';
           final progress = await PlaybackProgressService.open(
-            inMemoryDatabasePath,
+            p.join(directory.path, 'progress.db'),
             factory: databaseFactoryFfi,
           );
           final store = StreamPathConfigStore.forPath(
@@ -267,6 +276,11 @@ void main() {
           final updates = <VideoProgressUpdate>[];
           final activated = <int>[];
           final requests = <String>{};
+          final heldSockets = <Socket>[];
+          var firstRequests = 0;
+          final initiallyLoaded = Completer<void>();
+          final retrySucceeds =
+              scenario == 'transient' || scenario == 'stalledBody';
           final id = 'episode-${implicit ? 'implicit' : 'legacy'}-$scenario';
           const profile = 'profile-a';
           const tracks = ['first.mkv', 'second.mkv', 'third.mkv'];
@@ -299,7 +313,16 @@ void main() {
             server.listen((request) async {
               final path = request.uri.path;
               requests.add(path);
-              if (scenario == 'truncated' && path == '/first.mkv') {
+              if (path == '/first.mkv') firstRequests++;
+              if ((scenario == 'stalledLoad' ||
+                          scenario == 'stalledAutoSkip') &&
+                      path == '/first.mkv' ||
+                  scenario == 'stalledSwitch' && path == '/second.mkv') {
+                return;
+              }
+              if ((scenario == 'truncated' ||
+                      scenario == 'stalledBody' && firstRequests == 1) &&
+                  path == '/first.mkv') {
                 final socket = await request.response.detachSocket(
                   writeHeaders: false,
                 );
@@ -309,10 +332,19 @@ void main() {
                 );
                 socket.add(bytes.sublist(0, bytes.length ~/ 2));
                 await socket.flush();
-                await socket.close();
+                if (scenario == 'truncated') {
+                  await socket.close();
+                } else {
+                  heldSockets.add(socket);
+                }
                 return;
               }
-              if (path != '/third.mkv') {
+              final healthy =
+                  path == '/third.mkv' ||
+                  retrySucceeds &&
+                      (path != '/first.mkv' || firstRequests > 1) ||
+                  scenario == 'stalledSwitch' && path == '/first.mkv';
+              if (!healthy) {
                 request.response.statusCode = HttpStatus.serviceUnavailable;
               } else {
                 request.response.contentLength = bytes.length;
@@ -324,14 +356,19 @@ void main() {
               player: PlayerConfig(
                 name: 'MPV',
                 executable: realMpv!,
-                args: const [
+                args: [
                   '--no-config',
                   '--no-ytdl',
                   '--vo=null',
                   '--ao=null',
                   '--force-window=no',
                   '--keep-open=no',
-                  '--cache=no',
+                  if (scenario == 'stalledBody') ...[
+                    '--cache=yes',
+                    '--cache-pause=yes',
+                    '--cache-pause-wait=0.5',
+                  ] else
+                    '--cache=no',
                   '{url}',
                 ],
                 episodeNetworkFailureMode: mode,
@@ -371,7 +408,12 @@ void main() {
                     index: 0,
                     prepare: (version) async =>
                         PreparedVideoItem(entry: entry(version.path)),
-                    activated: (index, _) async => activated.add(index),
+                    activated: (index, _) async {
+                      activated.add(index);
+                      if (!initiallyLoaded.isCompleted) {
+                        initiallyLoaded.complete();
+                      }
+                    },
                   )
                 : null;
             final launch = await player.launch(
@@ -384,9 +426,14 @@ void main() {
               webDavSourceId: profile,
               implicitPlan: plan,
             );
+            if (scenario == 'stalledSwitch') {
+              await initiallyLoaded.future.timeout(const Duration(seconds: 6));
+              expect(await player.selectPlaylistEntry(id, 1), isFalse);
+              expect(player.hasPendingVideo(id), isFalse);
+            }
             await player.waitForExitSync(
               id,
-              timeout: const Duration(seconds: 22),
+              timeout: Duration(seconds: scenario == 'stalledLoad' ? 18 : 38),
             );
             expect(await player.isPlayerRunning(id), isFalse);
             final failure = player.videoExitNetworkFailure(
@@ -397,17 +444,35 @@ void main() {
               previous,
               profileId: profile,
             );
-            if (mode == EpisodeNetworkFailureMode.stop) {
-              expect(requests, {'/first.mkv'});
+            if (mode == EpisodeNetworkFailureMode.stop && !retrySucceeds) {
+              expect(requests, {
+                '/first.mkv',
+                if (scenario == 'stalledSwitch') '/second.mkv',
+              });
               expect(failure?.networkAction, EpisodeNetworkFailureMode.stop);
               expect(events.map((event) => event.stage), [
                 PlaybackRecoveryStage.networkStopped,
               ]);
-              if (scenario == 'stop') {
+              if (scenario != 'truncated') {
                 expect(failure?.positionSeconds, isNull);
-                expect(position?.positionMs, 4321);
-                expect(position?.durationMs, 120000);
-                expect(updates, isEmpty);
+                if (scenario != 'stalledSwitch') {
+                  expect(
+                    position?.positionMs,
+                    scenario == 'stop' ? 4321 : null,
+                  );
+                  expect(
+                    position?.durationMs,
+                    scenario == 'stop' ? 120000 : null,
+                  );
+                  expect(updates, isEmpty);
+                }
+                if (scenario.startsWith('stalled')) {
+                  expect(failure?.error, 'HTTP media load timed out');
+                  expect(
+                    failure?.playlistPos,
+                    scenario == 'stalledSwitch' ? 1 : 0,
+                  );
+                }
                 if (!implicit) {
                   await player.refreshPlaybackStatus(id);
                   expect(events, hasLength(1));
@@ -426,7 +491,27 @@ void main() {
               ]);
               expect(events, isEmpty);
               expect(failure, isNull);
-              if (implicit) expect(activated, [2]);
+              if (retrySucceeds) expect(firstRequests, greaterThanOrEqualTo(2));
+              if (scenario == 'stalledBody') {
+                final journal = await File(
+                  launch.progressFilePath!,
+                ).readAsLines();
+                final firstLoads = journal
+                    .map((line) => jsonDecode(line) as Map)
+                    .where(
+                      (record) =>
+                          record['outcome'] == 'loaded' &&
+                          record['playlist_pos'] == 0,
+                    );
+                expect(firstLoads, hasLength(2));
+              }
+              if (implicit) {
+                if (retrySucceeds) {
+                  expect(activated.toSet(), {0, 1, 2});
+                } else {
+                  expect(activated, [2]);
+                }
+              }
               expect(
                 player.videoExitEofIndex(
                   id,
@@ -440,11 +525,15 @@ void main() {
             expect(recovery.restartedBaseUrls, isEmpty);
           } finally {
             await player?.terminateSession(id);
+            for (final socket in heldSockets) {
+              socket.destroy();
+            }
             await server.close(force: true);
             await progress.close();
             await directory.delete(recursive: true);
           }
         },
+        timeout: const Timeout(Duration(seconds: 55)),
         skip: !Platform.isWindows || realMpv == null,
       );
     }

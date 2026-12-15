@@ -11,6 +11,7 @@ import '../../data/models/media_library_item.dart';
 import '../controllers/film_catalog_controller.dart';
 import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
+import '../playback/playback_request_notice.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
 import '../theme/glass_tokens.dart';
@@ -150,6 +151,7 @@ class _FilmRelationCanvasPageState extends State<FilmRelationCanvasPage> {
   }
 
   Future<void> _play(CanvasWork work) async {
+    showPlaybackRequestNotice(context);
     final catalog = widget.catalog;
     final sources = _sources;
     final available = await catalog.store.resources(

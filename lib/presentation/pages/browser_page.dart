@@ -56,6 +56,7 @@ import '../../data/models/media_entry.dart';
 import '../../data/models/playback_media_info.dart';
 import '../../domain/services/external_player_service.dart';
 import '../../domain/services/playback_startup_trace.dart';
+import '../playback/playback_request_notice.dart';
 import '../../domain/services/audio_player_service.dart';
 import '../../domain/services/iso_playback_service.dart';
 import '../../domain/services/main_feature_analyzer.dart';
@@ -6631,7 +6632,7 @@ class BrowserPageState extends State<BrowserPage> {
     if (await _playerService.isPlayerRunning(history.sessionId)) {
       if (!await _playerService.selectPlaylistEntry(history.sessionId, index) &&
           mounted) {
-        _showLibraryError('无法切换播放集数，请关闭播放器后重试');
+        _showLibraryError('切集未完成，请选择目标集重试');
       }
     } else {
       final target = history.playlistRelativePaths[index];
@@ -7278,7 +7279,7 @@ class BrowserPageState extends State<BrowserPage> {
     }
   }
 
-  void _onFileTap(MediaDirectoryEntry file) {
+  void _onFileTap(MediaDirectoryEntry file, {bool acknowledged = false}) {
     if (file.isSelfEntry) {
       // 「返回上级」条目：回到上级目录（根目录时无操作）。
       if (_crumbs.isEmpty) return;
@@ -7286,6 +7287,7 @@ class BrowserPageState extends State<BrowserPage> {
     } else if (file.isDirectory) {
       _enterDirectory(file);
     } else if (file.isIso) {
+      if (!acknowledged) showPlaybackRequestNotice(context);
       if (_isLocal) {
         unawaited(
           _playLocalDisc(
@@ -7297,14 +7299,17 @@ class BrowserPageState extends State<BrowserPage> {
         unawaited(_playIso(file as WebDavFile));
       }
     } else if (file.isAudio) {
+      if (!acknowledged) showPlaybackRequestNotice(context);
       unawaited(_playAudio(file));
     } else if (_isLocal ? file.isVideo : file.isPlayable) {
+      if (!acknowledged) showPlaybackRequestNotice(context);
       unawaited(_playVideo(file));
     }
     // 其他文件：暂无操作（可后续扩展下载/预览）。
   }
 
   Future<void> _openIndexEntry(OpenListIndexEntry entry) async {
+    if (!entry.isDirectory) showPlaybackRequestNotice(context);
     final destination = entry.isDirectory ? entry.path : entry.parent;
     _changeDirectoryScrollScope(() {
       _directorySearchController.clear();
@@ -7320,7 +7325,7 @@ class BrowserPageState extends State<BrowserPage> {
       _showLibraryError('索引条目已失效，请更新索引后重试');
       return;
     }
-    _onFileTap(file);
+    _onFileTap(file, acknowledged: true);
   }
 
   // ── UI ───────────────────────────────────────────────────────
@@ -7589,9 +7594,13 @@ class BrowserPageState extends State<BrowserPage> {
       title = '继续播放本地蓝光：${record.item.name}';
       icon = SPIcons.play;
       tooltip = '继续播放';
-      onPressed = record.item.sourceId != _sourceId
-          ? () => _openLibraryItem(record.item)
-          : () => _playLocalDisc(
+      onPressed = () {
+        showPlaybackRequestNotice(context);
+        if (record.item.sourceId != _sourceId) {
+          unawaited(_openLibraryItem(record.item));
+        } else {
+          unawaited(
+            _playLocalDisc(
               relativePath:
                   record.localDiscSession?.relativePath ??
                   (_isRootLocalDiscItem(record.item)
@@ -7599,7 +7608,10 @@ class BrowserPageState extends State<BrowserPage> {
                       : record.item.targetPath),
               displayName: record.item.name,
               continueRecord: record,
-            );
+            ),
+          );
+        }
+      };
     }
     final details = <String>[
       record.item.normalizedParentPath.isEmpty
@@ -7692,7 +7704,10 @@ class BrowserPageState extends State<BrowserPage> {
       title = '继续播放音频：${history.fileName}';
       icon = SPIcons.play;
       tooltip = '继续播放';
-      onPressed = () => _resumeAudioPlaybackSession(session);
+      onPressed = () {
+        showPlaybackRequestNotice(context);
+        unawaited(_resumeAudioPlaybackSession(session));
+      };
     }
 
     return PlaybackBar(
@@ -7781,7 +7796,10 @@ class BrowserPageState extends State<BrowserPage> {
       title = '继续播放：${history.fileName}';
       icon = SPIcons.play;
       tooltip = '继续播放';
-      onPressed = () => _resumePlaybackSession(session);
+      onPressed = () {
+        showPlaybackRequestNotice(context);
+        unawaited(_resumePlaybackSession(session));
+      };
     }
 
     return PlaybackBar(
@@ -7865,7 +7883,10 @@ class BrowserPageState extends State<BrowserPage> {
       title = '继续播放 ISO：${history.fileName}';
       icon = SPIcons.play;
       tooltip = '继续播放';
-      onPressed = () => _resumePlaybackSession(session);
+      onPressed = () {
+        showPlaybackRequestNotice(context);
+        unawaited(_resumePlaybackSession(session));
+      };
     }
 
     return PlaybackBar(
@@ -8055,13 +8076,21 @@ class BrowserPageState extends State<BrowserPage> {
           trailing: FilledButton.icon(
             onPressed: _preparingBdmv
                 ? null
-                : remoteBdmv
-                ? () => _playRemoteBdmv(_currentPath)
-                : () => _playLocalDisc(
-                    relativePath: _currentPath,
-                    displayName:
-                        _crumbs.lastOrNull ?? widget.localRoot!.displayName,
-                  ),
+                : () {
+                    showPlaybackRequestNotice(context);
+                    if (remoteBdmv) {
+                      unawaited(_playRemoteBdmv(_currentPath));
+                    } else {
+                      unawaited(
+                        _playLocalDisc(
+                          relativePath: _currentPath,
+                          displayName:
+                              _crumbs.lastOrNull ??
+                              widget.localRoot!.displayName,
+                        ),
+                      );
+                    }
+                  },
             icon: const Icon(SPIcons.play),
             label: AppText(_preparingBdmv ? '正在读取 BDMV 目录' : '选择播放方式'),
           ),

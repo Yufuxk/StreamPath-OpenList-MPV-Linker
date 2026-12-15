@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -14,6 +15,38 @@ import 'package:streampath/presentation/state/app_state.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('播放控制无响应时窗口关闭仍按总预算返回', (tester) async {
+    var stall = false;
+    final probe = Completer<PlayerProcessLookupResult>();
+    final fixture = (await tester.runAsync(
+      () => _ClosedQueueFixture.create(
+        stalePipe: true,
+        snapshotLoader: (_) => stall
+            ? probe.future
+            : Future.value(const PlayerProcessLookupResult.notFound()),
+      ),
+    ))!;
+    try {
+      stall = true;
+      var approved = false;
+      final closing = fixture.app.prepareForWindowClose().then(
+        (_) => approved = true,
+      );
+      await tester.pump(const Duration(milliseconds: 4999));
+      expect(approved, isFalse);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(approved, isTrue);
+      await closing;
+      expect(probe.isCompleted, isFalse);
+    } finally {
+      probe.complete(const PlayerProcessLookupResult.notFound());
+      await tester.runAsync(() async {
+        await fixture.app.prepareForClose();
+        await fixture.close();
+      });
+    }
+  });
 
   test('关闭等待保留已结束的滚动队列，不向空 IPC 发送消息', () async {
     final fixture = await _ClosedQueueFixture.create();

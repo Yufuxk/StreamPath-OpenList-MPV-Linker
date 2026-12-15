@@ -249,6 +249,7 @@ class _ImplicitQueueEntry {
   final String catalogPath, url, playlist;
   final List<int> initialIds;
   final bool checkBeforeLoad;
+  final loaded = Completer<bool>();
   int? entryId;
 
   Map<String, dynamic> toJson() => {
@@ -2859,7 +2860,9 @@ class ExternalPlayerService {
         _emitPlaybackRecovery(
           runtime,
           PlaybackRecoveryStage.networkStopped,
-          '网络连接异常，播放已停止',
+          runtime.exitNetworkFailure!.error.startsWith('HTTP media')
+              ? '网络播放超时，可从播放栏重试当前集'
+              : '网络连接异常，播放已停止',
         );
       }
     }
@@ -3967,8 +3970,9 @@ class ExternalPlayerService {
               )) {
             continue;
           }
-          if (record['outcome'] == 'loading' && queued != null) {
-            if (!await _allowQueuedVideo(runtime, queued, record)) {
+          if (record['outcome'] == 'loading' &&
+              queued?.checkBeforeLoad == true) {
+            if (!await _allowQueuedVideo(runtime, queued!, record)) {
               if (_queueControlEnabled &&
                   identical(runtime.queueEntries[generation], queued)) {
                 await _selectImplicitEntry(runtime, index, retry: true);
@@ -3986,6 +3990,9 @@ class ExternalPlayerService {
             plan.index = index;
             runtime.currentPlaylistPos = index;
             runtime.pendingQueueIndex = null;
+            if (queued != null && !queued.loaded.isCompleted) {
+              queued.loaded.complete(true);
+            }
             await plan.activated(index, plan.selected[index]!);
             if (runtime.rollingQueue) await _trimImplicitWindow(runtime);
             unawaited(_prepareFollowingVideo(runtime, index));
@@ -4027,7 +4034,15 @@ class ExternalPlayerService {
               return;
             }
           } else if (record['outcome'] == 'position') {
-            if (record['network_action'] == 'stop') return;
+            if (record['network_action'] != null &&
+                queued != null &&
+                !queued.loaded.isCompleted) {
+              queued.loaded.complete(false);
+            }
+            if (record['network_action'] == 'stop') {
+              runtime.pendingQueueIndex = null;
+              return;
+            }
             if (record['network_action'] == 'autoSkip') {
               await _reportJournalProgress(runtime, record);
               while (runtime.queueWindowBusy && _queueControlEnabled) {
@@ -5279,7 +5294,28 @@ class ExternalPlayerService {
       return false;
     }
     if (runtime.implicitPlan != null) {
-      return _selectImplicitEntry(runtime, index, versionPath: versionPath);
+      if (!await _selectImplicitEntry(
+        runtime,
+        index,
+        versionPath: versionPath,
+      )) {
+        return false;
+      }
+      final queued = runtime.queueEntries[runtime.queueGeneration];
+      if (queued == null ||
+          queued.index != index ||
+          !['http', 'https'].contains(Uri.tryParse(queued.url)?.scheme)) {
+        return true;
+      }
+      return queued.loaded.future.timeout(
+        const Duration(seconds: 16),
+        onTimeout: () {
+          if (runtime.queueGeneration == queued.generation) {
+            runtime.pendingQueueIndex = null;
+          }
+          return false;
+        },
+      );
     }
     if (runtime.queueFilePath != null) return false;
     final controller = MpvSessionController(pipeName: runtime.ipcPipeName!);

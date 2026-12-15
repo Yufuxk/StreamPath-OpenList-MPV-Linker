@@ -10,6 +10,7 @@ import '../../data/models/media_library_item.dart';
 import '../../data/models/film_catalog_item.dart';
 import '../../data/models/film_fast_task.dart';
 import '../../domain/services/external_player_service.dart';
+import '../playback/playback_request_notice.dart';
 import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
 import '../state/app_state.dart';
@@ -343,8 +344,10 @@ class _AppShellPageState extends State<AppShellPage>
           _filmShellKey.currentState!.continuePlaying(record),
       onContinueMenu: (record, position) =>
           _filmShellKey.currentState!.showPlaybackMenu(record, position),
-      onOpenLegacyItem: (item) =>
-          _openItem(item.sourceId, item.parentPath, libraryItem: item),
+      onOpenLegacyItem: (item) {
+        if (item.kind.isMedia) showPlaybackRequestNotice(context);
+        unawaited(_openItem(item.sourceId, item.parentPath, libraryItem: item));
+      },
     ),
     _Section.films => FilmLibraryShell(
       key: _filmShellKey,

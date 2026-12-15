@@ -42,6 +42,7 @@ import '../../data/models/media_source.dart';
 import '../controllers/film_catalog_controller.dart';
 import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
+import '../playback/playback_request_notice.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_dialog.dart';
@@ -109,6 +110,7 @@ Future<void> playRecommendedFilmWork(
   required Future<void> Function(MediaLibraryItem) onOpenItem,
   bool verified = false,
 }) async {
+  showPlaybackRequestNotice(context);
   try {
     final resources = await catalog.store.resources(
       workId: work.id,
@@ -995,6 +997,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
       await _openVersionItem(resource.playbackItem);
       return;
     }
+    showPlaybackRequestNotice(context);
     final app = context.read<AppState>();
     var selected = resource;
     for (final version in _resources.where(
