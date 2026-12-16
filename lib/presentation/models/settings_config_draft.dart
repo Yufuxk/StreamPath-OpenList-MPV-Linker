@@ -269,7 +269,7 @@ class SettingsConfigDraft {
         .toString();
   }
 
-  PlayerConfig buildPlayerConfig() => PlayerConfig(
+  PlayerConfig buildPlayerConfig({bool? audioInjection}) => PlayerConfig(
     name: nameController.text.trim().isEmpty
         ? '外部播放器'
         : nameController.text.trim(),
@@ -309,7 +309,8 @@ class SettingsConfigDraft {
     scanSpecialSiblingFolders: scanSpecialSiblingFolders,
     sharePlaylistFonts: sharePlaylistFonts,
     webDavFontCacheEnabled: webDavFontCacheEnabled,
-    externalAudioInjectionEnabled: externalAudioInjectionEnabled,
+    externalAudioInjectionEnabled:
+        audioInjection ?? externalAudioInjectionEnabled,
     videoPlaylistMode: videoPlaylistMode,
     episodeNetworkFailureMode: episodeNetworkFailureMode,
     videoPlaylistSimpleNaming: videoPlaylistSimpleNaming,

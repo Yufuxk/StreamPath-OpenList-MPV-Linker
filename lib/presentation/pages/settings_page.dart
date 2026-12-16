@@ -296,6 +296,8 @@ class SettingsPageState extends State<SettingsPage> {
   set _language(AppLanguage value) => _draft.language = value;
   late SettingsSection _selectedSection;
   bool _loaded = false;
+  late StreamPathConfig _draftBase;
+  late AppearanceConfig _draftBaseAppearance;
   bool _saving = false;
   bool _resettingSettings = false;
   bool _clearingCache = false;
@@ -357,6 +359,8 @@ class SettingsPageState extends State<SettingsPage> {
           CacheExpirationConfig.defaults();
       if (!mounted) return false;
       setState(() {
+        _draftBase = fullConfig;
+        _draftBaseAppearance = appearance;
         _draft.loadFrom(
           fullConfig: fullConfig,
           appearance: appearance,
@@ -405,16 +409,28 @@ class SettingsPageState extends State<SettingsPage> {
     if (!(_formKeys[_selectedSection]?.currentState?.validate() ?? false)) {
       return;
     }
-    final config = _draft.buildPlayerConfig();
+    final currentConfig = context.read<AppState>().configStore.current;
+    final config = _draft.buildPlayerConfig(
+      audioInjection:
+          _draft.externalAudioInjectionEnabled ==
+              _draftBase.externalAudioInjectionEnabled
+          ? currentConfig.externalAudioInjectionEnabled
+          : _draft.externalAudioInjectionEnabled,
+    );
     final cacheConfig = _draft.buildCachePolicyConfig();
     final intelligenceConfig = _draft.buildIntelligenceConfig();
     final expirationConfig = _draft.buildExpirationConfig();
-    final sidebarAppearance = context
-        .read<AppState>()
-        .configStore
-        .current
-        .appearance;
+    final sidebarAppearance = currentConfig.appearance;
+    final requestedFont =
+        _draft.interfaceFontFamily == _draftBaseAppearance.fontFamily
+        ? sidebarAppearance.fontFamily
+        : _draft.interfaceFontFamily;
     final appearance = _draft.buildAppearanceConfig().copyWith(
+      fontFamily: requestedFont,
+      clearFontFamily: requestedFont == null,
+      accentColor: _draft.accentColor == _draftBaseAppearance.accentColor
+          ? sidebarAppearance.accentColor
+          : _draft.accentColor,
       sidebarMode: sidebarAppearance.sidebarMode,
       sidebarCompact: sidebarAppearance.sidebarCompact,
     );
@@ -443,7 +459,6 @@ class SettingsPageState extends State<SettingsPage> {
           previousAppearance.fontFamily != appearance.fontFamily ||
           previousAppearance.fontWeightOffset != appearance.fontWeightOffset ||
           previousAppearance.accentColor != appearance.accentColor;
-      final currentConfig = appState.configStore.current;
       final profileId = _selectedProfileId ?? ServerProfile.newId();
       final profile = _draft.buildProfile(profileId: profileId);
       final shouldActivate =
@@ -456,7 +471,9 @@ class SettingsPageState extends State<SettingsPage> {
             player: config,
             appearance: appearance,
             mediaLibrary: mediaLibraryConfig,
-            language: _language,
+            language: _language == _draftBase.language
+                ? currentConfig.language
+                : _language,
           );
       final hasCompleteConnection =
           profile.serverUrl.trim().isNotEmpty &&
@@ -474,12 +491,20 @@ class SettingsPageState extends State<SettingsPage> {
           savedConfig = await appState.connectAndActivateProfile(
             profile: profile,
             config: nextConfig,
+            base: currentConfig,
           );
         } else {
-          await appState.configStore.save(nextConfig);
+          await appState.configStore.save(nextConfig, base: currentConfig);
         }
         SettingsPageMemory.selectProfile(profileId);
         appState.applyLanguage(savedConfig.language);
+        _draftBase = savedConfig;
+        _draftBaseAppearance = appearance;
+        _draft.language = savedConfig.language;
+        _draft.interfaceFontFamily = appearance.fontFamily;
+        _draft.accentColor = appearance.accentColor;
+        _draft.externalAudioInjectionEnabled =
+            savedConfig.externalAudioInjectionEnabled;
       } on NetworkException {
         if (appearanceChanged) {
           await appearanceController.apply(previousAppearance);

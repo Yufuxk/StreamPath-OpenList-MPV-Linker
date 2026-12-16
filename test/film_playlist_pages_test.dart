@@ -481,6 +481,66 @@ void main() {
       }
     },
   );
+  testWidgets('CLI catalog commit refreshes an already open playlist', (
+    tester,
+  ) async {
+    final (app, catalog, id, dir, _, progress) = (await tester.runAsync(
+      _fixture,
+    ))!;
+    try {
+      await tester.pumpWidget(
+        _frame(
+          app,
+          FilmPlaylistPage(
+            catalog: catalog,
+            playlistId: id,
+            onPlay: (_, _, {bool loop = false}) async {},
+          ),
+        ),
+      );
+      await pumpUntil(
+        tester,
+        () => find.text('Watch').evaluate().isNotEmpty,
+        reason: 'The existing playlist is visible before the commit.',
+      );
+      await tester.runAsync(() async {
+        final writer = await databaseFactoryFfi.openDatabase(
+          dir.uri.resolve('catalog.db').toFilePath(),
+          options: OpenDatabaseOptions(singleInstance: false),
+        );
+        try {
+          expect(
+            await writer.update(
+              'film_playlists',
+              {'name': 'CLI updated order'},
+              where: 'id=?',
+              whereArgs: [id],
+            ),
+            1,
+          );
+        } finally {
+          await writer.close();
+        }
+      });
+      catalog.store.notifyCliCommit();
+      await pumpUntil(
+        tester,
+        () => find.text('CLI updated order').evaluate().isNotEmpty,
+        reason: 'The open page reloads its snapshot after a CLI commit.',
+      );
+      expect(find.text('Watch'), findsNothing);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _settle(tester);
+      await tester.runAsync(() async {
+        app.dispose();
+        await catalog.close();
+        await progress.close();
+        await dir.delete(recursive: true);
+      });
+    }
+  });
+
   testWidgets('inner cover menu marks and copies only its selected episode', (
     tester,
   ) async {

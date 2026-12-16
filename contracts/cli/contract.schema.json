@@ -1,0 +1,485 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StreamPath CLI v1 envelope and playlist workflow",
+  "$comment": "阶段一契约。其他命令的收发字段由阶段二注册表生成并逐项与命令契约校验。",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/Envelope"
+    },
+    {
+      "$ref": "#/$defs/PlaylistCreatePlan"
+    }
+  ],
+  "$defs": {
+    "Envelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "apiVersion": {
+          "const": "1"
+        },
+        "requestId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "validated",
+            "planned",
+            "accepted",
+            "running",
+            "committed",
+            "rejected",
+            "partial",
+            "unknown"
+          ]
+        },
+        "data": {},
+        "revision": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "commitId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "guiSync": {
+          "$ref": "#/$defs/GuiSync"
+        },
+        "error": {
+          "$ref": "#/$defs/Error"
+        }
+      },
+      "required": [
+        "apiVersion",
+        "requestId",
+        "ok",
+        "status",
+        "data",
+        "revision",
+        "commitId",
+        "warnings",
+        "guiSync"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "ok": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "ok",
+                  "validated",
+                  "planned",
+                  "accepted",
+                  "running",
+                  "committed"
+                ]
+              }
+            },
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          },
+          "else": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "rejected",
+                  "partial",
+                  "unknown"
+                ]
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        }
+      ]
+    },
+    "GuiSync": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "enum": [
+            "applied",
+            "pending",
+            "offline",
+            "not_applicable"
+          ]
+        },
+        "effect": {
+          "enum": [
+            "live",
+            "next_playback",
+            "reconnect_required",
+            "restart_required"
+          ]
+        }
+      },
+      "required": [
+        "state"
+      ]
+    },
+    "Error": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]+$"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "field": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "details": {
+          "type": [
+            "object",
+            "array",
+            "null"
+          ]
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "field",
+        "details",
+        "retryable",
+        "hint"
+      ]
+    },
+    "PlaylistListResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/Envelope"
+        },
+        {
+          "properties": {
+            "ok": {
+              "const": true
+            },
+            "status": {
+              "const": "ok"
+            },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/PlaylistSummary"
+                  }
+                },
+                "page": {
+                  "$ref": "#/$defs/Page"
+                }
+              },
+              "required": [
+                "items",
+                "page"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "PlaylistSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "custom",
+            "server"
+          ]
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "itemCount": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "sourceId",
+        "sourceName",
+        "kind",
+        "readOnly",
+        "itemCount"
+      ]
+    },
+    "Page": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "limit",
+        "hasMore",
+        "nextCursor",
+        "revision"
+      ]
+    },
+    "PlaylistCreatePlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "kind": {
+          "const": "playlist.create"
+        },
+        "baseRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sourceId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "items": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/MovieEntry"
+                  },
+                  {
+                    "$ref": "#/$defs/EpisodeEntry"
+                  },
+                  {
+                    "$ref": "#/$defs/ResourceEntry"
+                  }
+                ]
+              }
+            }
+          },
+          "required": [
+            "name",
+            "sourceId",
+            "items"
+          ]
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "kind",
+        "baseRevision",
+        "payload"
+      ]
+    },
+    "EpisodeEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "episode"
+        },
+        "workIdentity": {
+          "type": "string",
+          "minLength": 1
+        },
+        "season": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "episode": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "versionResourceId": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "note": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Evidence"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "workIdentity",
+        "season",
+        "episode"
+      ]
+    },
+    "MovieEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "movie"
+        },
+        "workIdentity": {
+          "type": "string",
+          "minLength": 1
+        },
+        "versionResourceId": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "note": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Evidence"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "workIdentity"
+      ]
+    },
+    "ResourceEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "resource"
+        },
+        "rootId": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "resourceId": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "note": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Evidence"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "rootId",
+        "resourceId"
+      ]
+    },
+    "Evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://"
+        },
+        "note": {
+          "type": "string"
+        },
+        "checkedAt": {
+          "type": "string",
+          "format": "date"
+        }
+      },
+      "required": [
+        "url"
+      ]
+    }
+  }
+}

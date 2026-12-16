@@ -1,0 +1,522 @@
+use std::{
+    io::{self, Read},
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    catalog::{Page, PageArgs},
+    playlist::{self, Change, Snapshot},
+    protocol::{Error, Response, Result, request_id},
+    store::{Root, read_bounded, revision},
+};
+
+const PLAN_LIMIT: u64 = 1024 * 1024;
+const PLAN_DURATION: i64 = 24 * 60 * 60;
+const HISTORY_COLUMNS: &[(&str, &str)] = &[
+    ("revision", "Revision"),
+    ("commitId", "Commit"),
+    ("kind", "Kind"),
+    ("actor", "Actor"),
+    ("createdAt", "Created"),
+];
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Draft {
+    schema_version: u64,
+    kind: String,
+    base_revision: i64,
+    payload: Value,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Plan {
+    base_revision: i64,
+    root_id: String,
+    expires_at: i64,
+    kind: String,
+    confirm: bool,
+    change: Change,
+}
+
+pub fn read_draft(file: &Path) -> Result<Vec<u8>> {
+    let input = if file.as_os_str() == "-" {
+        let mut bytes = Vec::new();
+        io::stdin()
+            .lock()
+            .take(PLAN_LIMIT + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > PLAN_LIMIT {
+            return Err(Error::invalid("file", "The plan exceeds the input limit."));
+        }
+        bytes
+    } else {
+        read_bounded(file, PLAN_LIMIT)?
+    };
+    Ok(input)
+}
+
+pub fn make(root: &Root, timeout: Duration, input: &[u8], dry_run: bool) -> Result<Response> {
+    let bytes = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
+    if bytes.len() as u64 > PLAN_LIMIT {
+        return Err(Error::invalid("file", "The plan exceeds the input limit."));
+    }
+    let draft: Draft = serde_json::from_slice(bytes)
+        .map_err(|_| Error::invalid("file", "The file does not conform to the CLI plan schema."))?;
+    if draft.schema_version != 1 || !draft.kind.starts_with("playlist.") {
+        return Err(Error::new(
+            "UNSUPPORTED",
+            2,
+            "The selected plan schema or kind is not supported by this command.",
+        ));
+    }
+    let build = |db: &Connection| -> Result<Plan> {
+        verify_revision(db, draft.base_revision)?;
+        let change =
+            playlist::prepare(db, &draft.kind, draft.payload, now()?.saturating_mul(1000))?;
+        Ok(Plan {
+            base_revision: draft.base_revision,
+            root_id: instance_id(root)?,
+            expires_at: now()? + PLAN_DURATION,
+            confirm: draft.kind == "playlist.delete",
+            kind: draft.kind,
+            change,
+        })
+    };
+    save_or_preview(root, timeout, dry_run, build)
+}
+
+pub fn revert(root: &Root, timeout: Duration, commit: &str, dry_run: bool) -> Result<Response> {
+    save_or_preview(root, timeout, dry_run, |db| {
+        let current = current_revision(db)?;
+        let commit = get_record(db, "commit_id", commit)?
+            .ok_or_else(|| Error::not_found("The commit does not exist."))?;
+        let kind = commit["kind"].as_str().unwrap_or_default();
+        if !kind.starts_with("playlist.") && kind != "history.revert" {
+            return Err(Error::new(
+                "UNSUPPORTED",
+                2,
+                "This commit has no supported semantic inverse.",
+            ));
+        }
+        let playlist_id = commit
+            .pointer("/result/playlistId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::integrity("The commit has no playlist ID."))?;
+        let parse = |field: &str| {
+            serde_json::from_value::<Option<Snapshot>>(commit[field].clone())
+                .map_err(|_| Error::integrity("A stored commit has an invalid playlist snapshot."))
+        };
+        let change = Change::reverse(playlist_id.to_owned(), parse("before")?, parse("after")?);
+        change.verify(db)?;
+        Ok(Plan {
+            base_revision: current,
+            root_id: instance_id(root)?,
+            expires_at: now()? + PLAN_DURATION,
+            kind: "history.revert".to_owned(),
+            confirm: change.after.is_none(),
+            change,
+        })
+    })
+}
+
+fn save_or_preview(
+    root: &Root,
+    timeout: Duration,
+    dry_run: bool,
+    build: impl FnOnce(&Connection) -> Result<Plan>,
+) -> Result<Response> {
+    if dry_run {
+        let mut db = root.catalog(timeout)?;
+        let db = db.transaction()?;
+        let plan = build(&db)?;
+        return Ok(plan_response(None, &plan, None, "validated"));
+    }
+    let (_owner, mut db) = root.writable_catalog(timeout)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let plan = build(&tx)?;
+    let plan_id = request_id(None)?;
+    let body = encode(&plan)?;
+    let created = now()?;
+    tx.execute(
+        "INSERT INTO cli_plans (plan_id,kind,body_json,created_at,expires_at) VALUES (?,?,?,?,?)",
+        params![plan_id, plan.kind, body, created, plan.expires_at],
+    )?;
+    tx.commit()?;
+    Ok(plan_response(
+        Some(&plan_id),
+        &plan,
+        Some(&digest(&body)),
+        "planned",
+    ))
+}
+
+fn plan_response(
+    id: Option<&str>,
+    plan: &Plan,
+    hash: Option<&str>,
+    status: &'static str,
+) -> Response {
+    Response {
+        status,
+        revision: Some(plan.base_revision),
+        ..Response::item(json!({
+            "planId":id,"kind":plan.kind,"rootId":plan.root_id,"expiresAtEpochSeconds":plan.expires_at,
+            "confirmationDigest":if plan.confirm { hash } else { None },
+            "requiresConfirmation":plan.confirm,"impact":plan.change.overview()
+        }))
+    }
+}
+
+pub fn plan(root: &Root, timeout: Duration, id: &str) -> Result<Response> {
+    let db = root.catalog(timeout)?;
+    current_revision(&db)?;
+    let (plan, body, applied) = load(&db, id)?;
+    let mut result = plan_response(Some(id), &plan, Some(&digest(&body)), "planned");
+    result.data["appliedRevision"] = json!(applied);
+    Ok(result)
+}
+
+pub fn apply(
+    root: &Root,
+    timeout: Duration,
+    id: &str,
+    confirm: Option<&str>,
+    request: &str,
+) -> Result<Response> {
+    let (_owner, mut db) = root.writable_catalog(timeout)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (plan, body, applied) = load(&tx, id)?;
+    let plan_hash = digest(&body);
+    let input_hash = digest(&format!("{id}:{plan_hash}"));
+    if let Some(receipt) = get_record(&tx, "request_id", request)? {
+        if receipt["inputHash"] != input_hash {
+            return Err(Error::new(
+                "IDEMPOTENCY_CONFLICT",
+                4,
+                "The request ID was already used for a different input.",
+            ));
+        }
+        return committed(receipt);
+    }
+    if let Some(applied) = applied {
+        let receipt = get_revision(&tx, applied)?
+            .ok_or_else(|| Error::integrity("An applied plan has no commit."))?;
+        return committed(receipt);
+    }
+    if plan.root_id != instance_id(root)? || now()? >= plan.expires_at {
+        return Err(Error::new(
+            "CONFLICT",
+            4,
+            "The plan expired or belongs to another data root.",
+        ));
+    }
+    if plan.confirm && confirm != Some(&plan_hash) {
+        return Err(Error::new(
+            "CONFIRMATION_REQUIRED",
+            7,
+            "Confirm this plan using its confirmation digest.",
+        )
+        .with_hint("Review the details with plan get before applying."));
+    }
+    verify_revision(&tx, plan.base_revision)?;
+    tx.execute("UPDATE cli_state SET observe_external=0 WHERE id=1", [])?;
+    let result = plan.change.apply(&tx)?;
+    let next = plan
+        .base_revision
+        .checked_add(1)
+        .ok_or_else(|| Error::integrity("The catalog revision is exhausted."))?;
+    let commit_id = request_id(None)?;
+    tx.execute(
+        "UPDATE cli_state SET revision=?, observe_external=1 WHERE id=1",
+        [next],
+    )?;
+    tx.execute(
+        "INSERT INTO cli_commits
+          (revision,commit_id,request_id,input_hash,actor,kind,before_json,after_json,result_json)
+         VALUES (?,?,?,?,'cli',?,?,?,?)",
+        params![
+            next,
+            commit_id,
+            request,
+            input_hash,
+            plan.kind,
+            encode(&plan.change.before)?,
+            encode(&plan.change.after)?,
+            encode(&result)?
+        ],
+    )?;
+    tx.execute(
+        "UPDATE cli_plans SET result_revision=? WHERE plan_id=?",
+        params![next, id],
+    )?;
+    tx.commit()?;
+    Ok(Response {
+        revision: Some(next),
+        commit_id: Some(commit_id),
+        status: "committed",
+        gui_sync: "offline",
+        ..Response::item(result)
+    })
+}
+
+fn committed(receipt: Value) -> Result<Response> {
+    let revision = receipt["revision"]
+        .as_i64()
+        .ok_or_else(|| Error::integrity("A commit has no revision."))?;
+    let id = receipt["commitId"]
+        .as_str()
+        .ok_or_else(|| Error::integrity("A commit has no ID."))?;
+    Ok(Response {
+        revision: Some(revision),
+        commit_id: Some(id.to_owned()),
+        status: "committed",
+        gui_sync: "offline",
+        ..Response::item(receipt["result"].clone())
+    })
+}
+
+pub fn status(root: &Root, timeout: Duration) -> Result<Response> {
+    let db = root.catalog(timeout)?;
+    let current = revision(&db)?;
+    let commit = if current.is_some_and(|value| value > 0) {
+        get_revision(&db, current.unwrap())?
+            .and_then(|record| record["commitId"].as_str().map(str::to_owned))
+    } else {
+        None
+    };
+    Ok(Response {
+        revision: current,
+        commit_id: commit,
+        ..Response::item(
+            json!({"dataRoot":root.display(),"revision":current,"coordinated":current.is_some()}),
+        )
+    })
+}
+
+pub fn log(root: &Root, timeout: Duration, args: &PageArgs) -> Result<Response> {
+    let mut db = root.catalog(timeout)?;
+    let db = db.transaction()?;
+    current_revision(&db)?;
+    let page = Page::start(root, &db, "history log", Value::Null, args)?;
+    let mut query = db.prepare(
+        "SELECT revision,commit_id,request_id,kind,actor,created_at FROM cli_commits
+         WHERE (?1=0 OR revision<?1) ORDER BY revision DESC LIMIT ?2",
+    )?;
+    let items=query.query_map(params![page.after_id()?,page.limit()],|row|Ok(json!({
+        "revision":row.get::<_,i64>(0)?,"commitId":row.get::<_,String>(1)?,"requestId":row.get::<_,String>(2)?,
+        "kind":row.get::<_,String>(3)?,"actor":row.get::<_,String>(4)?,"createdAt":row.get::<_,String>(5)?,
+    })))?.collect::<rusqlite::Result<_>>()?;
+    page.finish(items, "revision", HISTORY_COLUMNS)
+}
+
+pub fn show(root: &Root, timeout: Duration, id: &str, by_request: bool) -> Result<Response> {
+    let db = root.catalog(timeout)?;
+    current_revision(&db)?;
+    let key = if by_request {
+        "request_id"
+    } else {
+        "commit_id"
+    };
+    let mut data = get_record(&db, key, id)?
+        .ok_or_else(|| Error::not_found("No matching commit has been recorded."))?;
+    data.as_object_mut()
+        .expect("Commit data is an object.")
+        .remove("inputHash");
+    Ok(Response {
+        revision: data["revision"].as_i64(),
+        commit_id: data["commitId"].as_str().map(str::to_owned),
+        ..Response::item(data)
+    })
+}
+
+pub fn diff(
+    root: &Root,
+    timeout: Duration,
+    from: &str,
+    to: &str,
+    args: &PageArgs,
+) -> Result<Response> {
+    let mut db = root.catalog(timeout)?;
+    let db = db.transaction()?;
+    current_revision(&db)?;
+    let start = get_record(&db, "commit_id", from)?
+        .ok_or_else(|| Error::not_found("The starting commit does not exist."))?;
+    let end = get_record(&db, "commit_id", to)?
+        .ok_or_else(|| Error::not_found("The ending commit does not exist."))?;
+    let start = start["revision"]
+        .as_i64()
+        .ok_or_else(|| Error::integrity("A commit has no revision."))?;
+    let end = end["revision"]
+        .as_i64()
+        .ok_or_else(|| Error::integrity("A commit has no revision."))?;
+    if start > end {
+        return Err(Error::invalid(
+            "from",
+            "The starting commit must precede the ending commit.",
+        ));
+    }
+    let page = Page::start(
+        root,
+        &db,
+        "history diff",
+        json!({"from":from,"to":to}),
+        args,
+    )?;
+    let mut query=db.prepare(
+        "SELECT revision,commit_id,request_id,input_hash,kind,actor,created_at,before_json,after_json,result_json
+         FROM cli_commits WHERE revision>? AND revision<=? ORDER BY revision LIMIT ?"
+    )?;
+    let raw = query
+        .query_map(
+            params![page.after_id()?.max(start), end, page.limit()],
+            raw_receipt,
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let items = raw
+        .into_iter()
+        .map(|record| {
+            let mut decoded = record.decode()?;
+            decoded
+                .as_object_mut()
+                .expect("Commit data is an object.")
+                .remove("inputHash");
+            Ok(decoded)
+        })
+        .collect::<Result<_>>()?;
+    page.finish(items, "revision", HISTORY_COLUMNS)
+}
+
+fn current_revision(db: &Connection) -> Result<i64> {
+    revision(db)?.ok_or_else(|| {
+        Error::new(
+            "ADOPTION_REQUIRED",
+            8,
+            "The legacy catalog has no CLI revision history.",
+        )
+    })
+}
+
+fn verify_revision(db: &Connection, expected: i64) -> Result<()> {
+    let actual = current_revision(db)?;
+    if actual != expected {
+        return Err(Error::new(
+            "CONFLICT",
+            4,
+            "The data revision changed. Review a fresh plan.",
+        )
+        .with_details(json!({"expectedRevision":expected,"actualRevision":actual})));
+    }
+    Ok(())
+}
+
+fn instance_id(root: &Root) -> Result<String> {
+    Ok(root.marker()?["rootId"]
+        .as_str()
+        .ok_or_else(|| Error::integrity("The instance marker has no root ID."))?
+        .to_owned())
+}
+
+fn load(db: &Connection, id: &str) -> Result<(Plan, String, Option<i64>)> {
+    let (body, applied): (String, Option<i64>) = db
+        .query_row(
+            "SELECT body_json,result_revision FROM cli_plans WHERE plan_id=? AND (kind LIKE 'playlist.%' OR kind='history.revert')",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| Error::not_found("The plan does not exist."))?;
+    let plan =
+        serde_json::from_str(&body).map_err(|_| Error::integrity("A stored plan is invalid."))?;
+    Ok((plan, body, applied))
+}
+
+struct RawReceipt {
+    revision: i64,
+    commit: String,
+    request: String,
+    hash: String,
+    kind: String,
+    actor: String,
+    created: String,
+    before: String,
+    after: String,
+    result: String,
+}
+
+fn raw_receipt(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawReceipt> {
+    Ok(RawReceipt {
+        revision: row.get(0)?,
+        commit: row.get(1)?,
+        request: row.get(2)?,
+        hash: row.get(3)?,
+        kind: row.get(4)?,
+        actor: row.get(5)?,
+        created: row.get(6)?,
+        before: row.get(7)?,
+        after: row.get(8)?,
+        result: row.get(9)?,
+    })
+}
+
+impl RawReceipt {
+    fn decode(self) -> Result<Value> {
+        let parse = |value: &str| {
+            serde_json::from_str::<Value>(value)
+                .map_err(|_| Error::integrity("A commit contains invalid JSON."))
+        };
+        Ok(json!({
+            "revision":self.revision,"commitId":self.commit,"requestId":self.request,"inputHash":self.hash,
+            "kind":self.kind,"actor":self.actor,"createdAt":self.created,
+            "before":parse(&self.before)?,"after":parse(&self.after)?,"result":parse(&self.result)?,
+        }))
+    }
+}
+
+const COMMIT_SELECT: &str = "SELECT revision,commit_id,request_id,input_hash,kind,actor,created_at,before_json,after_json,result_json FROM cli_commits";
+
+fn get_record(db: &Connection, field: &str, key: &str) -> Result<Option<Value>> {
+    let condition = match field {
+        "commit_id" => " WHERE commit_id=?",
+        "request_id" => " WHERE request_id=?",
+        _ => unreachable!("Internal commit lookup uses a fixed field"),
+    };
+    db.query_row(&format!("{COMMIT_SELECT}{condition}"), [key], raw_receipt)
+        .optional()?
+        .map(RawReceipt::decode)
+        .transpose()
+}
+
+fn get_revision(db: &Connection, revision: i64) -> Result<Option<Value>> {
+    db.query_row(
+        &format!("{COMMIT_SELECT} WHERE revision=?"),
+        [revision],
+        raw_receipt,
+    )
+    .optional()?
+    .map(RawReceipt::decode)
+    .transpose()
+}
+
+fn encode(value: &impl Serialize) -> Result<String> {
+    serde_json::to_string(value).map_err(|_| Error::integrity("Could not serialize the change."))
+}
+
+fn digest(value: &str) -> String {
+    format!("{:x}", Sha256::digest(value.as_bytes()))
+}
+
+fn now() -> Result<i64> {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::new("INTERNAL_ERROR", 1, "The system clock is out of range."))?
+        .as_secs();
+    i64::try_from(seconds)
+        .map_err(|_| Error::new("INTERNAL_ERROR", 1, "The system clock is out of range."))
+}

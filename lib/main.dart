@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 
 import 'core/utils/app_paths.dart';
+import 'core/utils/cli_data_lease.dart';
 import 'core/utils/clipboard_history_fix.dart';
 import 'data/local/stream_path_config_store.dart';
 import 'data/local/directory_cache.dart';
@@ -19,6 +20,7 @@ import 'data/local/audio_playback_history_store.dart';
 import 'data/local/playback_progress_db.dart';
 import 'data/local/media_library_store.dart';
 import 'data/models/app_language.dart';
+import 'data/models/server_profile.dart';
 import 'domain/services/cache_cleanup_service.dart';
 import 'domain/services/app_update_service.dart';
 import 'domain/services/iso_playback_service.dart';
@@ -49,12 +51,32 @@ import 'presentation/widgets/startup_overlay.dart';
 /// StreamPath 应用入口。
 ///
 /// 先迁移数据布局，再并行初始化缓存、进度、配置和历史，最后进入 UI。
-Future<void> main() async {
+Future<void> main(List<String> arguments) async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  final dataDirectory = await AppPaths.dataDirectory();
+  if (Platform.isWindows) {
+    try {
+      await CliDataLease.holdForProcess(
+        dataDirectory,
+        adoptionId: arguments.contains('--enable-cli')
+            ? ServerProfile.newId()
+            : null,
+      );
+    } on FileSystemException catch (error) {
+      stderr.writeln(
+        'Could not acquire the StreamPath data root: ${error.message}',
+      );
+      exit(5);
+    } on FormatException catch (error) {
+      stderr.writeln(error.message);
+      exit(8);
+    }
+  }
 
   // 数据迁移必须早于任何日志或数据库写入。
   await AppPaths.migrateLegacyLayout();
-  await FilmLibraryTransfer.recover(await AppPaths.dataDirectory());
+  await FilmLibraryTransfer.recover(dataDirectory);
   final shaderWarmUp = Platform.isWindows
       ? warmFilmShaders()
       : Future<void>.value();
@@ -337,6 +359,8 @@ class _StreamPathAppState extends State<StreamPathApp> {
   bool get autoConnect => widget.autoConnect;
   AppUpdateService? get updates => widget.updates;
   MpvPlaybackNavigation? _mpvNavigation;
+  Timer? _cliRevisionPoll;
+  bool _cliRefreshing = false;
 
   @override
   void initState() {
@@ -345,10 +369,68 @@ class _StreamPathAppState extends State<StreamPathApp> {
     if (coordinator != null) {
       _mpvNavigation = MpvPlaybackNavigation(coordinator);
     }
+    if (CliDataLease.bridge != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_startCliBridge());
+      });
+    }
+  }
+
+  Future<void> _startCliBridge() async {
+    final bridge = CliDataLease.bridge!;
+    try {
+      final catalog = await appState.getFilmCatalogStore();
+      if (!mounted) return;
+      if (!bridge.start()) {
+        debugPrint('Could not start the StreamPath CLI bridge.');
+        return;
+      }
+      var seen = 0;
+      var seenConfig = 0;
+      _cliRevisionPoll = Timer.periodic(const Duration(milliseconds: 250), (
+        _,
+      ) async {
+        final revision = bridge.revision;
+        final configRevision = bridge.configRevision;
+        if (_cliRefreshing ||
+            (revision <= seen && configRevision <= seenConfig)) {
+          return;
+        }
+        _cliRefreshing = true;
+        try {
+          final config = await appState.configStore.reloadCliCommit();
+          if (!mounted) return;
+          if (config != null) {
+            final appearance = config.appearance;
+            await appearanceController.apply(
+              appearanceController.config.copyWith(
+                fontFamily: appearance.fontFamily,
+                clearFontFamily: appearance.fontFamily == null,
+                accentColor: appearance.accentColor,
+              ),
+            );
+            if (!mounted) return;
+            appState.refreshCliConfig();
+          }
+          catalog.notifyCliCommit();
+          seen = revision;
+          seenConfig = configRevision;
+        } on Exception catch (error) {
+          debugPrint(
+            'Could not refresh a StreamPath CLI commit: ${error.runtimeType}',
+          );
+        } finally {
+          _cliRefreshing = false;
+        }
+      });
+    } on Exception catch (error) {
+      debugPrint('Could not start the StreamPath CLI bridge: $error');
+    }
   }
 
   @override
   void dispose() {
+    _cliRevisionPoll?.cancel();
     _mpvNavigation?.dispose();
     super.dispose();
   }

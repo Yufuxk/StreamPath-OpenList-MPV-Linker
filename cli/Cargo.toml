@@ -1,0 +1,40 @@
+[package]
+name = "streampath-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+default-run = "stream-path"
+
+[lib]
+name = "streampath_cli"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "stream-path"
+path = "src/main.rs"
+
+[[bin]]
+name = "spc"
+path = "src/spc.rs"
+
+[dependencies]
+base64 = "=0.22.1"
+clap = { version = "=4.6.10", features = ["derive"] }
+clap_complete = "=4.6.12"
+getrandom = "=0.2.17"
+percent-encoding = "=2.3.2"
+quick-xml = { version = "=0.42.0", features = ["serialize"] }
+reqwest = { version = "=0.12.28", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
+rusqlite = { version = "=0.44.0", features = ["bundled", "backup"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "=1.0.157"
+sha2 = "0.10"
+unicode-width = "=0.2.2"
+url = "=2.5.9"
+zip = { version = "=9.9.0", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
+
+[profile.release]
+strip = "symbols"

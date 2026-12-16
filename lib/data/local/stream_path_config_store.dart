@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../core/constants.dart';
 import '../../core/errors/app_exception.dart';
 import '../../core/utils/app_paths.dart';
+import '../../core/utils/cli_data_lease.dart';
 import '../models/connection_config.dart';
 import '../models/openlist_recovery_config.dart';
 import '../models/openlist_index_config.dart';
@@ -56,6 +57,7 @@ class StreamPathConfigStore {
   ConfigMigrationRecord? _lastMigration;
   String? _lastLoadIssue;
   bool _futureSchemaDetected = false;
+  int _cliConfigRevision = 0;
   final Set<String> _missingCredentialProfileIds = {};
 
   static final Map<String, ProfileSecrets> _testSecrets = {};
@@ -374,7 +376,61 @@ class StreamPathConfigStore {
     }
   }
 
-  Future<void> save(StreamPathConfig config) async {
+  Future<T> _coordinateConfig<T>(Future<T> Function() operation) async {
+    final bridge = CliDataLease.bridge;
+    if (bridge == null) return operation();
+    final wait = Stopwatch()..start();
+    while (!bridge.beginConfig()) {
+      if (wait.elapsed >= const Duration(seconds: 2)) {
+        throw AppException.storage('配置正在更新，请稍后重试保存');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+    try {
+      final control = p.join(_configFile.parent.parent.path, '.streampath-cli');
+      if (await File(p.join(control, 'recovery.json')).exists() ||
+          await File(p.join(control, 'credential-recovery.json')).exists()) {
+        throw AppException.storage('需要先恢复 CLI 数据才能保存配置');
+      }
+      return await operation();
+    } finally {
+      bridge.endConfig();
+    }
+  }
+
+  Future<StreamPathConfig?> reloadCliCommit() async {
+    final bridge = CliDataLease.bridge;
+    if (bridge == null || bridge.configRevision <= _cliConfigRevision) {
+      return null;
+    }
+    return _coordinateConfig(() async {
+      final revision = bridge.configRevision;
+      if (revision <= _cliConfigRevision) return null;
+      final config = await _readConfigFile(_configFile, migrate: false);
+      _cached = config;
+      _cliConfigRevision = revision;
+      return config;
+    });
+  }
+
+  void _checkConfigRevision(StreamPathConfig? base) {
+    final bridge = CliDataLease.bridge;
+    if (bridge != null &&
+        (bridge.configRevision != _cliConfigRevision ||
+            !identical(base, _cached))) {
+      throw AppException.storage('配置已更改，请核对后重新保存');
+    }
+  }
+
+  Future<void> save(StreamPathConfig config, {StreamPathConfig? base}) {
+    final expected = base ?? _cached;
+    return _coordinateConfig(() async {
+      _checkConfigRevision(expected);
+      await _save(config);
+    });
+  }
+
+  Future<void> _save(StreamPathConfig config) async {
     if (_futureSchemaDetected) {
       throw AppException.config('检测到更高版本配置；为避免降级覆盖，当前版本禁止保存');
     }
@@ -523,7 +579,15 @@ class StreamPathConfigStore {
     }
   }
 
-  Future<void> resetToDefaults() async {
+  Future<void> resetToDefaults() {
+    final expected = _cached;
+    return _coordinateConfig(() async {
+      _checkConfigRevision(expected);
+      await _resetToDefaults();
+    });
+  }
+
+  Future<void> _resetToDefaults() async {
     final oldProfiles = current.profiles
         .map((profile) => profile.profileId)
         .toList();

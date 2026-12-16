@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:provider/provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:streampath/data/local/film_catalog_store.dart';
 import 'package:streampath/data/local/tmdb_credential_store.dart';
@@ -13,6 +14,7 @@ import 'package:streampath/data/models/media_source.dart';
 import 'package:streampath/domain/services/film_catalog_image_cache.dart';
 import 'package:streampath/domain/services/tmdb_metadata_service.dart';
 import 'package:streampath/presentation/controllers/film_catalog_controller.dart';
+import 'package:streampath/presentation/state/app_state.dart';
 import 'package:streampath/presentation/theme/app_theme.dart';
 import 'package:streampath/presentation/widgets/film_shelf.dart';
 import 'package:streampath/presentation/widgets/film_work_menu.dart';
@@ -115,6 +117,10 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: theme,
+        builder: (_, child) => ChangeNotifierProvider<AppState>(
+          create: (_) => _LocalAppState(c.store),
+          child: child,
+        ),
         home: Scaffold(
           body: Builder(
             builder: (context) => Center(
@@ -196,6 +202,21 @@ void main() {
     expect(opened, 1);
     expect(tester.takeException(), isNull);
   });
+}
+
+class _LocalAppState extends ChangeNotifier implements AppState {
+  _LocalAppState(this._store);
+
+  final FilmCatalogStore _store;
+
+  @override
+  Future<FilmCatalogStore> getFilmCatalogStore() async => _store;
+
+  @override
+  MediaSourceKind mediaSourceKind(String id) => MediaSourceKind.local;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _Token extends TmdbCredentialStore {

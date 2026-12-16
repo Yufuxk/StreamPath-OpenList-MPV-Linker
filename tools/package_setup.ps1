@@ -4,6 +4,7 @@
     [int]$BuildNumber,
     [string]$ReleaseDate,
     [string]$Compiler,
+    [string]$CliPayloadDirectory,
     [switch]$SkipAnalyze,
     # 兼容旧调用，打包流程不执行测试。
     [switch]$SkipTest
@@ -20,6 +21,16 @@ if (-not $OutputDirectory) {
 }
 $OutputDirectory = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($OutputDirectory.Trim().Trim('"')))
 $Source = Join-Path $ProjectRoot 'build\windows\x64\runner\Release'
+$CliDefine = @()
+if ($CliPayloadDirectory) {
+    $CliPayloadDirectory = [IO.Path]::GetFullPath($CliPayloadDirectory)
+    foreach ($cliFile in 'stream-path.exe', 'spc.exe', 'streampath_cli.dll', 'dependencies.json', 'sbom.cdx.json') {
+        if (-not (Test-Path -LiteralPath (Join-Path $CliPayloadDirectory $cliFile) -PathType Leaf)) {
+            throw "CLI payload is missing $cliFile"
+        }
+    }
+    $CliDefine += "/DCliDir=$CliPayloadDirectory"
+}
 if ($OutputDirectory -eq $Source -or $OutputDirectory.StartsWith($Source + '\', [StringComparison]::OrdinalIgnoreCase)) {
     throw 'Installer output directory must be outside the build output.'
 }
@@ -49,7 +60,7 @@ if (Test-Path -LiteralPath $AssetPath) { throw "Release asset already exists: $A
 Initialize-StreamPathReleaseDirectory -Path $OutputDirectory -ProjectRoot $ProjectRoot
 & (Join-Path $PSScriptRoot 'build.ps1') -Mode release -SkipPackage -Version $Options.Version.Name -BuildNumber $Options.Version.Build -SkipAnalyze:$SkipAnalyze
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-& $Compiler "/DSourceDir=$Source" "/DOutputDir=$OutputDirectory" "/DOutputName=$([IO.Path]::GetFileNameWithoutExtension($AssetName))" "/DAppVersion=$($Options.Version.Name)" "/DDisplayVersion=$($Options.Version.Display)" "/DWindowsVersion=$($Options.Version.Windows)" (Join-Path $PSScriptRoot 'installer\StreamPath.iss')
+& $Compiler @CliDefine "/DSourceDir=$Source" "/DOutputDir=$OutputDirectory" "/DOutputName=$([IO.Path]::GetFileNameWithoutExtension($AssetName))" "/DAppVersion=$($Options.Version.Name)" "/DDisplayVersion=$($Options.Version.Display)" "/DWindowsVersion=$($Options.Version.Windows)" (Join-Path $PSScriptRoot 'installer\StreamPath.iss')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Repair-StreamPathReleaseIntegrity -Path $AssetPath
 Write-StreamPathReleaseMetadata $OutputDirectory $Options $AssetPath 'installed'

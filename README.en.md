@@ -6,6 +6,8 @@
 <p align="center">Windows 10/11 x64 · WebDAV / SMB / FTP / NFS · Jellyfin / Emby · Media Library</p>
 <p align="center"><a href="#quick-start">Quick Start</a> · <a href="#getting-started-with-the-media-library">Media Library Guide</a> · <a href="docs/PROJECT.md">Technical Details & Compatibility</a></p>
 
+[StreamPath CLI](docs/cli/README.md) manages local and WebDAV libraries. Use `spc playlist list --output table` to browse playlists in a terminal, or use `--json` in scripts. The guide is in Simplified Chinese.
+
 <p align="center"><img src="docs/images/readme/library-home.png" alt="StreamPath Media Library Home" width="100%"></p>
 <p align="center"><sub>Media Library Home</sub></p>
 

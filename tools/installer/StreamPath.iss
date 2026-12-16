@@ -29,6 +29,9 @@ Uninstallable=not IsStaging
 CreateUninstallRegKey=not IsStaging
 UninstallFilesDir={app}
 UsePreviousAppDir=yes
+#ifdef CliDir
+ChangesEnvironment=yes
+#endif
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
@@ -53,12 +56,34 @@ ja.EmptyDirectory=空のインストール先を選択してください。
 ja.PortableDirectory=このフォルダーには StreamPath のポータブル版があります。別のインストール先を選択してください。
 ja.NewerInstalled=新しいバージョンの StreamPath がインストールされています。ダウングレードには対応していません。
 ja.MarkerFailure=StreamPath のインストールマーカーを書き込めませんでした。
+#ifdef CliDir
+en.CliPath=Add StreamPath CLI to the current user's PATH
+zh_CN.CliPath=将 StreamPath CLI 添加到当前用户的 PATH
+zh_TW.CliPath=將 StreamPath CLI 新增至目前使用者的 PATH
+ja.CliPath=現在のユーザーの PATH に StreamPath CLI を追加
+en.CliPathFailure=Could not update the current user's PATH.
+zh_CN.CliPathFailure=无法更新当前用户的 PATH。
+zh_TW.CliPathFailure=無法更新目前使用者的 PATH。
+ja.CliPathFailure=現在のユーザーの PATH を更新できませんでした。
+#endif
 
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
+#ifdef CliDir
+Name: clipath; Description: "{cm:CliPath}"; Flags: unchecked; Check: not IsStaging
+#endif
 
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,streampath-installed,stream_path_data\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,streampath-installed,stream_path_data\*,stream-path.exe,spc.exe,streampath_cli.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
+#ifdef CliDir
+Source: "{#CliDir}\stream-path.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#CliDir}\spc.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#CliDir}\streampath_cli.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#CliDir}\docs\*"; DestDir: "{app}\cli\docs"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#CliDir}\licenses\*"; DestDir: "{app}\cli\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#CliDir}\dependencies.json"; DestDir: "{app}\cli"; Flags: ignoreversion
+Source: "{#CliDir}\sbom.cdx.json"; DestDir: "{app}\cli"; Flags: ignoreversion
+#endif
 
 [Icons]
 Name: "{autoprograms}\StreamPath"; Filename: "{app}\streampath.exe"; WorkingDir: "{app}"; Check: not IsStaging and not WizardNoIcons
@@ -114,15 +139,71 @@ begin
   end;
 end;
 
+#ifdef CliDir
+function ChangeCliPath(Remove: Boolean): Boolean;
+var
+  AppDir, Marker, UserPath, Entry, DelimitedPath, Prefix, Suffix: String;
+  Start, EndSeparator: Integer;
+begin
+  Result := False;
+  AppDir := ExpandConstant('{app}');
+  Marker := ExpandConstant('{app}\streampath-cli-path');
+  UserPath := '';
+  if RegValueExists(HKCU, 'Environment', 'Path') then
+    if not RegQueryStringValue(HKCU, 'Environment', 'Path', UserPath) then Exit;
+  DelimitedPath := UserPath + ';';
+  Start := 1;
+  EndSeparator := Pos(';', DelimitedPath);
+  while EndSeparator > 0 do begin
+    Entry := Trim(Copy(DelimitedPath, 1, EndSeparator - 1));
+    if CompareText(RemoveBackslashUnlessRoot(Entry), AppDir) = 0 then begin
+      Result := True;
+      if Remove and FileExists(Marker) then begin
+        Prefix := Copy(UserPath, 1, Start - 1);
+        Suffix := Copy(UserPath, Start + EndSeparator, Length(UserPath));
+        if (Suffix = '') and (Start + EndSeparator > Length(UserPath)) then
+          Prefix := Copy(Prefix, 1, Length(Prefix) - 1);
+        Result := RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Prefix + Suffix);
+        if Result then DeleteFile(Marker);
+      end;
+      Exit;
+    end;
+    Start := Start + EndSeparator;
+    Delete(DelimitedPath, 1, EndSeparator);
+    EndSeparator := Pos(';', DelimitedPath);
+  end;
+  Result := True;
+  if Remove then begin
+    if FileExists(Marker) then DeleteFile(Marker);
+  end else begin
+    if UserPath <> '' then UserPath := UserPath + ';';
+    Result := SaveStringToFile(Marker, '', False);
+    if Result then begin
+      Result := RegWriteExpandStringValue(HKCU, 'Environment', 'Path', UserPath + AppDir);
+      if not Result then DeleteFile(Marker);
+    end;
+  end;
+end;
+#endif
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if (CurStep = ssPostInstall) and not IsStaging then
+  if (CurStep = ssPostInstall) and not IsStaging then begin
     if not SaveStringToFile(ExpandConstant('{app}\streampath-installed'), '', False) then
       RaiseException(CustomMessage('MarkerFailure'));
+#ifdef CliDir
+    if WizardIsTaskSelected('clipath') and not ChangeCliPath(False) then
+      RaiseException(CustomMessage('CliPathFailure'));
+#endif
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if CurUninstallStep = usPostUninstall then
+  if CurUninstallStep = usPostUninstall then begin
+#ifdef CliDir
+    if not ChangeCliPath(True) then Log('Could not remove the CLI PATH entry.');
+#endif
     DeleteFile(ExpandConstant('{app}\streampath-installed'));
+  end;
 end;

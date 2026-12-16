@@ -2968,6 +2968,8 @@ void main() {
     await store.close();
     final path = p.join(temp.path, 'catalog.db');
     final legacy = await databaseFactoryFfi.openDatabase(path);
+    await legacy.execute('PRAGMA foreign_keys=OFF');
+    await restoreVersion10Fixture(legacy);
     for (final table in [
       'collection_members',
       'work_people',
@@ -2977,7 +2979,6 @@ void main() {
     ]) {
       await legacy.execute('DROP TABLE $table');
     }
-    await legacy.execute('PRAGMA foreign_keys=OFF');
     await legacy.execute(
       'CREATE TABLE legacy_works AS SELECT id,media_type,tmdb_id,title,original_title,year,overview,poster_path,backdrop_path,metadata_json,metadata_language,metadata_fetched_at FROM works',
     );
@@ -3001,7 +3002,6 @@ void main() {
     for (final table in ['fast_task_jobs', 'fast_task_roots', 'fast_tasks']) {
       await legacy.execute('DROP TABLE $table');
     }
-    await restoreVersion10Fixture(legacy);
     await legacy.setVersion(1);
     await legacy.close();
     store = await FilmCatalogStore.open(path);

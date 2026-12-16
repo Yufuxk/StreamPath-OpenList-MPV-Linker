@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -21,6 +22,7 @@ import '../models/film_watch_state.dart';
 import '../models/film_extra.dart';
 import '../../domain/services/film_extra_classifier.dart';
 import '../../core/utils/video_filename_parser.dart';
+import '../../core/utils/cli_data_lease.dart';
 import '../../core/utils/file_sort.dart';
 import '../models/video_queue.dart';
 import '../models/film_collection.dart';
@@ -588,14 +590,28 @@ class FilmCatalogStore extends ChangeNotifier {
   }) async {
     final owner =
         factory ?? (Platform.isWindows ? databaseFactoryFfi : databaseFactory);
+    final coordinated =
+        p.basename(path) == 'film_catalog.db' &&
+        await CliDataLease.hasMarker(Directory(p.dirname(p.dirname(path))));
+    final schemaVersion = coordinated ? 20 : 19;
+    Future<void> installCliSchema(DatabaseExecutor db) async {
+      final sql = await rootBundle.loadString('contracts/cli/catalog-v20.sql');
+      for (final statement in sql.split(RegExp(r'\r?\n\r?\n'))) {
+        final command = statement.trim();
+        if (command.isNotEmpty) await db.execute(command);
+      }
+    }
+
     final db = await owner.openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 19,
+        version: schemaVersion,
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
           final version = await db.getVersion();
-          if (version > 0 && version < 19 && path != inMemoryDatabasePath) {
+          if (version > 0 &&
+              version < schemaVersion &&
+              path != inMemoryDatabasePath) {
             final backup =
                 '$path.before-v${version + 1}-${DateTime.now().microsecondsSinceEpoch}.bak';
             await db.execute("VACUUM INTO '${backup.replaceAll("'", "''")}'");
@@ -635,6 +651,7 @@ class FilmCatalogStore extends ChangeNotifier {
           await db.execute(
             "ALTER TABLE resources ADD COLUMN metadata_override_json TEXT NOT NULL DEFAULT '{}'",
           );
+          if (coordinated) await installCliSchema(db);
         },
         onUpgrade: (db, oldVersion, _) async {
           if (oldVersion < 5) await db.execute(_watchSchema);
@@ -784,6 +801,7 @@ class FilmCatalogStore extends ChangeNotifier {
             }
           }
           if (oldVersion < 19) await _upgradeServerCatalog(db);
+          if (coordinated && oldVersion < 20) await installCliSchema(db);
         },
         onOpen: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
@@ -2731,6 +2749,8 @@ class FilmCatalogStore extends ChangeNotifier {
   }
 
   void _changed() => notifyListeners();
+
+  void notifyCliCommit() => _changed();
 
   Future<void> refreshWork(FilmWork work) async {
     await _db.transaction((txn) => _saveWork(txn, work));

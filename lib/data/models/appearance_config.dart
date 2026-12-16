@@ -135,6 +135,7 @@ class AppearanceConfig {
 
   AppearanceConfig copyWith({
     String? fontFamily,
+    bool clearFontFamily = false,
     int? fontWeightOffset,
     int? accentColor,
     SidebarDisplayMode? sidebarMode,
@@ -145,7 +146,7 @@ class AppearanceConfig {
     style: style,
     material: material,
     glassOpacity: glassOpacity,
-    fontFamily: fontFamily ?? this.fontFamily,
+    fontFamily: clearFontFamily ? null : fontFamily ?? this.fontFamily,
     fontWeightOffset: fontWeightOffset ?? this.fontWeightOffset,
     accentColor: accentColor ?? this.accentColor,
     sidebarMode: sidebarMode ?? this.sidebarMode,

@@ -2642,6 +2642,12 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void refreshCliConfig() {
+    _language = _configStore.current.language;
+    refreshOpenListIndexSchedule();
+    notifyListeners();
+  }
+
   Future<List<OpenListIndexEntry>> searchOpenListIndex(String query) {
     final profile = _configStore.current.activeProfile;
     if (profile == null) return Future.value(const []);
@@ -3116,7 +3122,9 @@ class AppState extends ChangeNotifier {
   Future<StreamPathConfig> connectAndActivateProfile({
     required ServerProfile profile,
     required StreamPathConfig config,
+    StreamPathConfig? base,
   }) async {
+    final expected = base ?? _configStore.current;
     if (config.disabledMountedProfileIds.contains(profile.profileId)) {
       throw AppException.config(filmCatalogErrorText('sourceUnavailable'));
     }
@@ -3140,7 +3148,7 @@ class AppState extends ChangeNotifier {
     }
 
     final activated = config.activateProfile(profile.profileId);
-    await _configStore.save(activated);
+    await _configStore.save(activated, base: expected);
     _commitConnection(
       service: service,
       username: profile.username,
