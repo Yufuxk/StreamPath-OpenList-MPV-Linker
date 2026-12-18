@@ -63,52 +63,62 @@ impl Drop for Scratch {
 }
 
 pub fn create(root: &Root, timeout: Duration, output: &Path) -> Result<Response> {
-    let (_owner, db) = root.writable_catalog(timeout)?;
-    write_archive(root, &db, output)
+    let (_owner, mut db) = root.writable_catalog(timeout)?;
+    write_archive(root, &mut db, output)
 }
 
-fn write_archive(root: &Root, db: &Connection, output: &Path) -> Result<Response> {
+fn write_archive(root: &Root, db: &mut Connection, output: &Path) -> Result<Response> {
     if output.exists() {
         return Err(Error::new("CONFLICT", 4, "Choose a new backup file."));
     }
-    let config = root.read_config()?;
-    if config["credentialStorageMode"] != "windowsCredential" || has_legacy_secrets(&config) {
+    let scratch = Scratch::beside(output)?;
+    let catalog = scratch.0.join(CATALOG);
+    let mut local = Connection::open(&catalog)?;
+    #[cfg(windows)]
+    let guard = root
+        .is_gui_owned()
+        .then(crate::gui_bridge::config_guard)
+        .transpose()?;
+    let view = db.transaction()?;
+    let head =
+        revision(&view)?.ok_or_else(|| Error::integrity("The catalog revision is missing."))?;
+    let catalog_version = catalog_version(&view)?;
+    let config = read_bounded(&root.config_path(), CONFIG_LIMIT)?;
+    let parsed = serde_json::from_slice(config.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&config))
+        .map_err(|_| Error::integrity("The backup configuration is invalid."))?;
+    let config_version = config_version(&parsed)?;
+    if parsed["credentialStorageMode"] != "windowsCredential" || has_legacy_secrets(&parsed) {
         return Err(Error::new(
             "READ_ONLY",
             7,
             "Move legacy plaintext credentials to Windows Credential Manager before creating a backup.",
         ));
     }
-    let head = revision(db)?.ok_or_else(|| Error::integrity("The catalog revision is missing."))?;
     let marker = root.marker()?;
     let id = marker["rootId"]
         .as_str()
         .ok_or_else(|| Error::integrity("The root identity is missing."))?;
-    let scratch = Scratch::beside(output)?;
-    let catalog = scratch.0.join(CATALOG);
     {
-        let mut local = Connection::open(&catalog)?;
-        let snapshot = Backup::new(db, &mut local)?;
+        let snapshot = Backup::new(&view, &mut local)?;
         snapshot.run_to_completion(128, Duration::from_millis(2), None)?;
-        drop(snapshot);
-        sqlite_integrity(&local)?;
     }
+    view.commit()?;
+    #[cfg(windows)]
+    drop(guard);
+    sqlite_integrity(&local)?;
+    drop(local);
     if fs::metadata(&catalog)?.len() > CATALOG_LIMIT {
         return Err(Error::invalid(
             "file",
             "The catalog exceeds the backup size limit.",
         ));
     }
-    let config = read_bounded(&root.config_path(), CONFIG_LIMIT)?;
     let manifest = Manifest {
         format_version: 1,
         root_id: id.to_owned(),
         revision: head,
-        catalog_version: catalog_version(db)?,
-        config_version: config_version(
-            &serde_json::from_slice(config.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&config))
-                .map_err(|_| Error::integrity("The backup configuration is invalid."))?,
-        )?,
+        catalog_version,
+        config_version,
         catalog: member(fs::File::open(&catalog)?)?,
         configuration: member(config.as_slice())?,
     };
@@ -337,12 +347,12 @@ pub fn checkpoint(root: &Root, timeout: Duration, name: &str) -> Result<Response
             "Use letters, digits, hyphens or underscores for the checkpoint name.",
         ));
     }
-    let (_owner, db) = root.writable_catalog(timeout)?;
+    let (_owner, mut db) = root.writable_catalog(timeout)?;
     let destination = root.control().join("checkpoints");
     fs::create_dir_all(&destination)?;
     write_archive(
         root,
-        &db,
+        &mut db,
         &destination.join(format!("{name}-{}.zip", request_id(None)?)),
     )
 }
@@ -501,7 +511,7 @@ pub fn apply_plan(
         .join("checkpoints")
         .join(format!("before-restore-{commit}.zip"));
     fs::create_dir_all(before_archive.parent().unwrap())?;
-    write_archive(root, &db, &before_archive)?;
+    write_archive(root, &mut db, &before_archive)?;
     let old = String::from_utf8(before)
         .map_err(|_| Error::integrity("The current configuration is not UTF-8."))?;
     let new = fs::read_to_string(scratch.0.join(CONFIG))?;

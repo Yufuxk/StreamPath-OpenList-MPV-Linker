@@ -143,13 +143,16 @@ end;
 function ChangeCliPath(Remove: Boolean): Boolean;
 var
   AppDir, Marker, UserPath, Entry, DelimitedPath, Prefix, Suffix: String;
+  MarkerState: AnsiString;
+  PathExisted: Boolean;
   Start, EndSeparator: Integer;
 begin
   Result := False;
   AppDir := ExpandConstant('{app}');
   Marker := ExpandConstant('{app}\streampath-cli-path');
   UserPath := '';
-  if RegValueExists(HKCU, 'Environment', 'Path') then
+  PathExisted := RegValueExists(HKCU, 'Environment', 'Path');
+  if PathExisted then
     if not RegQueryStringValue(HKCU, 'Environment', 'Path', UserPath) then Exit;
   DelimitedPath := UserPath + ';';
   Start := 1;
@@ -163,7 +166,11 @@ begin
         Suffix := Copy(UserPath, Start + EndSeparator, Length(UserPath));
         if (Suffix = '') and (Start + EndSeparator > Length(UserPath)) then
           Prefix := Copy(Prefix, 1, Length(Prefix) - 1);
-        Result := RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Prefix + Suffix);
+        if (Prefix + Suffix = '') and LoadStringFromFile(Marker, MarkerState) and
+            (MarkerState = 'path-absent') then
+          Result := RegDeleteValue(HKCU, 'Environment', 'Path')
+        else
+          Result := RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Prefix + Suffix);
         if Result then DeleteFile(Marker);
       end;
       Exit;
@@ -177,7 +184,9 @@ begin
     if FileExists(Marker) then DeleteFile(Marker);
   end else begin
     if UserPath <> '' then UserPath := UserPath + ';';
-    Result := SaveStringToFile(Marker, '', False);
+    MarkerState := '';
+    if not PathExisted then MarkerState := 'path-absent';
+    Result := SaveStringToFile(Marker, MarkerState, False);
     if Result then begin
       Result := RegWriteExpandStringValue(HKCU, 'Environment', 'Path', UserPath + AppDir);
       if not Result then DeleteFile(Marker);
@@ -200,7 +209,7 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if CurUninstallStep = usPostUninstall then begin
+  if CurUninstallStep = usUninstall then begin
 #ifdef CliDir
     if not ChangeCliPath(True) then Log('Could not remove the CLI PATH entry.');
 #endif

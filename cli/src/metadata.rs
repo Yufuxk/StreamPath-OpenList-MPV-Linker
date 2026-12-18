@@ -5,7 +5,7 @@ use std::{
 };
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -16,6 +16,135 @@ use crate::{
 };
 
 const MAX_PLAN: u64 = 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReviewPayload {
+    resource_ids: Vec<i64>,
+}
+
+#[derive(PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewState {
+    resource_id: i64,
+    root_id: i64,
+    work_id: i64,
+    path_key: String,
+    binding_version: i64,
+    binding_origin: String,
+    review_required: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ReviewChange {
+    pub before: Vec<ReviewState>,
+    pub after: Vec<ReviewState>,
+}
+
+impl ReviewChange {
+    pub fn prepare(db: &Connection, payload: Value) -> Result<Self> {
+        let ReviewPayload { resource_ids } = serde_json::from_value(payload)
+            .map_err(|_| Error::invalid("payload", "Supply the resource IDs to confirm."))?;
+        if resource_ids.is_empty() || resource_ids.iter().any(|id| *id <= 0) {
+            return Err(Error::invalid(
+                "resourceIds",
+                "Supply at least one positive resource ID.",
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        for id in resource_ids {
+            if !seen.insert(id) {
+                return Err(Error::invalid(
+                    "resourceIds",
+                    "A resource can be confirmed only once per plan.",
+                ));
+            }
+            let state = Self::snapshot(db, id)?;
+            if !state.review_required {
+                return Err(Error::new(
+                    "CONFLICT",
+                    4,
+                    "The resource has no match awaiting confirmation.",
+                )
+                .with_details(json!({"resourceId":id})));
+            }
+            after.push(state.with_binding("manual", false)?);
+            before.push(state);
+        }
+        Ok(Self { before, after })
+    }
+
+    pub fn reverse(db: &Connection, receipt: &Value) -> Result<Self> {
+        let read = |field: &str| -> Result<Vec<ReviewState>> {
+            serde_json::from_value(receipt[field].clone())
+                .map_err(|_| Error::integrity("The stored review state is invalid."))
+        };
+        let prior = read("before")?;
+        let before = read("after")?;
+        let mut after = Vec::with_capacity(before.len());
+        for (old, confirmed) in prior.iter().zip(&before) {
+            if Self::snapshot(db, confirmed.resource_id)? != *confirmed {
+                return Err(Error::new(
+                    "CONFLICT",
+                    4,
+                    "The resource binding changed after this review.",
+                ));
+            }
+            after.push(confirmed.with_binding(&old.binding_origin, old.review_required)?);
+        }
+        Ok(Self { before, after })
+    }
+
+    pub fn apply(&self, db: &Connection) -> Result<Value> {
+        for (before, after) in self.before.iter().zip(&self.after) {
+            if Self::snapshot(db, before.resource_id)? != *before {
+                return Err(Error::new(
+                    "CONFLICT",
+                    4,
+                    "The resource binding changed after the plan was created.",
+                ));
+            }
+            db.execute(
+                "UPDATE resources SET binding_origin=?, binding_version=?, review_required=? WHERE id=?",
+                params![after.binding_origin, after.binding_version, after.review_required, after.resource_id],
+            )?;
+        }
+        Ok(json!({"resources":self.after}))
+    }
+
+    fn snapshot(db: &Connection, id: i64) -> Result<ReviewState> {
+        db.query_row(
+            &format!("SELECT r.root_id,r.work_id,r.path_key,r.binding_version,r.binding_origin,r.review_required
+              FROM resources r JOIN catalog_roots c ON c.id=r.root_id WHERE r.id=? AND r.work_id IS NOT NULL
+              AND r.availability='present' AND c.source_kind IN ('local','webdav') AND ({ROOT_ENABLED})"),
+            [id],
+            |row| Ok(ReviewState {
+                resource_id:id, root_id:row.get(0)?, work_id:row.get(1)?, path_key:row.get(2)?,
+                binding_version:row.get(3)?, binding_origin:row.get(4)?, review_required:row.get(5)?,
+            }),
+        ).optional()?.ok_or_else(|| Error::new("CONFLICT", 4, "The selected resource is unavailable or has no candidate binding.")
+            .with_details(json!({"resourceId":id})))
+    }
+}
+
+impl ReviewState {
+    fn with_binding(&self, origin: &str, review_required: bool) -> Result<Self> {
+        Ok(Self {
+            resource_id: self.resource_id,
+            root_id: self.root_id,
+            work_id: self.work_id,
+            path_key: self.path_key.clone(),
+            binding_origin: origin.to_owned(),
+            binding_version: self
+                .binding_version
+                .checked_add(1)
+                .ok_or_else(|| Error::integrity("The resource binding version is exhausted."))?,
+            review_required,
+        })
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

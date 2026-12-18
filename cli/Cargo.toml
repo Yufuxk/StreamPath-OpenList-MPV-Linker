@@ -1,6 +1,6 @@
 [package]
 name = "streampath-cli"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.89"
 default-run = "stream-path"
@@ -16,6 +16,9 @@ path = "src/main.rs"
 [[bin]]
 name = "spc"
 path = "src/spc.rs"
+
+[features]
+shared-cli = []
 
 [dependencies]
 base64 = "=0.22.1"
@@ -34,7 +37,7 @@ url = "=2.5.9"
 zip = { version = "=9.9.0", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading"] }
 
 [profile.release]
 strip = "symbols"

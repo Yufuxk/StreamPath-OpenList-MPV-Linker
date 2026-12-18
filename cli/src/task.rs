@@ -100,8 +100,8 @@ impl<'a> Lease<'a> {
         db.execute(
             "INSERT INTO cli_jobs (id,kind,root_id,limit_count,state)
              VALUES (?,?,?,?,'running') ON CONFLICT(id) DO UPDATE SET state='running',
-             directories=0,files=0,result_json=NULL,error_json=NULL,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
-            params![spec.id,spec.kind,spec.catalog_root,spec.limit],
+             error_json=NULL,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+            params![spec.id, spec.kind, spec.catalog_root, spec.limit],
         )?;
         Ok(Self {
             root,
@@ -240,7 +240,7 @@ pub fn wait(root: &Root, timeout: Duration, id: &str) -> Result<Response> {
     }
 }
 
-fn status(root: &Root, db: &Connection, id: &str) -> Result<Value> {
+pub fn status(root: &Root, db: &Connection, id: &str) -> Result<Value> {
     if revision(db)?.is_none() {
         return Err(Error::new(
             "ADOPTION_REQUIRED",

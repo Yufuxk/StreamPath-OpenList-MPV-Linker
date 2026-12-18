@@ -566,8 +566,10 @@ void main() {
           );
           await pumpUntil(
             tester,
-            () => homeCards.evaluate().length == 1,
-            reason: 'Initial resume card is visible',
+            () =>
+                homeCards.evaluate().length == 1 &&
+                find.text('继续播放').evaluate().length == 1,
+            reason: 'Initial resume state reaches both mounted pages',
           );
           expect(find.text('继续播放'), findsOneWidget);
           if (networkStop) {
@@ -787,8 +789,34 @@ void main() {
           await tester.pumpWidget(const SizedBox());
           await _withFrames(tester, () async {
             if (!recovery.result.isCompleted) recovery.succeed();
-            first.process.kill();
-            second?.process.kill();
+            final controller = PlayerProcessController();
+            for (final launch in [first, ?second]) {
+              final pid = launch.process.pid;
+              final identity = await controller.capture(pid);
+              if (identity == null ||
+                  !p.windows.equals(
+                    identity.executablePath,
+                    p.join(dir.path, 'fixture_mpv.exe'),
+                  )) {
+                continue;
+              }
+              final outcome = await controller.terminateIfOwned(
+                pid: pid,
+                expected: identity,
+                requirePipeOwner: false,
+              );
+              expect(outcome.isSafeToRelaunch, isTrue);
+              final waited = Stopwatch()..start();
+              while (await controller.probeOwned(identity) ==
+                      PlayerProcessLiveness.alive &&
+                  waited.elapsed < const Duration(seconds: 5)) {
+                await Future<void>.delayed(const Duration(milliseconds: 10));
+              }
+              expect(
+                await controller.probeOwned(identity),
+                PlayerProcessLiveness.exited,
+              );
+            }
             await app.filmPlayerService.terminateSession(_id);
             await eventSub.cancel();
             await events.close();

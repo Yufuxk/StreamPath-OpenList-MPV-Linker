@@ -182,9 +182,11 @@ void main() {
       }
     }
     await tester.runAsync(() async {
-      await File(
+      final report = File(
         'build/adaptive-background/readability/library-header.json',
-      ).writeAsString('{"scenes":8,"minimum":$minimum}');
+      );
+      await report.parent.create(recursive: true);
+      await report.writeAsString('{"scenes":8,"minimum":$minimum}');
     });
   });
 

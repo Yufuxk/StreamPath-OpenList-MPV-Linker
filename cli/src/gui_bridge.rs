@@ -1,7 +1,7 @@
 use std::{
     ffi::OsString,
     os::windows::ffi::{OsStrExt, OsStringExt},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         OnceLock,
         atomic::{AtomicBool, AtomicI64, Ordering},
@@ -16,7 +16,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    gui_pipe, history,
+    backup, gui_pipe, history,
     protocol::{Error, Response, Result, request_id},
     secrets, settings, source,
     store::Root,
@@ -31,6 +31,10 @@ static REVISION: AtomicI64 = AtomicI64::new(0);
 static CONFIG_REVISION: AtomicI64 = AtomicI64::new(0);
 static CONFIG_BUSY: AtomicBool = AtomicBool::new(false);
 static TASK_BUSY: AtomicBool = AtomicBool::new(false);
+
+pub fn publish_catalog_revision(revision: i64) {
+    REVISION.fetch_max(revision, Ordering::Release);
+}
 
 pub struct ConfigGuard;
 
@@ -58,6 +62,21 @@ pub enum Action {
     },
     ConfigPlan {
         draft: String,
+    },
+    SourcePlan {
+        draft: String,
+    },
+    RootPlan {
+        draft: String,
+    },
+    MetadataPlan {
+        draft: String,
+    },
+    Backup {
+        file: PathBuf,
+    },
+    Checkpoint {
+        name: String,
     },
     AddSource {
         spec: source::Spec,
@@ -166,6 +185,7 @@ pub fn forward(
             | Action::SetSecret { .. }
     );
     let starting_task = matches!(action, Action::RunTask { .. });
+    let creating_backup = matches!(action, Action::Backup { .. } | Action::Checkpoint { .. });
     let unknown = || {
         if applying {
             Error::new(
@@ -181,6 +201,9 @@ pub fn forward(
                 "The GUI did not confirm the task start.",
             )
             .with_hint("Look up task get with the original task ID before retrying.")
+        } else if creating_backup {
+            Error::new("GUI_UNRESPONSIVE", 5, "The GUI did not confirm the backup.")
+                .with_hint("Check the backup destination and verify the archive if it exists.")
         } else {
             Error::new("GUI_UNRESPONSIVE", 5, "The GUI did not return a response.")
         }
@@ -210,6 +233,7 @@ pub fn forward(
     }
     let applied = response.result?;
     let status = match applied.status.as_str() {
+        "ok" => "ok",
         "planned" => "planned",
         "committed" => "committed",
         "accepted" => "accepted",
@@ -242,25 +266,60 @@ fn handle(root: &Root, request: Request) -> Reply {
         if timeout.is_zero() {
             return Err(Error::new("TIMEOUT", 5, "The GUI request expired."));
         }
+        let edit_kind = match &request.action {
+            Action::Apply { plan, .. } => {
+                history::edit_kind(root, timeout, &request_id(Some(plan))?)?
+            }
+            _ => None,
+        };
         let config_change = match &request.action {
             Action::AddSource { .. } | Action::SetSecret { .. } => true,
             Action::Apply { plan, .. } => {
-                settings::get(root, timeout, &request_id(Some(plan))?)?.is_some()
+                matches!(
+                    edit_kind.as_deref(),
+                    Some("source.update" | "source.revert")
+                ) || settings::get(root, timeout, &request_id(Some(plan))?)?.is_some()
             }
             _ => false,
         };
         let _guard = if config_change
+            || edit_kind.is_some()
             || matches!(
                 request.action,
-                Action::ConfigPlan { .. } | Action::AddRoot { .. } | Action::Revert { .. }
+                Action::ConfigPlan { .. }
+                    | Action::AddRoot { .. }
+                    | Action::Revert { .. }
+                    | Action::SourcePlan { .. }
+                    | Action::RootPlan { .. }
             ) {
             Some(config_guard()?)
         } else {
             None
         };
         let response = match request.action {
-            Action::Plan { draft } => history::make(root, timeout, draft.as_bytes(), false)?,
+            Action::Plan { draft } => {
+                history::make(root, timeout, draft.as_bytes(), false, "playlist")?
+            }
+            Action::SourcePlan { draft } => {
+                history::make(root, timeout, draft.as_bytes(), false, "source")?
+            }
+            Action::RootPlan { draft } => {
+                history::make(root, timeout, draft.as_bytes(), false, "root")?
+            }
+            Action::MetadataPlan { draft } => {
+                history::make(root, timeout, draft.as_bytes(), false, "metadata")?
+            }
             Action::ConfigPlan { draft } => settings::make(root, timeout, draft.as_bytes(), false)?,
+            Action::Backup { file } => {
+                if !file.is_absolute() {
+                    return Err(Error::invalid(
+                        "file",
+                        "The backup destination must be absolute.",
+                    ));
+                }
+                backup::create(root, timeout, &file)?
+            }
+            Action::Checkpoint { name } => backup::checkpoint(root, timeout, &name)?,
             Action::AddSource { spec } => source::add(root, timeout, spec, &id)?,
             Action::SetSecret { scope, protected } => {
                 secrets::apply_protected(root, timeout, &scope, &id, &protected)?

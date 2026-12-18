@@ -17,7 +17,7 @@ Pop-Location
 & $spc --help
 ```
 
-使用了 `CARGO_TARGET_DIR` 时，在指定目录的 `x86_64-pc-windows-msvc\release` 下查找 EXE。两个入口可任选其一。
+使用了 `CARGO_TARGET_DIR` 时，在指定目录的 `x86_64-pc-windows-msvc\release` 下查找 EXE。两个入口可任选其一。官方 ZIP 内的入口和 `streampath_cli.dll` 应保留在同一目录。上面的默认源码构建也可生成适合单文件分发的 EXE。
 
 需要 PowerShell 参数补全时，可以用 `spc completion powershell` 生成补全脚本。该脚本同时注册 `spc` 和 `stream-path`。
 
@@ -40,7 +40,7 @@ $lab = 'D:\StreamPath Lab\stream_path_data'
 
 便携集成时，把同一版本的 `streampath_cli.dll` 放在配套 `streampath.exe` 所在目录，再启动 GUI。随安装版提供的 CLI 支持勾选加入当前用户 PATH。若已有同名命令，可用 `Get-Command spc -All` 检查 PowerShell 的解析顺序，并用完整路径调用需要的版本。
 
-启用协调后，设置、来源与扫描根新增、凭据、自定义播放列表、扫描和刮削均可在线操作。执行手工建档、检查点、备份或恢复写入前，退出使用该数据目录的 GUI。
+启用协调后，设置、来源与扫描根新增、凭据、自定义播放列表、扫描、刮削、检查点和创建备份均可在线操作。执行手工建档、应用备份恢复计划或实际执行恢复命令前，退出使用该数据目录的 GUI。
 
 ## 2. 查看库数据与选择输出格式
 
@@ -106,7 +106,7 @@ $job = [Guid]::NewGuid().ToString()
 & $spc --data-dir $lab library scrape --root $catalogRoot.data.id --wait --json
 ```
 
-当前自动刮削优先处理路径中有明确 `[tmdb-123]` 标记的文件，剧集还需明确的 `S01E01` 季集号。类别和资料无法确认的条目继续显示在待整理页。用户可以手工建档，使用 `manual:<UUID>` 保存没有 TMDB 条目的作品。
+自动刮削优先处理路径中有明确 `[tmdb-123]` 标记的文件。对于 `电影标题 (2024).mkv` 和 `剧集标题.S01E01.mkv`，也会检索标题。只有领先候选达到匹配条件时才入库，剧集还要核对实际季集。用 `reviewRequired` 查看本次进入待整理的数量，确认后用 `metadata.confirm` 提交。类别和资料无法确认的条目继续显示在待整理页。用户可以手工建档，使用 `manual:<UUID>` 保存没有 TMDB 条目的作品。
 
 从 `library pending --json` 获取未绑定资源的 `sourceId`、`rootId`、`id`。从 `history status --json` 获得当前 revision。以下是保存到 `manual.json` 的示例。
 
@@ -134,6 +134,25 @@ $work = & $spc --data-dir $lab metadata manual-create --file .\manual.json --jso
 ```
 
 手工建档需要尚未绑定的资源。CLI 会检查来源、根目录和季集号，避免覆盖其他作品的现有绑定。
+
+已有候选可用 `metadata.confirm` 确认，负载为 `{"resourceIds":[101]}`。校正本库资料、季集或更换候选作品时使用 `metadata.correct`。以下示例把作品的第 101 号资源映射到第 2 季第 4 集。
+
+```json
+{
+  "schemaVersion": 1,
+  "kind": "metadata.correct",
+  "baseRevision": 0,
+  "payload": {
+    "workIdentity": "tmdb:tv:123",
+    "fields": {"title": "核对后的标题", "overview": "核对后的简介"},
+    "episodeMappings": [{"resourceId": 101, "season": 2, "episode": 4}]
+  }
+}
+```
+
+把 `baseRevision` 改为 `history status --json` 返回的当前修订后，用 `metadata plan --file ./correct.json --dry-run` 预演。去掉 `--dry-run` 保存计划，再用 `plan apply <plan-id>` 提交。可编辑字段使用资料键名，如 `title`、`original_title`、`overview`、`year`、`sort_title`、`release_date`、`runtime` 和 `tags`。用 `restoreFields` 列出要取消人工覆盖而恢复来源值的字段。更换候选时用 `replaceMatches` 提交资源的 `resourceId`、`targetWorkIdentity` 和可选的 `season`、`episode`。
+
+可先用 `metadata search` 取得候选的 `identity`。候选尚未入库时，在对应 `replaceMatches` 条目中加上 `"fetchMissingTmdb": true`。预演和保存计划会使用已配置的 TMDB 凭据，核对作品及指定季集，并在 `impact.importedWorks` 中列出拟导入的资料。`plan apply` 使用保存的资料快照，将导入、绑定和受影响播放列表放在同一事务提交。
 
 ## 5. 预览和提交同来源播放列表
 
@@ -216,14 +235,14 @@ if ($undo.data.requiresConfirmation) {
 
 ## 7. 创建和验证备份
 
-退出使用该目录的 GUI，创建一个新的备份文件。当前备份包含同一 revision 的影视目录库和主配置，Windows 凭据及源媒体由各自的存储方式保留。文件校验会核对清单、SHA-256 和 SQLite 完整性。
+为备份指定一个尚不存在的文件。配套 GUI 运行时可在线创建一致备份，也可在 GUI 退出后独立执行。当前备份包含同一 revision 的影视目录库和主配置，Windows 凭据及源媒体由各自的存储方式保留。文件校验会核对清单、SHA-256 和 SQLite 完整性。
 
 ```powershell
 & $spc --data-dir $lab backup create --file 'D:\Backups\StreamPath-catalog.zip' --json
 & $spc backup verify 'D:\Backups\StreamPath-catalog.zip' --json
 ```
 
-恢复选择本数据根的备份。先预演，再确认影响范围和提交摘要，最后申请恢复。CLI 会先给当前数据创建检查点，并用一条新历史记录标记恢复。
+恢复选择本数据根的备份。先预演，再确认影响范围和提交摘要。退出使用该数据根的 GUI 后应用恢复计划。CLI 会先给当前数据创建检查点，并用一条新历史记录标记恢复。
 
 ```powershell
 $file = 'D:\Backups\StreamPath-catalog.zip'

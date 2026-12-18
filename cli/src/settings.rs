@@ -175,7 +175,7 @@ pub fn apply(root: &Root, timeout: Duration, id: &str, request: &str) -> Result<
             id,
             revision: plan.base_revision,
         }),
-        |config| {
+        |_, config| {
             if select(config, &plan.after)? != plan.before {
                 return Err(Error::new(
                     "CONFLICT",

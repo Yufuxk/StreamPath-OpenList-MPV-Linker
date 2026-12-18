@@ -1,4 +1,8 @@
-use std::{collections::BTreeSet, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    time::Duration,
+};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -53,6 +57,268 @@ pub struct Change {
     pub before: Option<Snapshot>,
     pub after: Option<Snapshot>,
     selected: Vec<Resource>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct BindingLists {
+    pub before: Vec<Snapshot>,
+    pub after: Vec<Snapshot>,
+}
+
+impl BindingLists {
+    pub fn reverse(before: &Value, after: &Value) -> Result<Self> {
+        let read = |value: &Value| {
+            serde_json::from_value(value.clone())
+                .map_err(|_| Error::integrity("The stored playlist changes are invalid."))
+        };
+        Ok(Self {
+            before: read(after)?,
+            after: read(before)?,
+        })
+    }
+
+    pub fn verify(&self, db: &Connection) -> Result<()> {
+        for original in &self.before {
+            if load(db, &original.id)?.as_ref() != Some(original) {
+                return Err(Error::new(
+                    "CONFLICT",
+                    4,
+                    "A playlist affected by the correction changed.",
+                )
+                .with_details(json!({"playlistId":original.id})));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn apply(&self, db: &Connection) -> Result<()> {
+        for (before, after) in self.before.iter().zip(&self.after) {
+            Change {
+                id: before.id.clone(),
+                before: Some(before.clone()),
+                after: Some(after.clone()),
+                selected: vec![],
+            }
+            .apply(db)?;
+        }
+        Ok(())
+    }
+}
+
+pub fn reconcile_bindings(db: &Connection, selected: &[(&str, i64, i64)]) -> Result<BindingLists> {
+    let mut sources = BTreeMap::<&str, BTreeSet<i64>>::new();
+    for (source, old_work, new_work) in selected {
+        sources
+            .entry(source)
+            .or_default()
+            .extend([*old_work, *new_work]);
+    }
+    let mut changes = BindingLists {
+        before: vec![],
+        after: vec![],
+    };
+    for (source, works) in sources {
+        let sql = format!("{RESOURCE_COLUMNS} AND {ROOT_ENABLED} AND c.source_id=?
+                          AND r.work_id IN (SELECT value FROM json_each(?)) ORDER BY r.relative_path,r.id");
+        let mut query = db.prepare(&sql)?;
+        let resources = query
+            .query_map(params![source, json!(works).to_string()], resource_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let resources: Vec<_> = resources.iter().filter(|r| r.included()).collect();
+        let by_path: BTreeMap<_, _> = resources.iter().map(|r| (r.path.as_str(), *r)).collect();
+        let mut query = db.prepare(
+            "SELECT id FROM film_playlists WHERE source_id=? AND kind='custom' AND server_identity IS NULL",
+        )?;
+        let ids = query
+            .query_map([source], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for id in ids {
+            let before = load(db, &id)?
+                .ok_or_else(|| Error::integrity("The affected playlist disappeared."))?;
+            let mut after = before.clone();
+            let mut pinned_changed = false;
+            for item in &mut after.items {
+                if let Some(path) = &item.pinned_path {
+                    if let Some(r) = by_path.get(path.as_str()) {
+                        let key = r.target_key();
+                        pinned_changed |= item.target != key;
+                        item.target = key;
+                        item.work_id = r.work_id;
+                        item.season = r.season;
+                        item.episode = r.episode;
+                        refresh_item(db, item, &[*r])?;
+                    }
+                } else if item.work_id.is_some_and(|id| works.contains(&id)) && !item.excluded {
+                    let versions: Vec<_> = resources
+                        .iter()
+                        .copied()
+                        .filter(|r| {
+                            r.work_id == item.work_id
+                                && r.season == item.season
+                                && r.episode == item.episode
+                                && (r.media_type.as_deref() != Some("movie") || r.movie_main())
+                        })
+                        .collect();
+                    refresh_item(db, item, &versions)?;
+                }
+            }
+            if pinned_changed {
+                after.items.sort_by(|a, b| {
+                    (a.excluded, a.position, &a.id).cmp(&(b.excluded, b.position, &b.id))
+                });
+                let mut seen = BTreeSet::new();
+                after.items.retain(|item| seen.insert(item.target.clone()));
+                normalize_items(&mut after.items);
+            }
+            for scope in after
+                .scopes
+                .iter()
+                .filter(|scope| works.contains(&scope.work_id))
+            {
+                append_scope(db, &mut after.items, &resources, scope)?;
+            }
+            if before != after {
+                changes.before.push(before);
+                changes.after.push(after);
+            }
+        }
+    }
+    changes.apply(db)?;
+    Ok(changes)
+}
+
+fn append_scope(
+    db: &Connection,
+    items: &mut Vec<Item>,
+    resources: &[&Resource],
+    scope: &Scope,
+) -> Result<()> {
+    let mut grouped = BTreeMap::<(i64, i64), Vec<&Resource>>::new();
+    for r in resources.iter().copied().filter(|r| {
+        r.work_id == Some(scope.work_id)
+            && matches!(r.kind.as_str(), "video" | "strm")
+            && (scope.season == -1 || r.season == Some(scope.season))
+    }) {
+        if r.movie_main() {
+            grouped.entry((-1, -1)).or_default().push(r);
+        } else if r.media_type.as_deref() == Some("tv")
+            && let (Some(season), Some(episode)) = (r.season, r.episode)
+        {
+            grouped.entry((season, episode)).or_default().push(r);
+        }
+    }
+    let mut groups = Vec::with_capacity(grouped.len());
+    for ((season, episode), versions) in grouped {
+        let air_date = episode_metadata(db, versions[0])?["air_date"]
+            .as_str()
+            .filter(|date| crate::metadata_edit::validate_date(date).is_ok())
+            .map(str::to_owned);
+        let undated = air_date.is_none();
+        groups.push((
+            (undated, air_date, undated && season == 0, season, episode),
+            versions,
+        ));
+    }
+    groups.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut position = items.iter().map(|item| item.position).max().unwrap_or(-1);
+    for (_, versions) in groups {
+        let first = versions[0];
+        let target = first.target_key();
+        if items.iter().any(|item| {
+            item.target == target
+                || (item.work_id == first.work_id
+                    && item.season == first.season
+                    && item.episode == first.episode)
+        }) {
+            continue;
+        }
+        position += 1;
+        let mut item = Item {
+            id: request_id(None)?,
+            target,
+            work_id: first.work_id,
+            season: first.season,
+            episode: first.episode,
+            pinned_path: None,
+            server_item_id: None,
+            position,
+            excluded: false,
+            versions: "[]".to_owned(),
+            display: "{}".to_owned(),
+        };
+        refresh_item(db, &mut item, &versions)?;
+        items.push(item);
+    }
+    Ok(())
+}
+
+fn episode_metadata(db: &Connection, r: &Resource) -> Result<Value> {
+    let Some(season) = r.season else {
+        return Ok(Value::Null);
+    };
+    let episode = db
+        .query_row(
+            "SELECT value FROM season_metadata, json_each(metadata_json,'$.episodes')
+          WHERE work_id=? AND season_number=? AND json_extract(value,'$.episode_number')=? LIMIT 1",
+            params![r.work_id, season, r.episode],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    episode
+        .map(|value| {
+            serde_json::from_str(&value)
+                .map_err(|_| Error::integrity("A season contains invalid episode metadata."))
+        })
+        .transpose()
+        .map(|value| value.unwrap_or_default())
+}
+
+fn refresh_item(db: &Connection, item: &mut Item, versions: &[&Resource]) -> Result<()> {
+    item.versions = json!(
+        versions
+            .iter()
+            .map(|r| json!({"path":r.path,"name":r.name}))
+            .collect::<Vec<_>>()
+    )
+    .to_string();
+    let Some(r) = versions.first() else {
+        return Ok(());
+    };
+    let episode = episode_metadata(db, r)?;
+    let raw: String = db.query_row(
+        "SELECT metadata_override_json FROM resources WHERE id=?",
+        [r.id],
+        |row| row.get(0),
+    )?;
+    let overrides: Value = serde_json::from_str(&raw)
+        .map_err(|_| Error::integrity("A resource contains invalid metadata overrides."))?;
+    let mut display: Value = serde_json::from_str(&item.display)
+        .map_err(|_| Error::integrity("A playlist entry contains invalid display information."))?;
+    let art = overrides["poster_path"]
+        .as_str()
+        .or(episode["still_path"].as_str());
+    let title = r.title.as_deref().unwrap_or(&r.name);
+    display["title"] = json!(title);
+    display["episodeTitle"] = json!(overrides["title"].as_str().or(episode["name"].as_str()));
+    display["year"] = overrides.get("year").cloned().unwrap_or(json!(r.year));
+    display["artwork"] = json!(art.or(r.backdrop.as_deref()).or(r.poster.as_deref()));
+    display["artworkTarget"] = json!(if episode["still_path"].is_string() {
+        "w300"
+    } else if r.backdrop.is_some() {
+        "w780"
+    } else {
+        "w342"
+    });
+    display["episodeArtwork"] = json!(
+        episode["still_path"].is_string()
+            || (r.season.is_some()
+                && r.episode.is_some()
+                && overrides["poster_path"]
+                    .as_str()
+                    .is_some_and(|art| !art.is_empty()))
+    );
+    item.display = display.to_string();
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]
@@ -615,6 +881,23 @@ fn resource_row(row: &Row<'_>) -> rusqlite::Result<Resource> {
 }
 
 impl Resource {
+    fn target_key(&self) -> String {
+        if let Some(id) = self.work_id
+            && (self.movie_main()
+                || self.media_type.as_deref() == Some("tv")
+                    && self.season.is_some()
+                    && self.episode.is_some())
+        {
+            format!(
+                "work:{id}:{}:{}",
+                self.season.unwrap_or(-1),
+                self.episode.unwrap_or(-1)
+            )
+        } else {
+            format!("path:{}", self.path_key)
+        }
+    }
+
     fn included(&self) -> bool {
         !self.parent.split(['/', '\\']).any(|part| {
             let part: String = part

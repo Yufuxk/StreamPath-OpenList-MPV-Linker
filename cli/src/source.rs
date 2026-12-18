@@ -41,6 +41,7 @@ impl SourceKind {
 }
 
 #[derive(Clone, Copy, ValueEnum, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum MediaKind {
     Movie,
     Tv,
@@ -48,7 +49,7 @@ pub enum MediaKind {
 }
 
 impl MediaKind {
-    fn key(self) -> &'static str {
+    pub fn key(self) -> &'static str {
         match self {
             Self::Movie => "movie",
             Self::Tv => "tv",
@@ -125,16 +126,10 @@ pub fn add(root: &Root, timeout: Duration, spec: Spec, request: &str) -> Result<
                     "A local source takes a path, not an address or account.",
                 ));
             }
-            let path = spec
-                .path
-                .as_deref()
-                .filter(|path| path.is_absolute())
-                .ok_or_else(|| {
-                    Error::invalid("path", "A local source requires an absolute path.")
-                })?;
-            let directory = fs::canonicalize(path)?;
-            let _ = fs::read_dir(&directory)?.next().transpose()?;
-            json!({"path":shown_path(&directory)})
+            let path = spec.path.as_deref().ok_or_else(|| {
+                Error::invalid("path", "A local source requires an absolute path.")
+            })?;
+            json!({"path":canonical_directory(path)?})
         }
         SourceKind::Webdav => {
             if spec.path.is_some() {
@@ -147,21 +142,7 @@ pub fn add(root: &Root, timeout: Duration, spec: Spec, request: &str) -> Result<
                 .url
                 .as_deref()
                 .ok_or_else(|| Error::invalid("url", "WebDAV requires a base URL."))?;
-            let url = Url::parse(address)
-                .map_err(|_| Error::invalid("url", "Invalid WebDAV base URL."))?;
-            if !matches!(url.scheme(), "http" | "https")
-                || url.host_str().is_none()
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || url.query().is_some()
-                || url.fragment().is_some()
-            {
-                return Err(Error::invalid(
-                    "url",
-                    "Use an HTTP(S) base URL without credentials, query, or fragment.",
-                ));
-            }
-            json!({"url":url.as_str(),"username":spec.username.unwrap_or_default()})
+            json!({"url":validated_url(address)?,"username":spec.username.unwrap_or_default()})
         }
     };
     let canonical_input = json!({"type":kind,"name":name,"values":input});
@@ -238,6 +219,35 @@ pub fn add(root: &Root, timeout: Duration, spec: Spec, request: &str) -> Result<
             })
         },
     )
+}
+
+pub fn canonical_directory(path: &std::path::Path) -> Result<String> {
+    if !path.is_absolute() {
+        return Err(Error::invalid(
+            "path",
+            "A local source requires an absolute path.",
+        ));
+    }
+    let directory = fs::canonicalize(path)?;
+    let _ = fs::read_dir(&directory)?.next().transpose()?;
+    Ok(shown_path(&directory))
+}
+
+pub fn validated_url(address: &str) -> Result<String> {
+    let url = Url::parse(address).map_err(|_| Error::invalid("url", "Invalid WebDAV base URL."))?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(Error::invalid(
+            "url",
+            "Use an HTTP(S) base URL without credentials, query, or fragment.",
+        ));
+    }
+    Ok(url.to_string())
 }
 
 pub fn add_root(
@@ -411,7 +421,7 @@ pub fn logical_path(path: &str) -> Result<String> {
     Ok(relative.to_owned())
 }
 
-fn within(path: &str, parent: &str) -> bool {
+pub fn within(path: &str, parent: &str) -> bool {
     parent.is_empty()
         || path == parent
         || path
@@ -419,7 +429,7 @@ fn within(path: &str, parent: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-fn entries(config: &Value) -> Result<Vec<Value>> {
+pub fn entries(config: &Value) -> Result<Vec<Value>> {
     let mut values = Vec::new();
     if let Some(locals) = config["localRoots"].as_array() {
         for local in locals {
@@ -478,7 +488,7 @@ pub fn utc_millis() -> Result<i64> {
         .map_err(|_| Error::new("INTERNAL_ERROR", 1, "The system clock is out of range."))
 }
 
-fn nonempty<'a>(value: &'a str, field: &'static str) -> Result<&'a str> {
+pub fn nonempty<'a>(value: &'a str, field: &'static str) -> Result<&'a str> {
     let value = value.trim();
     if value.is_empty() || value.chars().count() > 256 || value.chars().any(char::is_control) {
         return Err(Error::invalid(

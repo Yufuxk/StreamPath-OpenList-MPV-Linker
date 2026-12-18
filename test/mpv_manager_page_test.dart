@@ -651,9 +651,11 @@ void main() {
             final bytes = await image.toByteData(
               format: ui.ImageByteFormat.png,
             );
-            File(
+            final preview = File(
               'build/mpv-manager-extension/compact-input-en.png',
-            ).writeAsBytesSync(bytes!.buffer.asUint8List());
+            );
+            await preview.parent.create(recursive: true);
+            await preview.writeAsBytes(bytes!.buffer.asUint8List());
             image.dispose();
           });
         }

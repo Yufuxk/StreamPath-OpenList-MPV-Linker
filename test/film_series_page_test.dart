@@ -72,6 +72,7 @@ void main() {
   testWidgets('主库设置提供 Bangumi 下载入口，安装前来源保持关闭', (tester) async {
     final fixture = await _fixture(tester);
     final catalog = (await tester.runAsync(fixture.app.getFilmCatalog))!;
+    await tester.runAsync(() => catalog.store.setLanguage('ja-JP'));
     final discovery = FilmRelationDiscovery(
       store: catalog.store,
       providers: [
@@ -114,10 +115,16 @@ void main() {
       ),
     );
     final download = find.text('下载 Bangumi 关系数据');
+    final loadedLanguage = find.byKey(
+      const ValueKey('ja-JP'),
+      skipOffstage: false,
+    );
     await pumpUntil(
       tester,
-      () => download.evaluate().isNotEmpty,
-      reason: '主库创建的发现服务接入 Bangumi 的真实设置入口',
+      () =>
+          download.evaluate().isNotEmpty &&
+          loadedLanguage.evaluate().isNotEmpty,
+      reason: '主库设置读取资料语言并显示 Bangumi 下载入口',
     );
     await tester.ensureVisible(download);
     await tester.pumpAndSettle();

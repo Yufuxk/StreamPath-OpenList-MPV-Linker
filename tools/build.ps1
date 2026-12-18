@@ -195,7 +195,13 @@ if (-not $SkipAnalyze) {
 
 # ── 2. 构建 ──
 Invoke-Step "flutter build windows --$Mode" {
-    flutter build windows "--$Mode" "--build-name=$($ReleaseVersion.Name)" "--build-number=$BuildNumber" "--dart-define=STREAMPATH_VERSION=$($ReleaseVersion.Full)"
+    $PreviousReleaseSqlite = $env:STREAMPATH_RELEASE_SQLITE
+    try {
+        $env:STREAMPATH_RELEASE_SQLITE = if ($Mode -eq 'release') { '1' } else { $null }
+        flutter build windows "--$Mode" "--build-name=$($ReleaseVersion.Name)" "--build-number=$BuildNumber" "--dart-define=STREAMPATH_VERSION=$($ReleaseVersion.Full)"
+    } finally {
+        $env:STREAMPATH_RELEASE_SQLITE = $PreviousReleaseSqlite
+    }
 }
 
 $exe = Join-Path $BuildOutput 'streampath.exe'
@@ -217,6 +223,13 @@ if ($Mode -eq 'debug') {
     }
     if (Test-Path -LiteralPath $KernelBlob -PathType Leaf) {
         throw "$ModeDirectory 产物意外包含 Debug kernel_blob.bin：$KernelBlob"
+    }
+}
+if ($Mode -eq 'release') {
+    foreach ($RuntimeFile in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
+        if (-not (Test-Path -LiteralPath (Join-Path $BuildOutput $RuntimeFile) -PathType Leaf)) {
+            throw "Release build is missing the Visual C++ runtime: $RuntimeFile"
+        }
     }
 }
 Write-Host "构建完成：$exe" -ForegroundColor Green

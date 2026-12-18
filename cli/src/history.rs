@@ -11,8 +11,12 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     catalog::{Page, PageArgs},
-    playlist::{self, Change, Snapshot},
+    config_tx::{self, Approval},
+    metadata::ReviewChange,
+    metadata_edit::Correction,
+    playlist::{self, Snapshot},
     protocol::{Error, Response, Result, request_id},
+    scan_history, source_edit,
     store::{Root, read_bounded, revision},
 };
 
@@ -45,6 +49,16 @@ struct Plan {
     change: Change,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Change {
+    Playlist(Box<playlist::Change>),
+    Edit(source_edit::Change),
+    Review { review: ReviewChange },
+    Correction { correction: Box<Correction> },
+    Scan { scan: scan_history::Revert },
+}
+
 pub fn read_draft(file: &Path) -> Result<Vec<u8>> {
     let input = if file.as_os_str() == "-" {
         let mut bytes = Vec::new();
@@ -62,14 +76,27 @@ pub fn read_draft(file: &Path) -> Result<Vec<u8>> {
     Ok(input)
 }
 
-pub fn make(root: &Root, timeout: Duration, input: &[u8], dry_run: bool) -> Result<Response> {
+pub fn make(
+    root: &Root,
+    timeout: Duration,
+    input: &[u8],
+    dry_run: bool,
+    domain: &str,
+) -> Result<Response> {
     let bytes = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
     if bytes.len() as u64 > PLAN_LIMIT {
         return Err(Error::invalid("file", "The plan exceeds the input limit."));
     }
     let draft: Draft = serde_json::from_slice(bytes)
         .map_err(|_| Error::invalid("file", "The file does not conform to the CLI plan schema."))?;
-    if draft.schema_version != 1 || !draft.kind.starts_with("playlist.") {
+    let supported = match domain {
+        "source" => draft.kind == "source.update",
+        "root" => draft.kind == "root.update",
+        "metadata" => matches!(draft.kind.as_str(), "metadata.confirm" | "metadata.correct"),
+        "playlist" => draft.kind.starts_with("playlist."),
+        _ => unreachable!("Only supported command domains create plans"),
+    };
+    if draft.schema_version != 1 || !supported {
         return Err(Error::new(
             "UNSUPPORTED",
             2,
@@ -78,8 +105,21 @@ pub fn make(root: &Root, timeout: Duration, input: &[u8], dry_run: bool) -> Resu
     }
     let build = |db: &Connection| -> Result<Plan> {
         verify_revision(db, draft.base_revision)?;
-        let change =
-            playlist::prepare(db, &draft.kind, draft.payload, now()?.saturating_mul(1000))?;
+        let change = match domain {
+            "playlist" => Change::Playlist(Box::new(playlist::prepare(
+                db,
+                &draft.kind,
+                draft.payload,
+                now()?.saturating_mul(1000),
+            )?)),
+            "metadata" if draft.kind == "metadata.confirm" => Change::Review {
+                review: ReviewChange::prepare(db, draft.payload)?,
+            },
+            "metadata" => Change::Correction {
+                correction: Box::new(Correction::prepare(db, draft.payload, timeout)?),
+            },
+            _ => Change::Edit(source_edit::prepare(root, db, &draft.kind, draft.payload)?),
+        };
         Ok(Plan {
             base_revision: draft.base_revision,
             root_id: instance_id(root)?,
@@ -95,9 +135,80 @@ pub fn make(root: &Root, timeout: Duration, input: &[u8], dry_run: bool) -> Resu
 pub fn revert(root: &Root, timeout: Duration, commit: &str, dry_run: bool) -> Result<Response> {
     save_or_preview(root, timeout, dry_run, |db| {
         let current = current_revision(db)?;
-        let commit = get_record(db, "commit_id", commit)?
-            .ok_or_else(|| Error::not_found("The commit does not exist."))?;
+        let target = commit;
+        let commit = get_record(db, "commit_id", target)?.unwrap_or_default();
         let kind = commit["kind"].as_str().unwrap_or_default();
+        let job = if matches!(kind, scan_history::KIND | scan_history::BATCH_KIND) {
+            commit["result"]["jobId"].as_str()
+        } else if commit.is_null()
+            && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM cli_jobs WHERE id=? AND kind=?)",
+                params![target, scan_history::KIND],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            Some(target)
+        } else {
+            None
+        };
+        if let Some(job) = job {
+            return Ok(Plan {
+                base_revision: current,
+                root_id: instance_id(root)?,
+                expires_at: now()? + PLAN_DURATION,
+                kind: scan_history::REVERT_KIND.to_owned(),
+                confirm: true,
+                change: Change::Scan {
+                    scan: scan_history::Revert::prepare(root, db, job)?,
+                },
+            });
+        }
+        if commit.is_null() {
+            return Err(Error::not_found("The commit or scan task does not exist."));
+        }
+        if matches!(kind, "metadata.confirm" | "metadata.confirm-revert") {
+            return Ok(Plan {
+                base_revision: current,
+                root_id: instance_id(root)?,
+                expires_at: now()? + PLAN_DURATION,
+                kind: "metadata.confirm-revert".to_owned(),
+                confirm: false,
+                change: Change::Review {
+                    review: ReviewChange::reverse(db, &commit)?,
+                },
+            });
+        }
+        if matches!(kind, "metadata.correct" | "metadata.correct-revert") {
+            return Ok(Plan {
+                base_revision: current,
+                root_id: instance_id(root)?,
+                expires_at: now()? + PLAN_DURATION,
+                kind: "metadata.correct-revert".to_owned(),
+                confirm: false,
+                change: Change::Correction {
+                    correction: Box::new(Correction::reverse(db, &commit)?),
+                },
+            });
+        }
+        if matches!(
+            kind,
+            "source.update" | "source.revert" | "root.update" | "root.revert"
+        ) {
+            let change = source_edit::reverse(root, db, &commit)?;
+            let kind = if change.is_source() {
+                "source.revert"
+            } else {
+                "root.revert"
+            };
+            return Ok(Plan {
+                base_revision: current,
+                root_id: instance_id(root)?,
+                expires_at: now()? + PLAN_DURATION,
+                kind: kind.to_owned(),
+                confirm: false,
+                change: Change::Edit(change),
+            });
+        }
         if !kind.starts_with("playlist.") && kind != "history.revert" {
             return Err(Error::new(
                 "UNSUPPORTED",
@@ -113,7 +224,8 @@ pub fn revert(root: &Root, timeout: Duration, commit: &str, dry_run: bool) -> Re
             serde_json::from_value::<Option<Snapshot>>(commit[field].clone())
                 .map_err(|_| Error::integrity("A stored commit has an invalid playlist snapshot."))
         };
-        let change = Change::reverse(playlist_id.to_owned(), parse("before")?, parse("after")?);
+        let change =
+            playlist::Change::reverse(playlist_id.to_owned(), parse("before")?, parse("after")?);
         change.verify(db)?;
         Ok(Plan {
             base_revision: current,
@@ -121,7 +233,7 @@ pub fn revert(root: &Root, timeout: Duration, commit: &str, dry_run: bool) -> Re
             expires_at: now()? + PLAN_DURATION,
             kind: "history.revert".to_owned(),
             confirm: change.after.is_none(),
-            change,
+            change: Change::Playlist(Box::new(change)),
         })
     })
 }
@@ -139,7 +251,8 @@ fn save_or_preview(
         return Ok(plan_response(None, &plan, None, "validated"));
     }
     let (_owner, mut db) = root.writable_catalog(timeout)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // 预检先持有读快照，避免大扫描组在校验期间挡住 GUI 写入。
+    let tx = db.transaction()?;
     let plan = build(&tx)?;
     let plan_id = request_id(None)?;
     let body = encode(&plan)?;
@@ -169,7 +282,14 @@ fn plan_response(
         ..Response::item(json!({
             "planId":id,"kind":plan.kind,"rootId":plan.root_id,"expiresAtEpochSeconds":plan.expires_at,
             "confirmationDigest":if plan.confirm { hash } else { None },
-            "requiresConfirmation":plan.confirm,"impact":plan.change.overview()
+            "requiresConfirmation":plan.confirm,"impact":match &plan.change {
+                Change::Playlist(change) => change.overview(),
+                Change::Edit(change) => change.overview(),
+                Change::Review { review } => json!({"before":review.before,"after":review.after}),
+                Change::Correction { correction } => correction.overview(),
+                Change::Scan { scan } => json!({"jobId":scan.job_id,"rootId":scan.root_id,
+                    "batches":scan.batches,"resourcesRestored":scan.changed,"resourcesRetained":scan.retained}),
+            }
         }))
     }
 }
@@ -189,7 +309,37 @@ pub fn apply(
     id: &str,
     confirm: Option<&str>,
     request: &str,
+    offline: bool,
 ) -> Result<Response> {
+    if matches!(
+        edit_kind(root, timeout, id)?.as_deref(),
+        Some("source.update" | "source.revert")
+    ) {
+        let (plan, body, _) = load(&root.catalog(timeout)?, id)?;
+        let Change::Edit(change) = plan.change else {
+            return Err(Error::integrity("The stored source plan has no edit."));
+        };
+        if plan.root_id != instance_id(root)? {
+            return Err(Error::new(
+                "CONFLICT",
+                4,
+                "The plan belongs to another data root.",
+            ));
+        }
+        let input = json!({"planId":id,"planHash":digest(&body)});
+        return config_tx::edit_with_plan(
+            root,
+            timeout,
+            request,
+            &plan.kind,
+            &input,
+            Some(Approval {
+                id,
+                revision: plan.base_revision,
+            }),
+            |db, config| change.apply_source(root, db, config, offline),
+        );
+    }
     let (_owner, mut db) = root.writable_catalog(timeout)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (plan, body, applied) = load(&tx, id)?;
@@ -227,7 +377,31 @@ pub fn apply(
     }
     verify_revision(&tx, plan.base_revision)?;
     tx.execute("UPDATE cli_state SET observe_external=0 WHERE id=1", [])?;
-    let result = plan.change.apply(&tx)?;
+    let (before, after, result) = match &plan.change {
+        Change::Playlist(change) => (
+            encode(&change.before)?,
+            encode(&change.after)?,
+            change.apply(&tx)?,
+        ),
+        Change::Edit(change) => (
+            encode(&change.before)?,
+            encode(&change.after)?,
+            change.apply_root(root, &tx, offline)?,
+        ),
+        Change::Review { review } => (
+            encode(&review.before)?,
+            encode(&review.after)?,
+            review.apply(&tx)?,
+        ),
+        Change::Correction { correction } => {
+            let (before, after, result) = correction.apply(&tx)?;
+            (encode(&before)?, encode(&after)?, result)
+        }
+        Change::Scan { scan } => {
+            let (before, after, result) = scan.apply(root, &tx)?;
+            (encode(&before)?, encode(&after)?, result)
+        }
+    };
     let next = plan
         .base_revision
         .checked_add(1)
@@ -247,8 +421,8 @@ pub fn apply(
             request,
             input_hash,
             plan.kind,
-            encode(&plan.change.before)?,
-            encode(&plan.change.after)?,
+            before,
+            after,
             encode(&result)?
         ],
     )?;
@@ -426,7 +600,9 @@ fn instance_id(root: &Root) -> Result<String> {
 fn load(db: &Connection, id: &str) -> Result<(Plan, String, Option<i64>)> {
     let (body, applied): (String, Option<i64>) = db
         .query_row(
-            "SELECT body_json,result_revision FROM cli_plans WHERE plan_id=? AND (kind LIKE 'playlist.%' OR kind='history.revert')",
+            "SELECT body_json,result_revision FROM cli_plans WHERE plan_id=? AND
+              (kind LIKE 'playlist.%' OR kind IN ('history.revert','source.update','source.revert','root.update','root.revert',
+                'metadata.confirm','metadata.confirm-revert','metadata.correct','metadata.correct-revert','library.scan.revert'))",
             [id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -435,6 +611,15 @@ fn load(db: &Connection, id: &str) -> Result<(Plan, String, Option<i64>)> {
     let plan =
         serde_json::from_str(&body).map_err(|_| Error::integrity("A stored plan is invalid."))?;
     Ok((plan, body, applied))
+}
+
+pub fn edit_kind(root: &Root, timeout: Duration, id: &str) -> Result<Option<String>> {
+    let db = root.catalog(timeout)?;
+    current_revision(&db)?;
+    Ok(db.query_row(
+        "SELECT kind FROM cli_plans WHERE plan_id=? AND kind IN ('source.update','source.revert','root.update','root.revert')",
+        [id], |row| row.get(0),
+    ).optional()?)
 }
 
 struct RawReceipt {

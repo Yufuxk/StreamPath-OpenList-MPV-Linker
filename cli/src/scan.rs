@@ -1,14 +1,15 @@
 use std::{collections::BTreeSet, fs, time::Duration};
 
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
-use serde::Deserialize;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    protocol::{Error, Response, Result},
+    protocol::{Error, Response, Result, request_id},
+    scan_history::{self, BATCH, BATCH_KIND, Batch, Delta, FileState, KIND, Progress, RootState},
     source::{self, direct_commit, direct_replay},
-    store::{ROOT_ENABLED, Root},
+    store::Root,
     task::{Lease, Spec},
     webdav::Entry as DirectoryEntry,
 };
@@ -19,12 +20,20 @@ struct DirectoryExclusions {
     exact: bool,
 }
 
+#[derive(Serialize)]
 struct Entry {
     path: String,
     parent: String,
     key: String,
     name: String,
     kind: &'static str,
+}
+
+struct ScanRequest<'a> {
+    root_id: i64,
+    job_id: &'a str,
+    digest: &'a str,
+    timeout: Duration,
 }
 
 pub fn scan(
@@ -37,166 +46,320 @@ pub fn scan(
 ) -> Result<Response> {
     let digest = format!(
         "{:x}",
-        Sha256::digest(
-            json!({"kind":"library.scan","rootId":id})
-                .to_string()
-                .as_bytes()
-        )
+        Sha256::digest(json!({"kind":KIND,"rootId":id}).to_string().as_bytes())
     );
     let (_owner, mut db) = root.writable_catalog(timeout)?;
     if let Some(result) = direct_replay(&db, request, &digest)? {
         return Ok(result);
     }
+    if scan_history::is_reverted(&db, request)? {
+        return Err(Error::new(
+            "CONFLICT",
+            4,
+            "This scan was reverted. Start a new scan.",
+        ));
+    }
+    let saved = scan_history::latest(&db, request)?;
     let task = Lease::start(
         root,
         &db,
         Spec {
             id: request,
-            kind: "library.scan",
+            kind: KIND,
             catalog_root: id,
             limit: None,
             resume,
         },
     )?;
     started();
-    let result = (|| {
-        let (source_id,kind,name,path,generation,status,enabled):(String,String,String,String,i64,String,bool)=db.query_row(
-        &format!("SELECT c.source_id,c.source_kind,c.display_name,c.root_path,c.scan_generation,c.scan_status,({ROOT_ENABLED})
-        FROM catalog_roots c WHERE c.id=?"),[id],
-        |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?))
-    ).optional()?.ok_or_else(||Error::not_found("The catalog root does not exist."))?;
-        if !matches!(kind.as_str(), "local" | "webdav") {
-            return Err(Error::new(
-                "UNSUPPORTED",
-                2,
-                "The independent scanner supports local and WebDAV sources.",
-            ));
-        }
-        if !enabled || status == "running" {
-            return Err(Error::new(
-                "CONFLICT",
-                4,
-                "The catalog root is disabled or still has an active GUI scan.",
-            ));
-        }
-        let config = root.read_config()?;
-        let configured = source::find(&config, &source_id)?;
-        if configured["enabled"] != true {
-            return Err(Error::new("CONFLICT", 4, "The media source is disabled."));
-        }
-        if path.rsplit('/').next().is_some_and(optical_directory) {
-            return Err(Error::invalid(
-                "root",
-                "Choose a root above the disc structure directory.",
-            ));
-        }
-        let preference: Option<String> = db
-            .query_row(
-                "SELECT value_json FROM catalog_preferences WHERE key='directory_exclusions'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let exclusions: DirectoryExclusions = preference
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()
-            .map_err(|_| Error::integrity("The directory exclusion rules are invalid."))?
-            .unwrap_or_default();
-        let local = kind == "local";
-        let (entries, visited) = if local {
-            discover(&path, &name, &exclusions, true, |child| {
-                task.check()?;
-                list_local(&configured, child)
-            })?
-        } else {
-            let dav = source::webdav(&config, &source_id, timeout)?;
-            discover(&path, &name, &exclusions, false, |child| {
-                task.check()?;
-                dav.list(child)
-            })?
-        };
-        task.check()?;
-        task.progress(&db, visited, entries.len())?;
-        let next = generation
-            .checked_add(1)
-            .ok_or_else(|| Error::integrity("The scan generation is exhausted."))?;
-        let now = source::utc_millis()?;
-        #[cfg(windows)]
-        let _config_gate = if root.is_gui_owned() {
-            let gate = crate::gui_bridge::config_guard()?;
-            if source::find(&root.read_config()?, &source_id)? != configured {
-                return Err(Error::new(
-                    "CONFLICT",
-                    4,
-                    "The media source changed during discovery.",
-                ));
+    let published = saved.as_ref().map_or(0, |(progress, _)| progress.batches);
+    let result = run_batches(
+        &mut db,
+        root,
+        &task,
+        ScanRequest {
+            root_id: id,
+            job_id: request,
+            digest: &digest,
+            timeout,
+        },
+        saved,
+    );
+    let result = match result {
+        Err(cause) if cause.code != "TASK_CANCELLED" => {
+            let progress =
+                scan_history::latest(&db, request)?.map_or(0, |(progress, _)| progress.batches);
+            if progress > 0
+                && (progress > published
+                    || !matches!(cause.code.as_ref(), "CONFLICT" | "DATA_BUSY"))
+            {
+                Err(Error::new(
+                    "PARTIAL_FAILURE",
+                    10,
+                    "The scan stopped with published batches.",
+                )
+                .with_details(
+                    json!({"jobId":request,"publishedBatches":progress,"cause":cause.data()}),
+                ))
+            } else {
+                Err(cause)
             }
-            Some(gate)
-        } else {
-            None
-        };
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let unchanged: bool = tx.query_row(
-            &format!("SELECT EXISTS(SELECT 1 FROM catalog_roots c WHERE id=? AND
-              source_id=? AND root_path=? AND scan_generation=? AND scan_status=? AND ({ROOT_ENABLED}))"),
-            params![id, source_id, path, generation, status],
-            |row| row.get(0),
-        )?;
-        if !unchanged {
+        }
+        result => result,
+    };
+    if result.is_err() {
+        task.finish(&db, result)
+    } else {
+        result
+    }
+}
+
+fn run_batches(
+    db: &mut Connection,
+    root: &Root,
+    task: &Lease<'_>,
+    request: ScanRequest<'_>,
+    saved: Option<(Progress, Batch)>,
+) -> Result<Response> {
+    let ScanRequest {
+        root_id: id,
+        job_id: request,
+        digest,
+        timeout,
+    } = request;
+    let mut live = RootState::read(db, id)?;
+    if !matches!(live.kind.as_str(), "local" | "webdav") {
+        return Err(Error::new(
+            "UNSUPPORTED",
+            2,
+            "The independent scanner supports local and WebDAV sources.",
+        ));
+    }
+    if !live.enabled || live.status == "running" {
+        return Err(Error::new(
+            "CONFLICT",
+            4,
+            "The catalog root is disabled or still has an active GUI scan.",
+        ));
+    }
+    if live.path.rsplit('/').next().is_some_and(optical_directory) {
+        return Err(Error::invalid(
+            "root",
+            "Choose a root above the disc structure directory.",
+        ));
+    }
+    let config = root.read_config()?;
+    let configured = source::find(&config, &live.source)?;
+    if configured["enabled"] != true {
+        return Err(Error::new("CONFLICT", 4, "The media source is disabled."));
+    }
+    let preference = exclusions_json(db)?;
+    let exclusions: DirectoryExclusions = preference
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|_| Error::integrity("The directory exclusion rules are invalid."))?
+        .unwrap_or_default();
+    let (prior, mut progress) = match saved {
+        Some((progress, batch)) => {
+            if live != batch.root {
+                return Err(stale_scan());
+            }
+            (batch.prior_root, progress)
+        }
+        None => (
+            live.clone(),
+            Progress {
+                job_id: request.to_owned(),
+                root_id: id,
+                generation: live.next_generation()?,
+                state: "running".to_owned(),
+                ..Progress::default()
+            },
+        ),
+    };
+
+    let local = live.kind == "local";
+    let (entries, visited) = if local {
+        discover(&live.path, &live.name, &exclusions, true, |child| {
+            task.check()?;
+            list_local(&configured, child)
+        })?
+    } else {
+        let dav = source::webdav(&config, &live.source, timeout)?;
+        discover(&live.path, &live.name, &exclusions, false, |child| {
+            task.check()?;
+            dav.list(child)
+        })?
+    };
+    let mut inventory = Sha256::new();
+    inventory.update(
+        json!({"source":configured,"exclusions":preference,"directories":visited}).to_string(),
+    );
+    for entry in &entries {
+        inventory.update(serde_json::to_vec(entry).expect("Inventory entries are serializable"));
+    }
+    let inventory = format!("{:x}", inventory.finalize());
+    if progress.batches > 0 && progress.inventory != inventory {
+        return Err(Error::new(
+            "CONFLICT",
+            4,
+            "The inventory changed after a batch was published.",
+        )
+        .with_hint("Revert the published group or start a fresh scan."));
+    }
+    progress.inventory = inventory;
+    progress.directories = visited;
+    progress.files = entries.len();
+    task.check()?;
+    task.progress(db, visited, entries.len())?;
+    loop {
+        task.check()?;
+        #[cfg(windows)]
+        let _config_gate = root
+            .is_gui_owned()
+            .then(crate::gui_bridge::config_guard)
+            .transpose()?;
+        if source::find(&root.read_config()?, &live.source)? != configured {
             return Err(Error::new(
                 "CONFLICT",
                 4,
-                "The scan root changed during discovery.",
+                "The media source changed during discovery or publication.",
             ));
+        }
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if RootState::read(&tx, id)? != live
+            || exclusions_json(&tx)? != preference
+            || scan_history::is_reverted(&tx, request)?
+        {
+            return Err(stale_scan());
         }
         tx.execute("UPDATE cli_state SET observe_external=0 WHERE id=1", [])?;
-        {
-            let mut record=tx.prepare(
-            "INSERT INTO resources (
-             root_id,relative_path,path_key,parent_path,name,media_kind,last_seen_generation,availability,created_at
-             ) VALUES (?,?,?,?,?,?,?,'present',?)
-             ON CONFLICT(root_id,path_key) DO UPDATE SET
-             relative_path=excluded.relative_path,parent_path=excluded.parent_path,name=excluded.name,
-             media_kind=excluded.media_kind,last_seen_generation=excluded.last_seen_generation,availability='present'"
-        )?;
-            for entry in &entries {
-                record.execute(params![
-                    id,
-                    entry.path,
-                    entry.key,
-                    entry.parent,
-                    entry.name,
-                    entry.kind,
-                    next,
-                    now
-                ])?;
-            }
+        let now = source::utc_millis()?;
+        let mut changes = Vec::with_capacity(BATCH);
+        let end = (progress.published_files + BATCH).min(entries.len());
+        for entry in &entries[progress.published_files..end] {
+            changes.push(publish_file(&tx, id, progress.generation, entry, now)?);
         }
-        task.check()?;
-        let missing=tx.execute(
-        "UPDATE resources SET availability='missing' WHERE root_id=? AND last_seen_generation<>? AND availability='present'",
-        params![id,next],
-    )?;
-        tx.execute(
-        "UPDATE catalog_roots SET scan_generation=?,scan_status='completed',last_success_at=?,last_error=NULL WHERE id=?",
-        params![next,now,id],
-    )?;
-        let data = json!({"jobId":request,"rootId":id,"generation":next,"directories":visited,"files":entries.len(),"newlyMissing":missing,"state":"completed"});
+        progress.published_files = end;
+        let complete = if end == entries.len() {
+            let remaining = BATCH - changes.len();
+            let unseen = FileState::unseen(&tx, id, progress.generation, remaining + 1)?;
+            let complete = unseen.len() <= remaining;
+            for before in unseen.into_iter().take(remaining) {
+                tx.execute(
+                    "UPDATE resources SET availability='missing' WHERE id=?",
+                    [before.id],
+                )?;
+                let after = FileState {
+                    availability: "missing".to_owned(),
+                    ..before.clone()
+                };
+                changes.push(Delta {
+                    before: Some(before),
+                    after,
+                });
+                progress.newly_missing += 1;
+            }
+            complete
+        } else {
+            false
+        };
+        live.generation = progress.generation;
+        if complete {
+            live.status = "completed".to_owned();
+            live.last_success = Some(now);
+            live.last_error = None;
+            progress.state = "completed".to_owned();
+        }
+        live.write_scan_state(&tx, id)?;
+        progress.batches += 1;
+        let journal = serde_json::to_value(Batch {
+            prior_root: prior.clone(),
+            root: live.clone(),
+            files: changes,
+        })
+        .map_err(|_| Error::integrity("Could not encode the scan batch."))?;
+        let data = serde_json::to_value(&progress)
+            .map_err(|_| Error::integrity("Could not encode scan progress."))?;
+        let batch_request = if complete {
+            request.to_owned()
+        } else {
+            request_id(None)?
+        };
         let result = direct_commit(
             &tx,
-            request,
-            &digest,
-            "library.scan",
-            json!({"rootId":id,"generation":generation}),
+            &batch_request,
+            digest,
+            if complete { KIND } else { BATCH_KIND },
+            journal,
             &data,
             &data,
+        )?;
+        tx.execute(
+            "UPDATE cli_jobs SET state=?,result_json=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",
+            params![progress.state,data.to_string(),request],
         )?;
         task.check()?;
         tx.commit()?;
-        Ok(result)
-    })();
-    task.finish(&db, result)
+        #[cfg(windows)]
+        if root.is_gui_owned()
+            && let Some(revision) = result.revision
+        {
+            crate::gui_bridge::publish_catalog_revision(revision);
+        }
+        if complete {
+            return Ok(result);
+        }
+    }
+}
+
+fn publish_file(
+    db: &Connection,
+    root_id: i64,
+    generation: i64,
+    entry: &Entry,
+    now: i64,
+) -> Result<Delta> {
+    let before = FileState::at_key(db, root_id, &entry.key)?;
+    let id = db.prepare_cached(
+        "INSERT INTO resources (root_id,relative_path,path_key,parent_path,name,media_kind,last_seen_generation,availability,created_at)
+         VALUES (?,?,?,?,?,?,?,'present',?)
+         ON CONFLICT(root_id,path_key) DO UPDATE SET relative_path=excluded.relative_path,parent_path=excluded.parent_path,
+         name=excluded.name,media_kind=excluded.media_kind,last_seen_generation=excluded.last_seen_generation,availability='present'
+         RETURNING id",
+    )?.query_row(
+        params![root_id,entry.path,entry.key,entry.parent,entry.name,entry.kind,generation,now], |row| row.get(0),
+    )?;
+    let after = FileState {
+        id,
+        path: entry.path.clone(),
+        key: entry.key.clone(),
+        parent: entry.parent.clone(),
+        name: entry.name.clone(),
+        kind: entry.kind.to_owned(),
+        generation,
+        availability: "present".to_owned(),
+    };
+    Ok(Delta { before, after })
+}
+
+fn exclusions_json(db: &Connection) -> Result<Option<String>> {
+    Ok(db
+        .query_row(
+            "SELECT value_json FROM catalog_preferences WHERE key='directory_exclusions'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+fn stale_scan() -> Error {
+    Error::new(
+        "CONFLICT",
+        4,
+        "The scan root or exclusion rules changed during discovery or publication.",
+    )
 }
 
 fn discover(

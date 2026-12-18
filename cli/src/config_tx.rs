@@ -48,7 +48,9 @@ pub fn edit(
     input: &Value,
     transform: impl FnOnce(&mut Value) -> Result<Edit>,
 ) -> Result<Response> {
-    edit_with_plan(root, timeout, request, kind, input, None, transform)
+    edit_with_plan(root, timeout, request, kind, input, None, |_, config| {
+        transform(config)
+    })
 }
 
 pub fn edit_with_plan(
@@ -58,7 +60,7 @@ pub fn edit_with_plan(
     kind: &str,
     input: &Value,
     approval: Option<Approval<'_>>,
-    transform: impl FnOnce(&mut Value) -> Result<Edit>,
+    transform: impl FnOnce(&Connection, &mut Value) -> Result<Edit>,
 ) -> Result<Response> {
     let input_hash = hash(&json!({"kind":kind,"input":input}).to_string());
     let (_owner, mut db) = root.writable_catalog(timeout)?;
@@ -126,7 +128,7 @@ pub fn edit_with_plan(
             "Move the legacy plaintext credentials to Windows Credential Manager first.",
         ));
     }
-    let change = transform(&mut config)?;
+    let change = transform(&tx, &mut config)?;
     raw = serde_json::to_string_pretty(&config)
         .map_err(|_| Error::integrity("Could not encode the configuration."))?;
     raw.push('\n');

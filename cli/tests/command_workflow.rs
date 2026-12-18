@@ -106,6 +106,814 @@ fn create_plan(revision: i64) -> Value {
     })
 }
 
+fn scan_fixture() -> (Fixture, PathBuf, String) {
+    let fixture = Fixture::new();
+    fixture.init();
+    let media = fixture.base.join("批次 テスト");
+    fs::create_dir(&media).unwrap();
+    let source = fixture.json(
+        &[
+            "source",
+            "add",
+            "--type",
+            "local",
+            "--name",
+            "Batch",
+            "--path",
+            media.to_str().unwrap(),
+        ],
+        0,
+    );
+    let root = fixture.json(
+        &[
+            "root",
+            "add",
+            "--source",
+            source["data"]["id"].as_str().unwrap(),
+            "--name",
+            "Library",
+            "--path",
+            "/",
+        ],
+        0,
+    );
+    (fixture, media, root["data"]["id"].to_string())
+}
+
+#[test]
+fn scan_resume_and_group_revert_preserve_prior_availability_and_manual_bindings() {
+    let (fixture, media, root) = scan_fixture();
+    for i in 0..300 {
+        fs::write(media.join(format!("old_{i:03}.mkv")), b"old").unwrap();
+    }
+    let initial = fixture.json(&["library", "scan", "--root", &root], 0);
+    assert_eq!(initial["data"]["batches"], 2);
+    for i in 0..300 {
+        fs::remove_file(media.join(format!("old_{i:03}.mkv"))).unwrap();
+    }
+    for i in 0..515 {
+        fs::write(media.join(format!("new_{i:03}.mkv")), b"new").unwrap();
+    }
+    let db = fixture.db();
+    db.execute_batch(
+        "CREATE TRIGGER batch_io BEFORE INSERT ON resources WHEN NEW.name='new_256.mkv'
+                      BEGIN SELECT RAISE(ABORT,'test batch failure'); END;",
+    )
+    .unwrap();
+    let id = "6b4ca0c4-d54b-4e51-99c4-62e8d3a8b10d";
+    let stopped = fixture.json(
+        &["--request-id", id, "library", "scan", "--root", &root],
+        10,
+    );
+    assert_eq!(stopped["error"]["code"], "PARTIAL_FAILURE");
+    let partial = fixture.json(&["task", "get", id], 0);
+    assert_eq!(partial["data"]["state"], "failed");
+    assert_eq!(partial["data"]["result"]["publishedFiles"], 256);
+    assert_eq!(partial["data"]["result"]["newlyMissing"], 0);
+    assert_eq!(
+        fixture.json(&["library", "stats"], 0)["data"]["available"],
+        556
+    );
+    db.execute_batch("DROP TRIGGER batch_io").unwrap();
+    let changed = media.join("new_extra.mkv");
+    fs::write(&changed, b"new").unwrap();
+    assert_eq!(
+        fixture.json(&["task", "resume", id], 4)["error"]["code"],
+        "CONFLICT"
+    );
+    fs::remove_file(changed).unwrap();
+    let completed = fixture.json(&["task", "resume", id], 0);
+    assert_eq!(completed["data"]["publishedFiles"], 515);
+    assert_eq!(completed["data"]["newlyMissing"], 300);
+    assert_eq!(completed["data"]["batches"], 4);
+    assert_eq!(
+        fixture.json(&["--request-id", id, "library", "scan", "--root", &root], 0)["commitId"],
+        completed["commitId"]
+    );
+    assert_eq!(
+        fixture.json(&["library", "stats"], 0)["data"]["available"],
+        515
+    );
+
+    let (resource, source): (i64,String) = db.query_row(
+        "SELECT r.id,c.source_id FROM resources r JOIN catalog_roots c ON c.id=r.root_id WHERE r.name='new_000.mkv'",
+        [], |row| Ok((row.get(0)?,row.get(1)?)),
+    ).unwrap();
+    let draft = fixture.document("manual-after-scan.json",json!({"schemaVersion":1,"kind":"metadata.manual-create",
+        "baseRevision":completed["revision"],"payload":{"type":"movie","title":"手工保留",
+        "resources":[{"sourceId":source,"rootId":root.parse::<i64>().unwrap(),"resourceId":resource}]}}));
+    fixture.json(
+        &[
+            "metadata",
+            "manual-create",
+            "--file",
+            draft.to_str().unwrap(),
+        ],
+        0,
+    );
+    let preview = fixture.json(&["history", "revert", id, "--dry-run"], 0);
+    assert_eq!(preview["data"]["impact"]["batches"], 4);
+    assert_eq!(preview["data"]["impact"]["resourcesRetained"], 1);
+    let reverse = fixture.json(
+        &["history", "revert", completed["commitId"].as_str().unwrap()],
+        0,
+    );
+    let plan = reverse["data"]["planId"].as_str().unwrap();
+    assert_eq!(
+        fixture.json(&["plan", "apply", plan], 7)["error"]["code"],
+        "CONFIRMATION_REQUIRED"
+    );
+    let confirmed = reverse["data"]["confirmationDigest"].as_str().unwrap();
+    let result = fixture.json(&["plan", "apply", plan, "--confirm", confirmed], 0);
+    assert_eq!(result["data"]["resourcesRestored"], 814);
+    assert_eq!(
+        fixture.json(&["library", "stats"], 0)["data"]["available"],
+        301
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT binding_origin FROM resources WHERE id=? AND availability='present'",
+            [resource],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        "manual"
+    );
+    assert_eq!(
+        fixture.json(&["task", "get", id], 0)["data"]["result"]["reverted"],
+        true
+    );
+    assert_eq!(
+        fixture.json(&["history", "revert", id], 4)["error"]["code"],
+        "CONFLICT"
+    );
+}
+
+#[test]
+fn partial_scan_can_be_reverted_but_a_superseded_generation_cannot() {
+    let (fixture, media, root) = scan_fixture();
+    fs::write(media.join("keep.mkv"), b"existing").unwrap();
+    let earlier = fixture.json(&["library", "scan", "--root", &root], 0);
+    for i in 0..270 {
+        fs::write(media.join(format!("part_{i:03}.mkv")), b"fixture").unwrap();
+    }
+    let db = fixture.db();
+    db.execute_batch(
+        "CREATE TRIGGER fail_batch BEFORE INSERT ON resources WHEN NEW.name='part_255.mkv'
+          BEGIN SELECT RAISE(ABORT,'test batch failure'); END;",
+    )
+    .unwrap();
+    let id = "9b05d19b-6eb1-4f88-a9ab-af9ffc7a6ae4";
+    assert_eq!(
+        fixture.json(
+            &["--request-id", id, "library", "scan", "--root", &root],
+            10
+        )["error"]["code"],
+        "PARTIAL_FAILURE"
+    );
+    assert_eq!(
+        fixture.json(
+            &["history", "revert", earlier["commitId"].as_str().unwrap()],
+            4
+        )["error"]["code"],
+        "CONFLICT"
+    );
+    let reverse = fixture.json(&["history", "revert", id], 0);
+    let plan = reverse["data"]["planId"].as_str().unwrap();
+    let digest = reverse["data"]["confirmationDigest"].as_str().unwrap();
+    let reverted = fixture.json(&["plan", "apply", plan, "--confirm", digest], 0);
+    assert_eq!(reverted["data"]["batches"], 1);
+    assert_eq!(
+        fixture.json(&["library", "stats"], 0)["data"]["available"],
+        1
+    );
+    assert_eq!(
+        fixture.json(&["task", "resume", id], 4)["error"]["code"],
+        "CONFLICT"
+    );
+    db.execute_batch("DROP TRIGGER fail_batch").unwrap();
+    let fresh = fixture.json(&["library", "scan", "--root", &root], 0);
+    assert_eq!(fresh["data"]["files"], 271);
+    assert_eq!(
+        fresh["data"]["generation"].as_i64().unwrap(),
+        reverted["data"]["generation"].as_i64().unwrap() + 1
+    );
+}
+
+#[test]
+fn cancellation_and_process_exit_leave_only_durable_batches_and_resume_the_same_generation() {
+    use std::{
+        process::Stdio,
+        thread,
+        time::{Duration, Instant},
+    };
+    for kill in [false, true] {
+        let (fixture, media, root) = scan_fixture();
+        for i in 0..270 {
+            fs::write(media.join(format!("part_{i:03}.mkv")), b"fixture").unwrap();
+        }
+        let db = fixture.db();
+        db.pragma_update(None, "journal_mode", "WAL").unwrap();
+        // 延长第二批中的事务，便于从独立读连接观察首批提交并发送取消或终止进程。
+        db.execute_batch(
+            "CREATE TRIGGER slow_batch BEFORE INSERT ON resources WHEN NEW.name='part_256.mkv'
+          BEGIN SELECT sum(n) FROM (WITH RECURSIVE steps(n) AS
+          (SELECT 1 UNION ALL SELECT n+1 FROM steps WHERE n<16000000) SELECT n FROM steps); END;",
+        )
+        .unwrap();
+        let id = "51ea424a-2177-4644-a228-a814fd803d10";
+        let mut scan = Command::new(env!("CARGO_BIN_EXE_stream-path"))
+            .args([
+                "--data-dir",
+                fixture.root.to_str().unwrap(),
+                "--request-id",
+                id,
+                "--json",
+                "library",
+                "scan",
+                "--root",
+                &root,
+            ])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let published = loop {
+            let count = db
+                .query_row("SELECT count(*) FROM resources", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap();
+            if count == 256 || Instant::now() >= deadline || scan.try_wait().unwrap().is_some() {
+                break count;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        if kill || published != 256 {
+            let _ = scan.kill();
+        } else {
+            // 直接发送取消标记，避免另一个 CLI 进程的启动延迟占用批次间的窗口。
+            let marker = fixture
+                .root
+                .join(".streampath-cli")
+                .join("jobs")
+                .join(format!("{id}.cancel"));
+            fs::write(marker, b"cancel\n").unwrap();
+        }
+        let code = scan.wait().unwrap().code();
+        assert_eq!(
+            published, 256,
+            "the first batch must be durable before exercising the boundary"
+        );
+        if !kill {
+            assert_eq!(code, Some(10));
+        }
+        let status = fixture.json(&["task", "get", id], 0);
+        assert_eq!(
+            status["data"]["state"],
+            if kill { "interrupted" } else { "cancelled" }
+        );
+        assert_eq!(status["data"]["result"]["publishedFiles"], 256);
+        assert_eq!(
+            fixture.json(&["library", "stats"], 0)["data"]["available"],
+            256
+        );
+        db.execute_batch("DROP TRIGGER slow_batch").unwrap();
+        let resumed = fixture.json(&["task", "resume", id], 0);
+        assert_eq!(resumed["data"]["publishedFiles"], 270);
+        assert_eq!(
+            resumed["data"]["generation"],
+            status["data"]["result"]["generation"]
+        );
+        assert_eq!(resumed["data"]["batches"], 2);
+    }
+}
+
+fn edit_plan(fixture: &Fixture, domain: &str, revision: i64, id: Value, changes: Value) -> PathBuf {
+    fixture.document(
+        "edit.json",
+        json!({"schemaVersion":1,"kind":format!("{domain}.update"),"baseRevision":revision,
+            "payload":{"id":id,"changes":changes}}),
+    )
+}
+
+fn review_fixture(fixture: &Fixture) {
+    fixture
+        .db()
+        .execute_batch(
+            "UPDATE cli_state SET observe_external=0;
+         UPDATE resources SET review_required=1,binding_origin='search' WHERE id IN (1,3);
+         UPDATE cli_state SET observe_external=1;",
+        )
+        .unwrap();
+}
+
+fn review_plan(fixture: &Fixture, revision: i64, ids: &[i64]) -> PathBuf {
+    fixture.document(
+        "review.json",
+        json!({"schemaVersion":1,"kind":"metadata.confirm",
+        "baseRevision":revision,"payload":{"resourceIds":ids}}),
+    )
+}
+
+#[test]
+fn metadata_correct_keeps_source_values_and_reconciles_pinned_and_followed_episodes() {
+    let fixture = Fixture::new();
+    fixture.init();
+    fixture.seed();
+    let db = fixture.db();
+    db.execute_batch(
+        "UPDATE cli_state SET observe_external=0;
+         INSERT INTO works(id,media_type,identity_key,tmdb_id,title,original_title,overview,metadata_json,metadata_language,metadata_fetched_at)
+           VALUES(3,'tv','tmdb:tv:456',456,'Candidate','Candidate','Candidate overview','{}','en',0);
+         UPDATE works SET year=2020,poster_path='/old.jpg',metadata_json='{\"release_date\":\"2020-01-02\",\"tagline\":\"Network bonus\"}' WHERE id=1;
+         INSERT INTO film_playlists (id,name,source_id,source_kind,source_name,kind,created_at)
+           VALUES ('follows','Follows','local:sample','local','Fixture','custom',0);
+         INSERT INTO film_playlist_scopes VALUES ('follows',1,-1,0);
+         UPDATE cli_state SET observe_external=1;",
+    ).unwrap();
+    let pin = fixture.document("pinned.json",json!({"schemaVersion":1,"kind":"playlist.create","baseRevision":0,
+        "payload":{"name":"Pinned","sourceId":"local:sample","items":[{"kind":"resource","rootId":1,"resourceId":1,"note":"Keep"}]}}));
+    let pin = fixture.plan(&pin);
+    let pin = fixture.json(&["plan", "apply", pin["planId"].as_str().unwrap()], 0);
+    let pinned = pin["data"]["playlistId"].as_str().unwrap();
+    let document = |revision: i64, fields: Value, mappings: Value, replace: Value| {
+        fixture.document("correct.json",json!({"schemaVersion":1,"kind":"metadata.correct","baseRevision":revision,
+            "payload":{"workIdentity":"tmdb:tv:123","fields":fields,"episodeMappings":mappings,"replaceMatches":replace}}))
+    };
+    let invalid_date = document(
+        1,
+        json!({"year":2024,"release_date":"2024-02-30"}),
+        json!([]),
+        json!([]),
+    );
+    assert_eq!(
+        fixture.json(
+            &["metadata", "plan", "--file", invalid_date.to_str().unwrap()],
+            2
+        )["error"]["code"],
+        "INVALID_ARGUMENT"
+    );
+    let correction = document(
+        1,
+        json!({"title":"校正版","year":2024,"release_date":"2024-02-29","tagline":null}),
+        json!([{"resourceId":1,"season":2,"episode":3}]),
+        json!([]),
+    );
+    let preview = fixture.json(
+        &[
+            "metadata",
+            "plan",
+            "--file",
+            correction.to_str().unwrap(),
+            "--dry-run",
+        ],
+        0,
+    );
+    assert_eq!(preview["data"]["planId"], Value::Null);
+    assert_eq!(
+        fixture.json(&["playlist", "get", pinned], 0)["data"]["items"][0]["season"],
+        1
+    );
+    let plan = fixture.json(
+        &["metadata", "plan", "--file", correction.to_str().unwrap()],
+        0,
+    );
+    let applied = fixture.json(
+        &["plan", "apply", plan["data"]["planId"].as_str().unwrap()],
+        0,
+    );
+    assert_eq!(applied["revision"], 2);
+    assert_eq!(applied["data"]["playlistsChanged"], 2);
+    let pinned_items = &fixture.json(&["playlist", "get", pinned], 0)["data"]["items"];
+    assert_eq!(pinned_items[0]["season"], 2);
+    assert_eq!(pinned_items[0]["episode"], 3);
+    assert_eq!(pinned_items[0]["title"], "校正版");
+    let follows = fixture.json(&["playlist", "get", "follows"], 0);
+    assert!(
+        follows["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["season"] == 2 && item["episode"] == 3)
+    );
+    let meta: String = db
+        .query_row("SELECT metadata_json FROM works WHERE id=1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let meta: Value = serde_json::from_str(&meta).unwrap();
+    assert_eq!(meta["_manual"]["source"]["year"], 2020);
+    assert_eq!(meta["_manual"]["source"]["tagline"], "Network bonus");
+    assert!(
+        meta["_manual"]["patch"]
+            .as_object()
+            .unwrap()
+            .contains_key("tagline")
+    );
+    assert_eq!(
+        db.query_row("SELECT poster_path FROM works WHERE id=1", [], |row| row
+            .get::<_, String>(
+            0
+        ))
+        .unwrap(),
+        "/old.jpg"
+    );
+    // 退回资源映射时保留后续同作品的无关资料编辑。
+    let notes = document(2, json!({"overview":"后来编辑"}), json!([]), json!([]));
+    let notes = fixture.json(&["metadata", "plan", "--file", notes.to_str().unwrap()], 0);
+    fixture.json(
+        &["plan", "apply", notes["data"]["planId"].as_str().unwrap()],
+        0,
+    );
+    let reverse = fixture.json(
+        &["history", "revert", applied["commitId"].as_str().unwrap()],
+        0,
+    );
+    fixture.json(
+        &["plan", "apply", reverse["data"]["planId"].as_str().unwrap()],
+        0,
+    );
+    assert_eq!(
+        fixture.json(&["playlist", "get", pinned], 0)["data"]["items"][0]["episode"],
+        1
+    );
+    assert_eq!(
+        db.query_row("SELECT overview FROM works WHERE id=1", [], |row| row
+            .get::<_, String>(0))
+            .unwrap(),
+        "后来编辑"
+    );
+
+    let replace = document(
+        4,
+        json!({}),
+        json!([]),
+        json!([{"resourceId":1,"targetWorkIdentity":"tmdb:tv:456","season":3,"episode":1}]),
+    );
+    let replacement = fixture.json(
+        &["metadata", "plan", "--file", replace.to_str().unwrap()],
+        0,
+    );
+    let result = fixture.json(
+        &[
+            "plan",
+            "apply",
+            replacement["data"]["planId"].as_str().unwrap(),
+        ],
+        0,
+    );
+    assert_eq!(
+        result["data"]["resources"][0]["workIdentity"],
+        "tmdb:tv:456"
+    );
+    assert_eq!(result["data"]["resources"][0]["bindingOrigin"], "manual");
+    assert_eq!(
+        fixture.json(&["playlist", "get", pinned], 0)["data"]["items"][0]["workIdentity"],
+        "tmdb:tv:456"
+    );
+    assert_eq!(
+        db.query_row("SELECT work_id FROM resources WHERE id=3", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    let undo = fixture.json(
+        &["history", "revert", result["commitId"].as_str().unwrap()],
+        0,
+    );
+    fixture.json(
+        &["plan", "apply", undo["data"]["planId"].as_str().unwrap()],
+        0,
+    );
+    assert_eq!(
+        fixture.json(&["playlist", "get", pinned], 0)["data"]["items"][0]["workIdentity"],
+        "tmdb:tv:123"
+    );
+}
+
+#[test]
+fn confirms_pending_matches_without_changing_their_episode_and_can_undo() {
+    let fixture = Fixture::new();
+    fixture.init();
+    fixture.seed();
+    review_fixture(&fixture);
+    let invalid = review_plan(&fixture, 0, &[1, 2]);
+    assert_eq!(
+        fixture.json(
+            &["metadata", "plan", "--file", invalid.to_str().unwrap()],
+            4
+        )["error"]["code"],
+        "CONFLICT"
+    );
+    let file = review_plan(&fixture, 0, &[1, 3]);
+    let plan = fixture.json(&["metadata", "plan", "--file", file.to_str().unwrap()], 0);
+    let revised = fixture.json(
+        &["plan", "apply", plan["data"]["planId"].as_str().unwrap()],
+        0,
+    );
+    assert_eq!(revised["revision"], 1);
+    assert_eq!(revised["data"]["resources"][0]["bindingOrigin"], "manual");
+    assert_eq!(revised["data"]["resources"][1]["reviewRequired"], false);
+    let db = fixture.db();
+    let row = db.query_row(
+        "SELECT work_id,season_number,episode_number,binding_version,review_required FROM resources WHERE id=1",
+        [], |row| Ok((row.get::<_,i64>(0)?,row.get::<_,i64>(1)?,row.get::<_,i64>(2)?,
+            row.get::<_,i64>(3)?,row.get::<_,bool>(4)?)),
+    ).unwrap();
+    assert_eq!(row, (1, 1, 1, 1, false));
+    let inverse = fixture.json(
+        &["history", "revert", revised["commitId"].as_str().unwrap()],
+        0,
+    );
+    let result = fixture.json(
+        &["plan", "apply", inverse["data"]["planId"].as_str().unwrap()],
+        0,
+    );
+    assert_eq!(result["data"]["resources"][0]["bindingOrigin"], "search");
+    assert_eq!(result["data"]["resources"][0]["reviewRequired"], true);
+    assert_eq!(result["data"]["resources"][0]["bindingVersion"], 2);
+    assert_eq!(
+        fixture.json(
+            &["history", "revert", revised["commitId"].as_str().unwrap()],
+            4
+        )["error"]["code"],
+        "CONFLICT",
+    );
+}
+
+#[test]
+fn correction_imports_prepared_tmdb_details_atomically_and_reverts_the_binding() {
+    let fixture = Fixture::new();
+    fixture.init();
+    fixture.seed();
+    let db = fixture.db();
+    let draft = |target: &str, fetch: bool| {
+        fixture.document(
+            "replace.json",
+            json!({
+                "schemaVersion":1,"kind":"metadata.correct","baseRevision":0,
+                "payload":{"workIdentity":"tmdb:tv:123","replaceMatches":[{
+                    "resourceId":1,"targetWorkIdentity":target,"fetchMissingTmdb":fetch
+                }]}
+            }),
+        )
+    };
+    for (target, fetch, exit, code) in [
+        ("tmdb:movie:456", false, 3, "NOT_FOUND"),
+        ("tmdb:movie:+456", true, 2, "INVALID_ARGUMENT"),
+    ] {
+        let file = draft(target, fetch);
+        let result = fixture.json(
+            &[
+                "metadata",
+                "plan",
+                "--file",
+                file.to_str().unwrap(),
+                "--dry-run",
+            ],
+            exit,
+        );
+        assert_eq!(result["error"]["code"], code);
+    }
+    let local = draft("tmdb:movie:999", false);
+    let plan = fixture.json(&["metadata", "plan", "--file", local.to_str().unwrap()], 0);
+    let id = plan["data"]["planId"].as_str().unwrap();
+    let body: String = db
+        .query_row(
+            "SELECT body_json FROM cli_plans WHERE plan_id=?",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut body: Value = serde_json::from_str(&body).unwrap();
+    // 注入保存于计划中的 TMDB 详情，覆盖持久化和提交路径。
+    let change = &mut body["change"]["correction"];
+    change["after"]["resources"][0]["workId"] = Value::Null;
+    change["after"]["resources"][0]["workIdentity"] = json!("tmdb:movie:456");
+    change["imports"] = json!({"tmdb:movie:456":{
+        "work":{"id":456,"media":"movie","title":"新候補","original":"New Candidate","overview":"",
+            "year":2026,"poster":null,"backdrop":null,"content":{"id":456,"title":"新候補"}},
+        "language":"en","seasons":{}
+    }});
+    db.execute(
+        "UPDATE cli_plans SET body_json=? WHERE plan_id=?",
+        [body.to_string().as_str(), id],
+    )
+    .unwrap();
+    let preview = fixture.json(&["plan", "get", id], 0);
+    assert_eq!(
+        preview["data"]["impact"]["importedWorks"][0]["title"],
+        "新候補"
+    );
+    db.execute_batch(
+        "CREATE TRIGGER fail_import_bind BEFORE UPDATE OF work_id ON resources
+        BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END;",
+    )
+    .unwrap();
+    assert!(!fixture.run(&["plan", "apply", id]).status.success());
+    let catalog_contains_work = || {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM works WHERE identity_key='tmdb:movie:456')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap()
+    };
+    assert!(!catalog_contains_work());
+    db.execute_batch("DROP TRIGGER fail_import_bind").unwrap();
+    let result = fixture.json(&["plan", "apply", id], 0);
+    assert!(catalog_contains_work());
+    assert_eq!(result["revision"], 1);
+    assert_eq!(
+        result["data"]["resources"][0]["workIdentity"],
+        "tmdb:movie:456"
+    );
+    assert!(result["data"]["resources"][0]["workId"].is_number());
+    let undo = fixture.json(
+        &["history", "revert", result["commitId"].as_str().unwrap()],
+        0,
+    );
+    fixture.json(
+        &["plan", "apply", undo["data"]["planId"].as_str().unwrap()],
+        0,
+    );
+    let binding: i64 = db
+        .query_row("SELECT work_id FROM resources WHERE id=1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(binding, 1);
+    assert!(catalog_contains_work());
+}
+
+#[test]
+fn source_and_root_edits_recheck_dependencies_and_revert_changed_fields() {
+    let fixture = Fixture::new();
+    fixture.init();
+    let media = fixture.base.join("media");
+    fs::create_dir_all(media.join("shows")).unwrap();
+    fs::create_dir(media.join("films")).unwrap();
+    let result = fixture.json(
+        &[
+            "source",
+            "add",
+            "--type",
+            "local",
+            "--name",
+            "Media",
+            "--path",
+            media.to_str().unwrap(),
+        ],
+        0,
+    );
+    let source = &result["data"]["id"];
+    let result = fixture.json(
+        &[
+            "root",
+            "add",
+            "--source",
+            source.as_str().unwrap(),
+            "--name",
+            "Shows",
+            "--path",
+            "shows",
+        ],
+        0,
+    );
+    let root = &result["data"]["id"];
+    let config_path = fixture.root.join("config/stream_path_config.json");
+    let config_before = fs::read(&config_path).unwrap();
+    let source_edit = edit_plan(
+        &fixture,
+        "source",
+        2,
+        source.clone(),
+        json!({"name":"映像 テスト"}),
+    );
+    let file = source_edit.to_str().unwrap();
+    let preview = fixture.json(&["source", "plan", "--file", file, "--dry-run"], 0);
+    assert_eq!(preview["data"]["planId"], Value::Null);
+    assert_eq!(fs::read(&config_path).unwrap(), config_before);
+    let plan = fixture.json(&["source", "plan", "--file", file], 0);
+    let id = plan["data"]["planId"].as_str().unwrap();
+    assert_eq!(
+        fixture.json(&["plan", "get", id], 0)["data"]["impact"],
+        preview["data"]["impact"]
+    );
+    let applied = fixture.json(&["plan", "apply", id], 0);
+    assert_eq!(applied["revision"], 3);
+    assert_eq!(
+        fixture.json(&["plan", "apply", id], 0)["commitId"],
+        applied["commitId"]
+    );
+    assert_eq!(
+        fixture.json(&["source", "get", source.as_str().unwrap()], 0)["data"]["name"],
+        "映像 テスト"
+    );
+
+    let root_edit = edit_plan(
+        &fixture,
+        "root",
+        3,
+        root.clone(),
+        json!({"path":"/films","type":"movie","enabled":false}),
+    );
+    let plan = fixture.json(&["root", "plan", "--file", root_edit.to_str().unwrap()], 0);
+    assert_eq!(plan["data"]["impact"]["requiresOffline"], true);
+    let applied_root = fixture.json(
+        &["plan", "apply", plan["data"]["planId"].as_str().unwrap()],
+        0,
+    );
+    assert_eq!(applied_root["data"]["path"], "films");
+    assert_eq!(applied_root["data"]["enabled"], false);
+    let root_name = edit_plan(
+        &fixture,
+        "root",
+        4,
+        root.clone(),
+        json!({"name":"New label"}),
+    );
+    let plan = fixture.json(&["root", "plan", "--file", root_name.to_str().unwrap()], 0);
+    fixture.json(
+        &["plan", "apply", plan["data"]["planId"].as_str().unwrap()],
+        0,
+    );
+    for (applied, key, value) in [
+        (&applied_root, "name", "New label"),
+        (&applied, "name", "Media"),
+    ] {
+        let reversed = fixture.json(
+            &["history", "revert", applied["commitId"].as_str().unwrap()],
+            0,
+        );
+        let result = fixture.json(
+            &[
+                "plan",
+                "apply",
+                reversed["data"]["planId"].as_str().unwrap(),
+            ],
+            0,
+        );
+        assert_eq!(result["data"][key], value);
+    }
+    let root_state = &fixture.json(&["root", "list"], 0)["data"]["items"][0];
+    assert_eq!(root_state["path"], "shows");
+    assert_eq!(root_state["kind"], "mixed");
+    assert_eq!(root_state["enabled"], true);
+    let relocate = edit_plan(
+        &fixture,
+        "source",
+        7,
+        source.clone(),
+        json!({"path":media.join("films")}),
+    );
+    assert_eq!(
+        fixture.json(&["source", "plan", "--file", relocate.to_str().unwrap()], 4)["error"]["code"],
+        "CONFLICT"
+    );
+    let overlapping = fixture.json(
+        &[
+            "root",
+            "add",
+            "--source",
+            source.as_str().unwrap(),
+            "--name",
+            "Films",
+            "--path",
+            "films",
+        ],
+        0,
+    );
+    assert_eq!(overlapping["revision"], 8);
+    let stale = edit_plan(&fixture, "root", 7, root.clone(), json!({"name":"Stale"}));
+    assert_eq!(
+        fixture.json(&["root", "plan", "--file", stale.to_str().unwrap()], 4)["error"]["code"],
+        "CONFLICT"
+    );
+    let overlap = edit_plan(&fixture, "root", 8, root.clone(), json!({"path":"/"}));
+    assert_eq!(
+        fixture.json(&["root", "plan", "--file", overlap.to_str().unwrap()], 4)["error"]["code"],
+        "CONFLICT"
+    );
+
+    fs::write(media.join("shows/example.mkv"), b"fixture").unwrap();
+    fixture.json(&["library", "scan", "--root", &root.to_string()], 0);
+    let retained = edit_plan(&fixture, "root", 9, root.clone(), json!({"type":"movie"}));
+    assert_eq!(
+        fixture.json(&["root", "plan", "--file", retained.to_str().unwrap()], 4)["error"]["code"],
+        "CONFLICT"
+    );
+    assert_eq!(
+        fixture
+            .db()
+            .query_row("SELECT count(*) FROM resources", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_pipe_test_host() {
@@ -354,6 +1162,110 @@ fn gui_owned_writes_share_history_signal_revisions_and_respect_the_config_gate()
         true
     );
 
+    let edit = edit_plan(
+        &fixture,
+        "source",
+        8,
+        json!(source),
+        json!({"name":"在线配置"}),
+    );
+    let plan = fixture.json(&["source", "plan", "--file", edit.to_str().unwrap()], 0);
+    let result = fixture.json(
+        &["plan", "apply", plan["data"]["planId"].as_str().unwrap()],
+        0,
+    );
+    assert_eq!(result["guiSync"]["state"], "pending");
+    wait_for(&dir.join("bridge-config-revision-9"), &mut host.0);
+    let rename = edit_plan(
+        &fixture,
+        "root",
+        9,
+        json!(root.parse::<i64>().unwrap()),
+        json!({"name":"在线扫描根"}),
+    );
+    let plan = fixture.json(&["root", "plan", "--file", rename.to_str().unwrap()], 0);
+    let result = fixture.json(
+        &["plan", "apply", plan["data"]["planId"].as_str().unwrap()],
+        0,
+    );
+    assert_eq!(result["revision"], 10);
+    wait_for(&dir.join("bridge-revision-10"), &mut host.0);
+    let disable = edit_plan(
+        &fixture,
+        "source",
+        10,
+        json!(source),
+        json!({"enabled":false}),
+    );
+    let plan = fixture.json(&["source", "plan", "--file", disable.to_str().unwrap()], 0);
+    assert_eq!(plan["data"]["impact"]["requiresOffline"], true);
+    assert_eq!(
+        fixture.json(
+            &["plan", "apply", plan["data"]["planId"].as_str().unwrap()],
+            5
+        )["error"]["code"],
+        "DATA_BUSY"
+    );
+
+    let checkpoint = fixture.json(&["history", "checkpoint", "--name", "online"], 0);
+    assert_eq!(checkpoint["revision"], 10);
+    let archive = fixture.base.join("在线备份.zip");
+    let archive = archive.to_str().unwrap();
+    fs::write(dir.join("bridge-hold-config"), b"hold").unwrap();
+    wait_for(&dir.join("bridge-has-config"), &mut host.0);
+    assert_eq!(
+        fixture.json(&["backup", "create", "--file", archive], 5)["error"]["code"],
+        "DATA_BUSY"
+    );
+    assert!(!Path::new(archive).exists());
+    fs::remove_file(dir.join("bridge-hold-config")).unwrap();
+    let db = fixture.db();
+    db.execute_batch("BEGIN IMMEDIATE; UPDATE catalog_roots SET display_name='Uncommitted'")
+        .unwrap();
+    let snapshot = fixture.json(&["backup", "create", "--file", archive], 0);
+    db.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(snapshot["revision"], 10);
+    assert_eq!(
+        fixture.json(&["backup", "verify", archive], 0)["data"]["verified"],
+        true
+    );
+    let mut zip = zip::ZipArchive::new(fs::File::open(archive).unwrap()).unwrap();
+    let mut config = String::new();
+    use std::io::Read;
+    zip.by_name("config.json")
+        .unwrap()
+        .read_to_string(&mut config)
+        .unwrap();
+    assert!(config.contains("在线配置"));
+    assert!(!config.contains(std::str::from_utf8(password).unwrap()));
+    let catalog = fixture.base.join("snapshot.db");
+    std::io::copy(
+        &mut zip.by_name("catalog.db").unwrap(),
+        &mut fs::File::create(&catalog).unwrap(),
+    )
+    .unwrap();
+    let copied = Connection::open(catalog).unwrap();
+    assert_eq!(
+        copied
+            .query_row(
+                "SELECT display_name FROM catalog_roots WHERE id=?",
+                [root.parse::<i64>().unwrap()],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+        "在线扫描根"
+    );
+    review_fixture(&fixture);
+    let plan = review_plan(&fixture, 10, &[1, 3]);
+    let plan = fixture.json(&["metadata", "plan", "--file", plan.to_str().unwrap()], 0);
+    let result = fixture.json(
+        &["plan", "apply", plan["data"]["planId"].as_str().unwrap()],
+        0,
+    );
+    assert_eq!(result["guiSync"]["state"], "pending");
+    wait_for(&dir.join("bridge-revision-11"), &mut host.0);
+    assert_eq!(result["data"]["resources"][0]["bindingOrigin"], "manual");
+
     fs::write(dir.join("bridge-stop"), b"stop").unwrap();
     assert!(host.0.wait().unwrap().success());
 }
@@ -580,6 +1492,31 @@ fn missing_root_and_alias_outputs() {
         fixture.json(&["completion", "powershell"], 0)["data"]["script"],
         script
     );
+}
+
+#[cfg(all(windows, feature = "shared-cli"))]
+#[test]
+fn packaged_launcher_only_loads_its_adjacent_library() {
+    let fixture = Fixture::new();
+    let built = Path::new(env!("CARGO_BIN_EXE_spc"));
+    let library = built.with_file_name("streampath_cli.dll");
+    let launcher = fixture.base.join("spc.exe");
+    fs::copy(built, &launcher).unwrap();
+    let run = || {
+        Command::new(&launcher)
+            .current_dir(built.parent().unwrap())
+            .arg("--version")
+            .output()
+            .unwrap()
+    };
+    let missing = run();
+    assert_eq!(missing.status.code(), Some(8));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("streampath_cli.dll"));
+
+    fs::copy(library, fixture.base.join("streampath_cli.dll")).unwrap();
+    let paired = run();
+    assert!(paired.status.success());
+    assert!(String::from_utf8_lossy(&paired.stdout).contains(env!("CARGO_PKG_VERSION")));
 }
 
 #[test]

@@ -8,13 +8,16 @@ mod gui_bridge;
 mod gui_pipe;
 mod history;
 mod metadata;
+mod metadata_edit;
 mod playlist;
 mod protocol;
 mod render;
 mod scan;
+mod scan_history;
 mod secrets;
 mod settings;
 mod source;
+mod source_edit;
 mod store;
 mod task;
 mod tmdb;
@@ -285,6 +288,12 @@ enum Sources {
     Test {
         id: String,
     },
+    Plan {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        dry_run: bool,
+    },
     Add {
         #[arg(long = "type", value_enum)]
         kind: source::SourceKind,
@@ -373,6 +382,12 @@ enum Roots {
         #[command(flatten)]
         page: PageArgs,
     },
+    Plan {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        dry_run: bool,
+    },
     Add {
         #[arg(long)]
         source: String,
@@ -428,6 +443,12 @@ enum Library {
 
 #[derive(Subcommand)]
 enum Metadata {
+    Plan {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        dry_run: bool,
+    },
     Get {
         identity: String,
     },
@@ -481,6 +502,16 @@ const CONFIG_COLUMNS: &[(&str, &str)] = &[
 ];
 
 pub fn main() -> ExitCode {
+    ExitCode::from(run_command())
+}
+
+#[cfg(all(windows, feature = "shared-cli"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn streampath_cli_command_v1() -> u8 {
+    run_command()
+}
+
+fn run_command() -> u8 {
     let args: Vec<OsString> = std::env::args_os().collect();
     let requested_json = args
         .iter()
@@ -496,7 +527,7 @@ pub fn main() -> ExitCode {
         Err(error) => {
             if error.exit_code() == 0 || !requested_json {
                 let _ = error.print();
-                return ExitCode::from(error.exit_code() as u8);
+                return error.exit_code() as u8;
             }
             let error = Error::new("INVALID_ARGUMENT", 2, "Invalid command or arguments.")
                 .with_hint("Use --help or schema to inspect the available arguments.");
@@ -507,7 +538,7 @@ pub fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => {
             let _ = error.print();
-            return ExitCode::from(error.exit_code() as u8);
+            return error.exit_code() as u8;
         }
     };
     let output = if cli.json {
@@ -534,8 +565,8 @@ pub fn main() -> ExitCode {
                     .as_str()
                     .expect("Completion response contains a script");
                 return match io::stdout().lock().write_all(script.as_bytes()) {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+                    Ok(()) => 0,
+                    Err(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
                     Err(error) => fail(id, &error.into(), output),
                 };
             }
@@ -547,7 +578,7 @@ pub fn main() -> ExitCode {
     }
 }
 
-fn fail(id: String, error: &Error, output: Output) -> ExitCode {
+fn fail(id: String, error: &Error, output: Output) -> u8 {
     if output == Output::Json {
         let _ = print_result(&Envelope::failure(id, error), output, &[]);
     } else {
@@ -556,16 +587,16 @@ fn fail(id: String, error: &Error, output: Output) -> ExitCode {
             eprintln!("{hint}");
         }
     }
-    ExitCode::from(error.exit)
+    error.exit
 }
 
-fn print_result(envelope: &Envelope, output: Output, columns: &[(&str, &str)]) -> ExitCode {
+fn print_result(envelope: &Envelope, output: Output, columns: &[(&str, &str)]) -> u8 {
     match render::emit(envelope, output, columns) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Ok(()) => 0,
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => 0,
         Err(error) => {
             eprintln!("Could not write the result: {error}");
-            ExitCode::FAILURE
+            1
         }
     }
 }
@@ -662,23 +693,15 @@ fn run(cli: Cli, id: &str) -> Result<Response> {
             Playlist::Get { id, page } => catalog::playlist(&root()?, timeout, &id, &page),
             Playlist::Export { id, file } => playlist::export(&root()?, timeout, &id, &file),
             Playlist::Plan { file, dry_run } => {
-                let root = root()?;
-                let draft = history::read_draft(&file)?;
-                let local = history::make(&root, timeout, &draft, dry_run);
-                #[cfg(windows)]
-                if !dry_run {
-                    return gui_bridge::forward(local, &root, id, timeout, || {
-                        let draft = String::from_utf8(draft)
-                            .map_err(|_| Error::invalid("file", "The plan must be UTF-8."))?;
-                        Ok(gui_bridge::Action::Plan { draft })
-                    });
-                }
-                local
+                make_plan(&root()?, timeout, id, &file, dry_run, "playlist")
             }
         },
         Domain::Root {
             command: Roots::List { source, page },
         } => catalog::roots(&root()?, timeout, source.as_deref(), &page),
+        Domain::Root {
+            command: Roots::Plan { file, dry_run },
+        } => make_plan(&root()?, timeout, id, &file, dry_run, "root"),
         Domain::Root {
             command:
                 Roots::Add {
@@ -760,6 +783,9 @@ fn run(cli: Cli, id: &str) -> Result<Response> {
             command: Metadata::Get { identity },
         } => catalog::work(&root()?, timeout, &identity),
         Domain::Metadata {
+            command: Metadata::Plan { file, dry_run },
+        } => make_plan(&root()?, timeout, id, &file, dry_run, "metadata"),
+        Domain::Metadata {
             command: Metadata::ManualCreate { file, dry_run },
         } => metadata::manual_create(&root()?, timeout, &file, dry_run, id),
         Domain::Metadata {
@@ -829,7 +855,15 @@ fn run(cli: Cli, id: &str) -> Result<Response> {
                 }
                 local
             }
-            History::Checkpoint { name } => backup::checkpoint(&root()?, timeout, &name),
+            History::Checkpoint { name } => {
+                let root = root()?;
+                let local = backup::checkpoint(&root, timeout, &name);
+                #[cfg(windows)]
+                let local = gui_bridge::forward(local, &root, id, timeout, || {
+                    Ok(gui_bridge::Action::Checkpoint { name })
+                });
+                local
+            }
         },
         Domain::Request {
             command: Requests::Get { receipt_id: id },
@@ -841,6 +875,9 @@ fn run(cli: Cli, id: &str) -> Result<Response> {
             Sources::List => source::list(&root()?),
             Sources::Get { id } => source::get(&root()?, &id),
             Sources::Test { id } => source::check(&root()?, timeout, &id),
+            Sources::Plan { file, dry_run } => {
+                make_plan(&root()?, timeout, id, &file, dry_run, "source")
+            }
             Sources::Add {
                 kind,
                 name,
@@ -899,7 +936,16 @@ fn run(cli: Cli, id: &str) -> Result<Response> {
             }
         },
         Domain::Backup { command } => match command {
-            Backup::Create { file } => backup::create(&root()?, timeout, &file),
+            Backup::Create { file } => {
+                let root = root()?;
+                let file = std::path::absolute(file)?;
+                let local = backup::create(&root, timeout, &file);
+                #[cfg(windows)]
+                let local = gui_bridge::forward(local, &root, id, timeout, || {
+                    Ok(gui_bridge::Action::Backup { file })
+                });
+                local
+            }
             Backup::Verify { file } => backup::verify(&file),
             Backup::Restore { file, dry_run } => {
                 backup::plan_restore(&root()?, timeout, &file, dry_run)
@@ -950,6 +996,33 @@ fn run(cli: Cli, id: &str) -> Result<Response> {
     }
 }
 
+fn make_plan(
+    root: &Root,
+    timeout: Duration,
+    id: &str,
+    file: &std::path::Path,
+    dry_run: bool,
+    domain: &str,
+) -> Result<Response> {
+    let draft = history::read_draft(file)?;
+    let local = history::make(root, timeout, &draft, dry_run, domain);
+    #[cfg(windows)]
+    if !dry_run {
+        return gui_bridge::forward(local, root, id, timeout, || {
+            let draft = String::from_utf8(draft)
+                .map_err(|_| Error::invalid("file", "The plan must be UTF-8."))?;
+            Ok(match domain {
+                "source" => gui_bridge::Action::SourcePlan { draft },
+                "root" => gui_bridge::Action::RootPlan { draft },
+                "playlist" => gui_bridge::Action::Plan { draft },
+                "metadata" => gui_bridge::Action::MetadataPlan { draft },
+                _ => unreachable!("Only supported command domains create plans"),
+            })
+        });
+    }
+    local
+}
+
 fn run_task(
     root: &Root,
     timeout: Duration,
@@ -987,7 +1060,7 @@ fn apply_plan(
     if !offline && backup::get_plan(root, timeout, plan)?.is_some() {
         return Err(Error::busy("Close the GUI before applying a restore plan."));
     }
-    history::apply(root, timeout, plan, confirm, request)
+    history::apply(root, timeout, plan, confirm, request, offline)
 }
 
 fn revert_plan(root: &Root, timeout: Duration, commit: &str, dry_run: bool) -> Result<Response> {

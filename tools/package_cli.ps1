@@ -20,9 +20,9 @@ $PreviousTarget = $env:CARGO_TARGET_DIR
 Push-Location $CliRoot
 try {
     if ($CargoTargetDirectory) { $env:CARGO_TARGET_DIR = $CargoTargetDirectory }
-    cargo build --locked --release --target $Target
+    cargo build --locked --release --target $Target --features shared-cli
     if ($LASTEXITCODE -ne 0) { throw 'The CLI Release build failed.' }
-    $CargoJson = cargo metadata --locked --format-version 1 --filter-platform $Target
+    $CargoJson = cargo metadata --locked --format-version 1 --filter-platform $Target --features shared-cli
     if ($LASTEXITCODE -ne 0) { throw 'Could not read the locked Cargo dependencies.' }
     $Metadata = $CargoJson | ConvertFrom-Json
 } finally {
@@ -100,6 +100,12 @@ $Graph = foreach ($Node in $Metadata.resolve.nodes) {
 & (Join-Path $Payload 'spc.exe') app version --json
 if ($LASTEXITCODE -ne 0) { throw 'The packaged CLI failed the version check.' }
 $Zip = Join-Path $OutputDirectory "StreamPath.CLI.$Version.windows-x64.zip"
+# Cargo license files can have timestamps outside the ZIP date range.
+Get-ChildItem -LiteralPath $Payload -Recurse -File | ForEach-Object {
+    if ($_.LastWriteTime.Year -lt 1980 -or $_.LastWriteTime.Year -gt 2107) {
+        $_.LastWriteTime = [datetime]::new(1980, 1, 1)
+    }
+}
 Compress-Archive -Path (Join-Path $Payload '*') -DestinationPath $Zip
 $Hash = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash.ToLowerInvariant()
 "$Hash  $([IO.Path]::GetFileName($Zip))" | Set-Content -LiteralPath "$Zip.sha256" -Encoding ascii

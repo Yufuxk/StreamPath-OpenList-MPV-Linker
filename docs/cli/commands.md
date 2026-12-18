@@ -35,10 +35,14 @@
 | `source test <id>` | 读取本地目录或联网验证 WebDAV。需要该源的读取权限。 |
 | `source add --type local --name <名称> --path <绝对目录>` | 在线。配置本地来源并返回来源 ID。 |
 | `source add --type webdav --name <名称> --url <DAV入口> [--username <用户名>]` | 在线。配置 WebDAV 来源档案。密码通过 `secret set` 保存。 |
+| `source plan --file <路径或-> [--dry-run]` | 保存或预演 `source.update` 计划，负载使用字符串 `id` 和 `changes`。字段为 `name`、`enabled`、本地 `path` 或 WebDAV 的 `url`、`username`。 |
 | `secret status (--source <id>\|--tmdb)` | 读取凭据是否存在。 |
 | `secret set (--source <id>\|--tmdb) (--interactive\|--stdin)` | 在线。通过掩码提示或 stdin 把单行 UTF-8 秘密写入 Windows 凭据管理器。 |
 | `root list [--source <id>]` | 读取扫描根和启用状态。分页。 |
 | `root add --source <id> --path <逻辑路径> --name <名称> [--type movie\|tv\|mixed]` | 在线。添加扫描根，默认 `mixed`，逻辑路径 `/` 指整个来源。 |
+| `root plan --file <路径或-> [--dry-run]` | 保存或预演 `root.update` 计划，负载使用整数 `id` 和 `changes`。字段为 `name`、`enabled`、`path` 和 `type`。 |
+
+来源与扫描根编辑保留原 ID，预览的 `impact.requiresOffline` 指示是否需要退出 GUI。两类对象都可在线改名，本地来源与扫描根也可在线重新启用。更换已有来源的位置或账号要求源下无扫描根、WebDAV 凭据未录入。扫描根改路径或类型要求根内无已有资源、绑定、封面或待处理扫描记录。已有目录可通过新增来源或扫描根保留。
 
 ## 影视库
 
@@ -49,10 +53,11 @@
 | `library get <workIdentity>` | 读取作品详情。 |
 | `library pending [--source <id>] [--root <id>]` | 读取待整理资源。分页。 |
 | `library stats` | 读取库、作品、资源和待整理的数量。 |
-| `library scan --root <id> [--wait]` | 在线。枚举本地目录或联网枚举 WebDAV，完整结果提交后生成新一代资源记录。 |
-| `library scrape --root <id> [--limit <1–100>] [--wait]` | 在线。联网补充可确认的 TMDB 资料，默认最多检查 50 条具有明确 TMDB ID 的候选。 |
+| `library scan --root <id> [--wait]` | 在线。完整枚举本地或 WebDAV 后发布新一代资源。每批最多 256 条，最后处理缺失记录。 |
+| `library scrape --root <id> [--limit <1–100>] [--wait]` | 在线。默认最多检查 50 条候选，优先使用明确的 TMDB ID。带括号年份的电影文件名和带 `S01E01` 的剧集文件名可查询标题候选。只有季集号的文件可从作品目录取名，例如 `剧名/Season 01/S01E01.mkv`。标题匹配入库后进入待整理。 |
 | `metadata get <workIdentity>` | 读取当前库内作品资料。 |
 | `metadata search <标题> [--type movie\|tv]` | 联网查询 TMDB 候选，需要已配置的读取令牌。 |
+| `metadata plan --file <路径或-> [--dry-run]` | 在线。支持 `metadata.confirm` 和 `metadata.correct`。候选缺失时可明确设置 `fetchMissingTmdb: true`，从 TMDB 读取所选作品和季集。可用 `history revert` 撤销绑定及清单变更，导入的资料继续保存在库中。 |
 | `metadata manual-create --file <路径或-> [--dry-run]` | 独占录入手工作品并绑定待整理资源。用 `metadata.manual-create` 输入，预演可只读。 |
 | `episode list <workIdentity> [--source <id>]` | 按季、集读取已入库的可用和缺失版本数量。季 0 为特典。分页。 |
 | `resource list <workIdentity> [--source <id>] [--root <id>]` | 读取集数、来源、根、资源和可用性。分页。 |
@@ -67,7 +72,7 @@
 | `playlist export <id> --file <新文件>` | 读取本地或 WebDAV 自定义列表，生成可导入的 `playlist.create` 计划。动态跟随范围以导出时的可见条目为准。 |
 | `playlist plan --file <路径或-> [--dry-run]` | 在线。支持 `playlist.create`、`playlist.rename`、`playlist.reorder`、`playlist.delete`。 |
 | `plan get <plan-id>` | 读取计划范围、预览或确认摘要。 |
-| `plan apply <plan-id> [--confirm <摘要>]` | 设置和播放列表可在线应用。灾难恢复需要独占，删除和恢复需校对确认摘要。 |
+| `plan apply <plan-id> [--confirm <摘要>]` | 应用已保存计划。来源与扫描根编辑以 `impact.requiresOffline` 为准，灾难恢复需要独占。删除和恢复需校对确认摘要。 |
 | `request get <UUID>` | 读取已落盘的写入回执。 |
 | `task list` | 读取在线和独立任务及其状态。分页。 |
 | `task get <UUID>` | 读取任务状态、计数及结果。 |
@@ -79,6 +84,8 @@
 
 GUI 持有数据根时，扫描和刮削在任务记录创建后返回 `jobId`，可用 `--wait` 或 `task wait` 等待结果。每个 GUI 进程同时运行一个 CLI 任务，取消在安全边界生效。独立运行时，当前终端负责完整任务。
 
+扫描的 `task get` 结果包含 `publishedFiles`、`newlyMissing` 和 `batches`。部分发布后使用原 `jobId` 续跑，CLI 会重新枚举并核对同一份清单，跳过已发布的批次。清单或扫描根发生变化时返回冲突，可撤销已发布的扫描组或发起新扫描。
+
 ## 历史与恢复
 
 | 命令 | 操作与结果 |
@@ -87,13 +94,15 @@ GUI 持有数据根时，扫描和刮削在任务记录创建后返回 `jobId`�
 | `history log` | 按新到旧读取提交。分页。 |
 | `history show <commit-id>` | 查询单次提交的前后值和结果。 |
 | `history diff <from> <to>` | 按版本范围读取提交和变更。分页。 |
-| `history revert <commit-id> [--dry-run]` | 在线为播放列表或受管设置生成反向计划，应用后生成新的提交。 |
-| `history checkpoint --name <名称>` | 独占。将一致快照保存在数据根的 CLI 检查点目录。 |
-| `backup create --file <新ZIP>` | 独占。导出主配置和影视目录一致快照。 |
+| `history revert <commit-id 或 job-id> [--dry-run]` | 为播放列表、受管设置、来源或扫描根编辑、人工确认和校正生成反向计划。扫描可按任务 ID 或任一批次的提交 ID 撤销整组，应用时校对确认摘要。 |
+| `history checkpoint --name <名称>` | 在线。将一致快照保存在数据根的 CLI 检查点目录。 |
+| `backup create --file <新ZIP>` | 在线。导出同一修订的主配置和影视目录，排除凭据与媒体文件。 |
 | `backup verify <ZIP>` | 校验清单、文件摘要和 SQLite。可独立于数据根运行。 |
 | `backup restore <ZIP> [--dry-run]` | 为同一个数据根准备恢复计划。提交前必须退出 GUI 并确认摘要。 |
 | `recover status`、`recover check` | 查看中断的本地写入和可执行恢复动作。 |
 | `recover run [--dry-run]` | 恢复可识别的配置或凭据操作。实际写入需要独占。 |
+
+扫描组撤销会恢复旧资源的扫描字段和可用性。扫描新增资源会保留行 ID，已有人工绑定或固定播放列表引用的新增资源保留可用，其他新增资源标记为缺失。遇到更新的扫描代际或扫描字段发生冲突时拒绝撤销。
 
 JSON 的顶层包含 `apiVersion`、`requestId`、`ok`、`status`、`data`、`revision`、`commitId`、`warnings` 和 `guiSync`。失败时读取 `error.code`、`error.details` 和 `error.hint`。
 
