@@ -1389,10 +1389,15 @@ OpenList 加盐 hash 和 Token 隔离、MPV 参数/Lua/watch_later/JSONL/IPC、�
 
 Windows 构建需要 CMake 3.28 或更高版本。 `WindowsCredentialTextStore` 的读取与删除通过 `streampath_credentials.dll` 在同一次原生调用内返回状态码；该 DLL 只链接系统 Advapi32，与完整便携目录一起交付，凭据目标及 UTF-8 编码保持。原生存储依赖以固定 URL 和 SHA-256 下载，运行时 DLL 与许可证随便携版交付至程序目录和 `licenses/`；第三方开发安装目标不参与应用安装。
 
-`tools/package.ps1` 是便携发布交互入口，启动后输入目标目录、版本、构建号、发布日期与 ZIP 输出目录；
-确认后调用 `build.ps1`。`tools/package_setup.cmd`／`tools/package_setup.ps1` 是安装发布入口，
-输入输出目录和同样的版本信息，使用 Inno Setup 6 编译安装 EXE。`build.ps1` 默认执行 analyze、
-`flutter build windows --release`，随后校验：
+`tools/package.cmd` 依次运行 GUI 与 CLI 的 Windows x64 发布流程，分别读取版本和 ZIP 输出目录。
+GUI 另读构建号与发布日期，调用 `build.ps1 -SkipPackage` 后按程序清单生成便携 ZIP 和更新清单。
+CLI 默认采用 `cli/Cargo.toml` 里的版本，也可输入完整 SemVer，例如 `1.0.0+1`。CLI 执行 Clippy、
+锁定依赖的 Release 构建及双入口版本校验，输出含共享 DLL、说明、许可和 SBOM 的 ZIP 与 SHA-256 文件。
+任一流程失败后继续处理另一流程，末尾分别显示结果，任一失败时统一入口返回非零退出码。
+
+`tools/package_setup.cmd`／`tools/package_setup.ps1` 使用 Inno Setup 6 编译安装 EXE。
+`build.ps1` 默认执行 analyze 和 `flutter build windows --release`，随后校验产物。以下目标路径和覆盖约束
+适用于直接调用 `build.ps1` 更新便携目录的开发流程：
 
 - Release/Profile 必须含 `data/app.so`；
 - Release/Profile 不得含 Debug `kernel_blob.bin`；
@@ -1403,7 +1408,7 @@ Windows 构建需要 CMake 3.28 或更高版本。 `WindowsCredentialTextStore` 
 - 删除目标旧产物前逐项验证路径位于目标目录内。
 
 目标目录仅替换当前构建及上次程序清单拥有的产物，保留
-`使用说明.txt`、`stream_path_data/` 和非发布的用户文件。便携 ZIP 只收录程序清单拥有的文件。
+`使用说明.txt`、`stream_path_data/` 和非发布的用户文件。便携 ZIP 的程序清单记录 GUI 产物及同次构建的 CLI 双入口、共享库、文档、许可证、依赖清单和 SBOM。CLI 入口与共享库位于 `streampath.exe` 所在目录，其余 CLI 文件位于 `cli/`。
 
 版本接受 `1.0` 或 `1.2.3`，规范化为三段产品版本；构建号为 1..65535。Flutter `--build-name`、
 `--build-number` 与 `STREAMPATH_VERSION` 同时指定，EXE 四段数字版本构建后实际读回，
@@ -1417,16 +1422,20 @@ Windows 构建需要 CMake 3.28 或更高版本。 `WindowsCredentialTextStore` 
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\package_setup.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\package.ps1
+.\tools\package.cmd
 ```
 
 `-OutputDirectory`、`-Version`、`-BuildNumber`、`-ReleaseDate` 可用于非交互调用；安装工具还可传入
-`-Compiler` 指定 `ISCC.exe`。两个入口默认执行静态分析、构建和产物校验，`-SkipAnalyze` 可用于已单独完成分析的开发构建。
+`-Compiler` 指定 `ISCC.exe`。统一入口先生成独立 CLI ZIP，并复用其中的文件生成桌面便携包。用 `-CliVersion`、`-CliOutputDirectory` 指定 CLI 版本及新建输出目录，
+以 `-SkipAnalyze` 和 `-SkipCliAnalyze` 分别跳过 GUI 和 CLI 分析。直接运行 `package_cli.ps1 -OutputDirectory <目录>`
+还会保留 `payload` 目录，可用于 `package_setup.ps1 -CliPayloadDirectory`。
 根 `analysis_options.yaml` 将 `build/**` 构建产物排除在静态分析之外，当前源码、正式测试和工具仍接受检查。
 测试由开发者单独执行 `flutter test --no-pub`；构建与打包入口保留 `-SkipTest` 以兼容旧命令，该参数不影响当前流程。
-同一输出目录的两类资产必须使用一致的版本显示、构建号与日期。发布时把资产和生成的
+共用更新清单的 GUI 便携包和安装包须使用一致的版本显示、构建号与日期。发布时把资产和生成的
 `StreamPath.release.json` 一起上传同一正式 Release；GitHub tag 使用 `v1.0`、`v1.2.3` 等对应版本。
 开发构建的 `streampath-release.json` 是程序文件清单，不能替代上传的 `StreamPath.release.json`。
+
+旧版更新助手的程序路径清单没有 CLI 双入口和 `cli/`。首次迁移到附带 CLI 的便携包时，手动替换程序文件并保留原有 `stream_path_data/`。新版本的更新助手按程序清单校验和替换配套 CLI 文件。
 
 安装器采用稳定 AppId、`PrivilegesRequired=lowest` 和当前用户卸载注册信息，默认路径为
 `%LOCALAPPDATA%\Programs\StreamPath`；开始菜单、可选桌面入口和安装向导提供四语言。

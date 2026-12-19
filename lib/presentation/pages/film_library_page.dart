@@ -335,31 +335,42 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
     ];
   }
 
+  static const _toolbarInsets = AppTheme.controlGap * 2 + 2;
+
+  double _toolbarWidth(List<double> widths, double available) => math.min(
+    available,
+    widths.fold<double>(0, (sum, width) => sum + width) +
+        (widths.length - 1) * AppTheme.controlGap +
+        _toolbarInsets,
+  );
+
   double _toolbarHeight(FilmCatalogController c) {
+    final widths = _toolbarWidths(context, c);
     final available =
-        math.min(
+        _toolbarWidth(
+          widths,
           MediaQuery.sizeOf(context).width -
               widget.sidebarInset -
               AppTheme.pageInset * 2,
-          AppTheme.controlBarMaxWidth,
         ) -
-        26;
+        _toolbarInsets;
     var rows = 1;
     var used = 0.0;
-    final widths = _toolbarWidths(context, c);
     for (final width in [
       widths[0],
       if (_browse) widths[7],
       ...widths.skip(1).take(6),
     ]) {
       final itemWidth = math.min(width, available);
-      if (used > 0 && used + 12 + itemWidth > available) {
+      if (used > 0 && used + AppTheme.controlGap + itemWidth > available) {
         rows++;
         used = 0;
       }
-      used += (used == 0 ? 0 : 12) + itemWidth;
+      used += (used == 0 ? 0 : AppTheme.controlGap) + itemWidth;
     }
-    return rows * _toolbarControlHeight(context) + (rows - 1) * 12 + 50;
+    return rows * _toolbarControlHeight(context) +
+        (rows - 1) * AppTheme.controlGap +
+        50;
   }
 
   Widget _toolbar(FilmCatalogController c, bool switching) => Builder(
@@ -367,12 +378,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
       builder: (context, constraints) {
         final widths = _toolbarWidths(context, c);
         return SizedBox(
-          width: math.min(
-            math.min(constraints.maxWidth, AppTheme.controlBarMaxWidth),
-            widths.fold<double>(0, (sum, width) => sum + width) +
-                (widths.length - 1) * 12 +
-                26,
-          ),
+          width: _toolbarWidth(widths, constraints.maxWidth),
           child: SPControlBar(
             key: const ValueKey('film-library-toolbar'),
             child: LayoutBuilder(
@@ -384,8 +390,8 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                 final sortAscending =
                     c.sortDirection == FilmCatalogSortDirection.ascending;
                 return Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
+                  spacing: AppTheme.controlGap,
+                  runSpacing: AppTheme.controlGap,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     SizedBox(

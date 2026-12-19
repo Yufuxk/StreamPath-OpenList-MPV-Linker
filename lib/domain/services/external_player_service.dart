@@ -308,6 +308,13 @@ class _PendingFontPlaylist {
   ];
 }
 
+typedef MediaProbeSnapshot = ({
+  String sourceId,
+  String target,
+  String snapshotPath,
+  String? resourcePath,
+});
+
 class _PlayerSessionRuntime {
   _PlayerSessionRuntime({
     required this.sessionId,
@@ -569,29 +576,33 @@ class ExternalPlayerService {
   /// watch_later 目录；null 时使用「数据目录/mpv-watch-later」。
   Directory? _watchLaterDir;
 
-  List<
-    ({
-      String sourceId,
-      String target,
-      String snapshotPath,
-      String? resourcePath,
-    })
-  >
-  get mediaProbeSnapshots => [
-    for (final runtime in _sessions.values)
-      if (runtime.statusFilePath != null && runtime.currentTrackUrl != null)
-        (
-          sourceId: runtime.profileId,
-          target: runtime.currentTrackUrl!,
-          snapshotPath: '${runtime.statusFilePath}.media.json',
-          resourcePath:
-              runtime.currentPlaylistPos != null &&
-                  runtime.currentPlaylistPos! >= 0 &&
-                  runtime.currentPlaylistPos! < runtime.entries.length
-              ? runtime.entries[runtime.currentPlaylistPos!].catalogPath
-              : null,
-        ),
-  ];
+  List<MediaProbeSnapshot> get mediaProbeSnapshots {
+    final snapshots = <MediaProbeSnapshot>[];
+    for (final runtime in _sessions.values) {
+      final statusPath = runtime.statusFilePath;
+      final plan = runtime.implicitPlan;
+      if (statusPath == null ||
+          (plan != null && runtime.pendingQueueIndex != null)) {
+        continue;
+      }
+      // 隐式切集以已确认加载的逻辑条目为准，缓存监控可独立关闭。
+      final index = plan?.index ?? runtime.currentPlaylistPos;
+      final entry =
+          index != null && index >= 0 && index < runtime.entries.length
+          ? runtime.entries[index]
+          : null;
+      final target = plan == null ? runtime.currentTrackUrl : entry?.url;
+      if (target == null) continue;
+      snapshots.add((
+        sourceId: runtime.profileId,
+        target: target,
+        snapshotPath: '$statusPath.media.json',
+        resourcePath: entry?.catalogPath,
+      ));
+    }
+    return snapshots;
+  }
+
   Future<bool> anyPlayerRunning() async {
     for (final session in _sessions.keys.toList()) {
       if (await isPlayerRunning(session)) return true;
@@ -4363,6 +4374,16 @@ class ExternalPlayerService {
   }) async {
     final plan = runtime.implicitPlan!;
     final append = appendFromGeneration != null;
+    bool canAppend() =>
+        _queueControlEnabled &&
+        identical(_sessions[runtime.sessionId], runtime) &&
+        !runtime.queueBusy &&
+        runtime.queueGeneration == appendFromGeneration &&
+        index > plan.index &&
+        index < plan.index + runtime.implicitWindowSize &&
+        runtime.pendingQueueIndex == null &&
+        !runtime.queueEntries.values.any((entry) => entry.index == index);
+
     while (!append && runtime.queueWindowBusy && _queueControlEnabled) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
@@ -4370,20 +4391,15 @@ class ExternalPlayerService {
         runtime.queueBusy ||
         index < 0 ||
         index >= plan.items.length ||
-        (append &&
-            (runtime.queueGeneration != appendFromGeneration ||
-                index <= plan.index ||
-                index >= plan.index + runtime.implicitWindowSize ||
-                runtime.pendingQueueIndex != null ||
-                runtime.queueEntries.values.any(
-                  (entry) => entry.index == index,
-                )))) {
+        (append && !canAppend())) {
       return false;
     }
-    runtime.queueBusy = true;
-    runtime.queueWindowBusy = append;
-    if (!append) runtime.pendingQueueIndex = index;
-    if (!append && !retry) runtime.queueAttemptedPaths.clear();
+    var ownsQueue = !append;
+    if (ownsQueue) {
+      runtime.queueBusy = true;
+      runtime.pendingQueueIndex = index;
+      if (!retry) runtime.queueAttemptedPaths.clear();
+    }
     var networkPreparation = false;
     try {
       if (!append) await plan.pending?.call(index);
@@ -4395,25 +4411,13 @@ class ExternalPlayerService {
       var preferred = versionPath == null
           ? plan.selected[plan.index]
           : item.versions.firstWhere((v) => v.path == versionPath);
-      var hasCachedCandidate = false;
       if (versionPath == null && plan.isCached != null) {
         for (final candidate in item.orderedVersions(preferred)) {
           if (await plan.isCached!(candidate)) {
             preferred = candidate;
-            hasCachedCandidate = true;
             break;
           }
         }
-      }
-      final current = runtime.queueEntries[runtime.queueGeneration];
-      // 本地会话直接预加载；缓存限制只用于远程会话的本地缓存文件。
-      if (append &&
-          plan.isCached != null &&
-          runtime.launchContext?.isLocal != true &&
-          current != null &&
-          !['http', 'https'].contains(Uri.tryParse(current.url)?.scheme) &&
-          !hasCachedCandidate) {
-        return false;
       }
       final (version, ready) = await item.prepareVersion(
         plan.prepare,
@@ -4433,9 +4437,7 @@ class ExternalPlayerService {
         localFontDirectory: prepared.localFontDirectory,
         remoteFonts: prepared.remoteFonts,
       );
-      if (prepared.remoteFonts?.isUnavailable != true) {
-        plan.prepared[version.path] = prepared;
-      }
+      if (append && !canAppend()) return false;
       final entry = prepared.entry;
       if (entry.progressTarget == null &&
           ['http', 'https'].contains(Uri.tryParse(entry.url)?.scheme)) {
@@ -4449,6 +4451,17 @@ class ExternalPlayerService {
           ? ++runtime.queueSerial
           : runtime.queueGeneration + 1;
       final id = '${runtime.artifactSessionId}_item$generation';
+      final fonts = await _queuedFontDirectory(runtime, prepared, base, id);
+      if (append) {
+        // 下载附件时允许播放器继续切集，写入队列前重新检查当前窗口。
+        if (!canAppend()) return false;
+        runtime.queueBusy = true;
+        runtime.queueWindowBusy = true;
+        ownsQueue = true;
+      }
+      if (prepared.remoteFonts?.isUnavailable != true) {
+        plan.prepared[version.path] = prepared;
+      }
       final context = runtime.launchContext!;
       String auth(String url) =>
           runtime.username != null &&
@@ -4462,7 +4475,6 @@ class ExternalPlayerService {
         base,
         sessionId: id,
       );
-      final fonts = await _queuedFontDirectory(runtime, prepared, base, id);
       final controller = MpvSessionController(pipeName: runtime.ipcPipeName!);
       try {
         if (!await controller.connect(timeout: const Duration(seconds: 2))) {
@@ -4601,8 +4613,10 @@ class ExternalPlayerService {
       return false;
     } finally {
       if (networkPreparation) _networkPreparations--;
-      runtime.queueBusy = false;
-      runtime.queueWindowBusy = false;
+      if (ownsQueue) {
+        runtime.queueBusy = false;
+        runtime.queueWindowBusy = false;
+      }
     }
   }
 

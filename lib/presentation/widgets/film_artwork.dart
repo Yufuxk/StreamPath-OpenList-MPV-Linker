@@ -344,6 +344,7 @@ class FilmArtwork extends StatefulWidget {
     this.logoInkTint = false,
     this.logoPadding = 0,
     this.fallbackPath,
+    this.fallbackTarget = 'w342',
     this.fallbackProvider,
     this.showCachedImmediately = false,
     this.deferColdLoad = false,
@@ -377,6 +378,7 @@ class FilmArtwork extends StatefulWidget {
   /// 透明徽标在裁剪框内留出的空白，避免贴边字形和描边被裁掉。
   final double logoPadding;
   final String? fallbackPath;
+  final String fallbackTarget;
 
   /// 已经解码的备用图，目标尺寸就绪前保持显示；不依赖文件位置缓存。
   final ImageProvider<Object>? fallbackProvider;
@@ -399,15 +401,15 @@ class _FilmArtworkState extends State<FilmArtwork> {
     final path = widget.path;
     if (path == null || path.isEmpty || widget.provider != null) {
       _image = null;
-    } else if (widget.deferColdLoad) {
+    } else {
       final known = widget.cache.knownFile(path, widget.target);
       _image =
           known != null &&
               _isDecoded(filmArtworkProvider(known, target: widget.target))
           ? SynchronousFuture(known)
-          : null;
-    } else {
-      _image = widget.cache.get(path, target: widget.target);
+          : widget.deferColdLoad
+          ? null
+          : widget.cache.get(path, target: widget.target);
     }
   }
 
@@ -441,9 +443,7 @@ class _FilmArtworkState extends State<FilmArtwork> {
             future: _image,
             initialData: widget.deferColdLoad && _image == null ? null : known,
             builder: (context, state) {
-              final fallback = state.hasError
-                  ? null
-                  : (_readyFallback() ?? widget.fallbackProvider);
+              final fallback = _readyFallback() ?? widget.fallbackProvider;
               final file = state.data;
               if (file != null || fallback != null) {
                 final provider = file != null
@@ -518,9 +518,12 @@ class _FilmArtworkState extends State<FilmArtwork> {
   }
 
   ImageProvider<Object>? _readyFallback() {
-    final file = widget.cache.knownFile(widget.fallbackPath, 'w342');
+    final file = widget.cache.knownFile(
+      widget.fallbackPath,
+      widget.fallbackTarget,
+    );
     if (file == null) return null;
-    final provider = filmArtworkProvider(file);
+    final provider = filmArtworkProvider(file, target: widget.fallbackTarget);
     return _isDecoded(provider) ? provider : null;
   }
 
@@ -602,7 +605,14 @@ class _FilmArtworkState extends State<FilmArtwork> {
               ),
         );
       },
-      errorBuilder: (_, _, _) => _placeholder(retry: true),
+      errorBuilder: (_, _, _) => fallback == null
+          ? _placeholder(retry: true)
+          : _renderImage(
+              fallback,
+              fit: fit,
+              alignment: alignment,
+              filterQuality: filterQuality,
+            ),
     );
   }
 

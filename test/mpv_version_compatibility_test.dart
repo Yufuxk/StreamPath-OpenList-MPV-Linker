@@ -342,13 +342,16 @@ end)
   );
 
   test(
-    '真实 MPV 缓存集结束后按顺序接续未缓存剧集并补齐五项窗口',
+    '真实 MPV 在缓存集播放期间按顺序预挂未缓存剧集',
     () async {
       final dir = await Directory.systemTemp.createTemp('implicit_cached_eof_');
       final wave = _silentWave(seconds: 3);
-      final cached = await File(
-        p.join(dir.path, 'cached.wav'),
-      ).writeAsBytes(wave);
+      final cached = {
+        for (var episode = 5; episode <= 9; episode++)
+          episode: await File(
+            p.join(dir.path, 'cached-$episode.wav'),
+          ).writeAsBytes(wave),
+      };
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       server.listen((request) async {
         request.response.headers.contentType = ContentType('audio', 'wav');
@@ -382,63 +385,111 @@ end)
       final active = <int>[];
       final errors = <String>[];
       final cacheChecks = <String>[];
-      MediaEntry entry(int index) => MediaEntry(
-        url: index == 0 ? cached.path : '$base/$index.wav',
-        progressTarget: index == 0 ? '$base/0.wav' : null,
-        catalogPath: '$index.wav',
-        title: 'Episode $index',
+      final subtitleRequested = Completer<void>();
+      final delayedSubtitle = Completer<List<int>>();
+      MediaEntry entry(int episode) => MediaEntry(
+        url: cached[episode]?.path ?? '$base/$episode.wav',
+        progressTarget: cached.containsKey(episode)
+            ? '$base/$episode.wav'
+            : null,
+        catalogPath: '$episode.wav',
+        title: 'Episode $episode',
+        subtitle: episode == 11
+            ? SubtitleItem(
+                name: '11.srt',
+                url: '$base/11.srt',
+                language: SubtitleLanguage.exact,
+              )
+            : null,
       );
       final plan = ImplicitVideoPlan(
-        index: 0,
+        index: 4,
         items: [
-          for (var i = 0; i < 6; i++)
+          for (var episode = 1; episode <= 12; episode++)
             VideoQueueItem(
-              versions: [VideoQueueVersion(path: '$i.wav', name: '$i.wav')],
+              versions: [
+                VideoQueueVersion(path: '$episode.wav', name: '$episode.wav'),
+              ],
             ),
         ],
         isCached: (version) async {
           cacheChecks.add(version.path);
-          return version.path == '0.wav';
+          return cached.containsKey(
+            int.parse(p.basenameWithoutExtension(version.path)),
+          );
         },
         prepare: (version) async => PreparedVideoItem(
           entry: entry(int.parse(p.basenameWithoutExtension(version.path))),
         ),
-        activated: (index, _) async => active.add(index),
+        activated: (index, _) async => active.add(index + 1),
         failed: errors.add,
       );
       MpvSessionController? controller;
       try {
         final launched = await player.launch(
-          entries: [entry(0)],
+          entries: [entry(5)],
           sessionId: session,
           webDavSourceUrl: base,
           webDavSourceId: 'fixture',
+          webDavFontLoader: (url, {required maxBytes, required timeout}) {
+            expect(url, '$base/11.srt');
+            subtitleRequested.complete();
+            return delayedSubtitle.future;
+          },
           implicitPlan: plan,
         );
         final ipc = MpvSessionController(pipeName: launched.ipcPipeName!);
         controller = ipc;
         expect(await ipc.connect(), isTrue);
         await _waitUntil(
-          () => active.contains(0) && cacheChecks.contains('1.wav'),
+          () => active.contains(5) && cacheChecks.contains('6.wav'),
         );
-        expect(await ipc.getProperty('playlist-count'), 1);
-        await ipc.setProperty('pause', false);
-        await _waitUntil(() => active.contains(1));
-        await ipc.setProperty('pause', true);
         await _waitForProperty(ipc, 'playlist-count', (value) => value == 5);
+        final initialWindow = await ipc.getProperty('playlist') as List;
+        expect(initialWindow.map((e) => (e as Map)['title']), [
+          for (var episode = 5; episode <= 9; episode++) 'Episode $episode',
+        ]);
+        expect(active, [5]);
+        final initialSnapshot = player.mediaProbeSnapshots.single;
+        expect(initialSnapshot.target, cached[5]!.path);
+        expect(initialSnapshot.resourcePath, '5.wav');
+        await ipc.setProperty('pause', false);
+        await _waitUntil(() => active.contains(6));
+        await ipc.setProperty('pause', true);
+        final nextSnapshot = player.mediaProbeSnapshots.single;
+        expect(nextSnapshot.target, cached[6]!.path);
+        expect(nextSnapshot.resourcePath, '6.wav');
+        await _waitForProperty(ipc, 'playlist', (value) {
+          return value is List &&
+              value.length == 5 &&
+              (value.last as Map)['title'] == 'Episode 10';
+        });
         final physical = await ipc.getProperty('playlist') as List;
         expect(physical.map((e) => (e as Map)['title']), [
-          for (var i = 1; i <= 5; i++) 'Episode $i',
+          for (var episode = 6; episode <= 10; episode++) 'Episode $episode',
         ]);
         expect(physical.map((e) => (e as Map)['id']).toSet().length, 5);
         expect(await ipc.getProperty('pid'), launched.process.pid);
         await ipc.setProperty('pause', false);
-        await _waitUntil(() => active.contains(3));
-        await _waitUntil(() => active.contains(5));
-        expect(active, [0, 1, 2, 3, 4, 5]);
-        expect(cacheChecks, isNot(contains('0.wav')));
+        await subtitleRequested.future.timeout(const Duration(seconds: 10));
+        await _waitUntil(() => active.contains(8)).timeout(
+          const Duration(seconds: 5),
+          onTimeout: () =>
+              fail('A cached episode waited for a later network subtitle'),
+        );
+        delayedSubtitle.complete(
+          utf8.encode('1\n00:00:00,000 --> 00:00:01,000\nTest\n'),
+        );
+        await _waitUntil(() => active.contains(10));
+        final networkSnapshot = player.mediaProbeSnapshots.single;
+        expect(networkSnapshot.target, '$base/10.wav');
+        expect(networkSnapshot.resourcePath, '10.wav');
+        await _waitUntil(() => active.contains(12));
+        expect(active, [5, 6, 7, 8, 9, 10, 11, 12]);
+        expect(cacheChecks, isNot(contains('5.wav')));
         expect(errors, isEmpty);
       } finally {
+        if (!delayedSubtitle.isCompleted) delayedSubtitle.complete([]);
         await controller?.dispose();
         await player.terminateSession(session);
         await server.close(force: true);

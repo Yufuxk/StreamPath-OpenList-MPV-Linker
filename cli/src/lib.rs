@@ -46,10 +46,15 @@ use crate::{
     store::Root,
 };
 
+const CLI_VERSION: &str = match option_env!("STREAMPATH_CLI_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 #[derive(Parser)]
 #[command(
     name = "stream-path",
-    version,
+    version = CLI_VERSION,
     about = "Manage StreamPath data from the command line."
 )]
 struct Cli {
@@ -611,7 +616,7 @@ fn run(cli: Cli, id: &str) -> Result<Response> {
                 Err(error) => json!({"path":null,"status":"unavailable","error":error.data()}),
             };
             Ok(Response::item(
-                json!({"version":env!("CARGO_PKG_VERSION"),"apiVersion":"1","dataRoot":status}),
+                json!({"version":CLI_VERSION,"apiVersion":"1","dataRoot":status}),
             ))
         }
         Domain::App {
@@ -620,7 +625,7 @@ fn run(cli: Cli, id: &str) -> Result<Response> {
         Domain::App {
             command: App::Version,
         } => Ok(Response::item(json!({
-            "version":env!("CARGO_PKG_VERSION"), "apiVersion":"1","architecture":std::env::consts::ARCH,
+            "version":CLI_VERSION, "apiVersion":"1","architecture":std::env::consts::ARCH,
         }))),
         Domain::Init => {
             let path = cli

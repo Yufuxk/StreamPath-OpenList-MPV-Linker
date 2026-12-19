@@ -1377,11 +1377,12 @@ class _CanvasArtwork extends StatelessWidget {
     required this.height,
     this.borderRadius = 8,
     this.showCachedImmediately = false,
+    this.fallbackPath,
   });
 
   final FilmCatalogImageCache cache;
   final ValueListenable<bool> deferArtwork;
-  final String? path;
+  final String? path, fallbackPath;
   final String target;
   final double width, height, borderRadius;
   final bool showCachedImmediately;
@@ -1393,6 +1394,7 @@ class _CanvasArtwork extends StatelessWidget {
       cache: cache,
       deferColdLoad: defer,
       path: path,
+      fallbackPath: fallbackPath,
       target: target,
       width: width,
       height: height,
@@ -1800,6 +1802,7 @@ class _RelationRow extends StatelessWidget {
                 cache: cache,
                 deferArtwork: deferArtwork,
                 path: target.poster,
+                fallbackPath: target.poster,
                 target: 'w185',
                 width: 44,
                 height: 66,

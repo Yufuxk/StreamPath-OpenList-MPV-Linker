@@ -98,6 +98,9 @@ class _FilmContinueCardState extends State<FilmContinueCard> {
     final episode = (season?['episodes'] as List?)
         ?.where((e) => e['episode_number'] == resource?.episode)
         .firstOrNull;
+    final customPoster = resource?.metadataOverrides['poster_path'];
+    final still = widget.poster ? null : episode?['still_path'];
+    final backdrop = widget.poster ? null : work?.backdropPath;
     return {
       'resource': resource,
       'title':
@@ -105,13 +108,14 @@ class _FilmContinueCardState extends State<FilmContinueCard> {
           (resource?.usesResourceWatch == true
               ? item.name
               : work?.title ?? item.name),
-      'path':
-          resource?.metadataOverrides['poster_path'] ??
-          (widget.poster
-              ? work?.posterPath
-              : episode?['still_path'] ??
-                    work?.backdropPath ??
-                    work?.posterPath),
+      'path': customPoster ?? still ?? backdrop ?? work?.posterPath,
+      'artworkFallbackTarget': customPoster != null
+          ? null
+          : still != null
+          ? 'w300'
+          : backdrop != null
+          ? 'w780'
+          : null,
       'season': resource?.season,
       'episode': resource?.episode,
       'episodeTitle': resource?.metadataOverrides['title'] ?? episode?['name'],
@@ -127,6 +131,8 @@ class _FilmContinueCardState extends State<FilmContinueCard> {
     future: _metadata,
     builder: (context, snapshot) {
       final data = snapshot.data ?? {'title': widget.record.item.name};
+      final artworkPath = data['path'] as String?;
+      final fallbackTarget = data['artworkFallbackTarget'] as String?;
       final artwork = FilmWatchOverlay(
         hoverSurface: !widget.listTile,
         store: widget.catalog.store,
@@ -142,7 +148,9 @@ class _FilmContinueCardState extends State<FilmContinueCard> {
         child: ClipRect(
           child: FilmArtwork(
             cache: widget.catalog.images,
-            path: data['path'] as String?,
+            path: artworkPath,
+            fallbackPath: fallbackTarget == null ? null : artworkPath,
+            fallbackTarget: fallbackTarget ?? 'w342',
             width: double.infinity,
             height: double.infinity,
             borderRadius: 0,

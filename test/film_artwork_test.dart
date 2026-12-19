@@ -80,6 +80,51 @@ void main() {
     }
   }
 
+  for (final (decoded, requested) in [('w342', 'w185'), ('w300', 'w342')]) {
+    testWidgets('已解码的 $decoded 图片在 $requested 读取失败后仍可显示', (tester) async {
+      final (_, cache, _) = await fixture(tester, target: decoded);
+      const original = Key('original-poster');
+      const sameSize = Key('same-size-poster');
+      const otherSize = Key('other-size-poster');
+
+      Widget poster(Key key, String target) => FilmArtwork(
+        key: key,
+        cache: cache,
+        path: '/frame.png',
+        target: target,
+        fallbackPath: target == requested ? '/frame.png' : null,
+        fallbackTarget: decoded,
+        width: 44,
+        height: 66,
+      );
+
+      void expectDecoded(Key key) {
+        final frames = tester.widgetList<RawImage>(
+          find.descendant(of: find.byKey(key), matching: find.byType(RawImage)),
+        );
+        expect(frames.any((frame) => frame.image != null), isTrue);
+      }
+
+      Widget frame(List<Widget> children) =>
+          MaterialApp(home: Row(children: children));
+      await tester.pumpWidget(frame([poster(original, decoded)]));
+      await settle(tester);
+      expectDecoded(original);
+
+      cache.stopFullSpeed();
+      await tester.pumpWidget(
+        frame([
+          poster(original, decoded),
+          poster(sameSize, decoded),
+          poster(otherSize, requested),
+        ]),
+      );
+      await settle(tester);
+      expectDecoded(sameSize);
+      expectDecoded(otherSize);
+    });
+  }
+
   testWidgets('离线原图不可用时只复用已缓存背景', (tester) async {
     final (_, cache, _) = await fixture(
       tester,

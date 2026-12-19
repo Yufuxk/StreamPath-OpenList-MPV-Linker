@@ -50,7 +50,7 @@ function Resolve-Child([string]$Root, [string]$Name) {
 }
 
 function Test-ProgramRoot([string]$Name) {
-    return $Name -in @('data', 'include', 'lib', 'winfsp', 'licenses', 'COPYING', 'SOURCE.md', 'streampath.exe', 'streampath_iso_bridge.exe', 'native_assets.json', 'streampath-updater.ps1', 'streampath-release.json') -or
+    return $Name -in @('data', 'include', 'lib', 'winfsp', 'licenses', 'COPYING', 'SOURCE.md', 'streampath.exe', 'streampath_iso_bridge.exe', 'native_assets.json', 'streampath-updater.ps1', 'streampath-release.json', 'stream-path.exe', 'spc.exe', 'cli') -or
         $Name -match '^[A-Za-z0-9_.-]+\.dll$'
 }
 

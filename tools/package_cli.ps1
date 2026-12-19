@@ -4,7 +4,8 @@
     [string]$Version,
     [switch]$PromptForVersion,
     [switch]$ZipOnly,
-    [switch]$SkipAnalyze
+    [switch]$SkipAnalyze,
+    [switch]$PassThru
 )
 
 $ErrorActionPreference = 'Stop'
@@ -56,7 +57,6 @@ try {
     $env:CARGO_TARGET_DIR = $PreviousTarget
     Pop-Location
 }
-
 $Package = $Metadata.packages | Where-Object { $_.id -eq $Metadata.resolve.root }
 $Built = Join-Path $Metadata.target_directory "$Target/release"
 $Payload = Join-Path $OutputDirectory 'payload'
@@ -147,3 +147,4 @@ try {
         Remove-Item -LiteralPath $Payload -Recurse -Force
     }
 }
+if ($PassThru) { $Zip }

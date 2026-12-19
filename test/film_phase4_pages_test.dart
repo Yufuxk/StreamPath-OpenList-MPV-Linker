@@ -306,6 +306,67 @@ void main() {
     });
   }
 
+  testWidgets('海报墙控制栏按可用宽度展示单行并保留右边距', (tester) async {
+    await prepare(tester);
+    await tester.runAsync(() async {
+      final font = FontLoader('FilmToolbarTest')
+        ..addFont(
+          rootBundle.load('assets/fonts/sarasa-ui-sc/SarasaUiSC-Regular.ttf'),
+        );
+      await font.load();
+    });
+    final theme = AppTheme.dark(fontFamily: 'FilmToolbarTest');
+    tester.view.physicalSize = const Size(1920, 900);
+    final page = FilmLibraryPage(sidebarInset: 64, onOpenItem: (_) async {});
+    await tester.pumpWidget(frame(page, theme: theme));
+    await settle(tester);
+    final search = find.descendant(
+      of: find.byKey(const Key('film-library-search')),
+      matching: find.byType(EditableText),
+    );
+    await tester.enterText(search, 'Fixture');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await settle(tester);
+
+    final toolbar = find.byKey(const Key('film-library-toolbar'));
+    final first = find.byKey(const Key('film-toolbar-library'));
+    final back = find.byKey(const Key('film-toolbar-home'));
+    final last = find.byKey(const Key('film-relations-button'));
+    for (final language in AppLanguage.values) {
+      await tester.pumpWidget(frame(page, language: language, theme: theme));
+      await settle(tester);
+      expect(tester.getCenter(last).dy, closeTo(tester.getCenter(first).dy, 1));
+      expect(tester.getCenter(back).dy, closeTo(tester.getCenter(first).dy, 1));
+      expect(tester.getRect(toolbar).right, lessThanOrEqualTo(1920 - 24));
+    }
+
+    tester.view.physicalSize = const Size(1000, 900);
+    await settle(tester);
+    expect(tester.getCenter(last).dy, greaterThan(tester.getCenter(first).dy));
+    expect(tester.getRect(toolbar).right, lessThanOrEqualTo(1000 - 24));
+    await tester.tap(back);
+    await settle(tester);
+    expect(back, findsNothing);
+    expect(last, findsOneWidget);
+
+    for (final (pixels, dpiScale, singleLine) in [
+      (const Size(1520, 720), 1.0, true),
+      (const Size(1900, 900), 1.25, true),
+      (const Size(1920, 1080), 1.5, false),
+      (const Size(3040, 1440), 2.0, true),
+    ]) {
+      tester.view.devicePixelRatio = dpiScale;
+      tester.view.physicalSize = pixels;
+      await settle(tester);
+      final offset = tester.getCenter(last).dy - tester.getCenter(first).dy;
+      expect(offset, singleLine ? closeTo(0, 1) : greaterThan(0));
+      expect(
+        tester.getRect(toolbar).right,
+        lessThanOrEqualTo(pixels.width / dpiScale - 24),
+      );
+    }
+  });
+
   testWidgets('来源筛选标签、选中值与菜单随四语言切换', (tester) async {
     await prepare(tester);
     Element? sourceElement;

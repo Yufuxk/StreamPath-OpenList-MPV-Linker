@@ -15,6 +15,8 @@
 $ErrorActionPreference = 'Stop'
 
 function New-StreamPathGuiRelease {
+    param([string]$CliArchivePath)
+    if (-not $CliArchivePath) { throw 'The portable release requires a successful CLI package.' }
     $ProjectRoot = Split-Path $PSScriptRoot -Parent
     . (Join-Path $PSScriptRoot 'release_common.ps1')
     $Options = Read-StreamPathReleaseOptions $ProjectRoot $Version $BuildNumber $ReleaseDate
@@ -36,27 +38,55 @@ function New-StreamPathGuiRelease {
     & (Join-Path $PSScriptRoot 'build.ps1') -Mode release -SkipPackage -Version $Options.Version.Name -BuildNumber $Options.Version.Build -SkipAnalyze:$SkipAnalyze
     if ($LASTEXITCODE -ne 0) { throw "GUI build failed (exit code $LASTEXITCODE)." }
 
-    # 只将程序清单拥有的文件写入 ZIP。
+    # 便携包的程序清单同时记录本次构建的 GUI 和 CLI。
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $Archive = [System.IO.Compression.ZipFile]::Open($AssetPath, [System.IO.Compression.ZipArchiveMode]::Create)
+    $Manifest = Get-Content -LiteralPath (Join-Path $Source 'streampath-release.json') -Raw -Encoding utf8 | ConvertFrom-Json
+    $CliBinaries = @('stream-path.exe', 'spc.exe', 'streampath_cli.dll')
+    $Manifest.files = @($Manifest.files | Where-Object { $_.path.Split('/')[0] -notin ($CliBinaries + @('cli')) })
+    $CliArchive = [System.IO.Compression.ZipFile]::OpenRead($CliArchivePath)
     try {
-        $Manifest = Get-Content -LiteralPath (Join-Path $Source 'streampath-release.json') -Raw -Encoding utf8 | ConvertFrom-Json
-        foreach ($Name in @($Manifest.files.path) + @('streampath-release.json')) {
-            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($Archive, (Join-Path $Source $Name), $Name) | Out-Null
-        }
-    } finally { $Archive.Dispose() }
+        $Archive = [System.IO.Compression.ZipFile]::Open($AssetPath, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($Name in $Manifest.files.path) {
+                [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($Archive, (Join-Path $Source $Name), $Name) | Out-Null
+            }
+            $CliFiles = @(foreach ($Entry in $CliArchive.Entries) {
+                if (-not $Entry.Name) { continue }
+                $Name = $Entry.FullName.Replace('\', '/')
+                if ($Name -notin $CliBinaries) { $Name = "cli/$Name" }
+                $InputStream = $Entry.Open()
+                try { $Hash = (Get-FileHash -InputStream $InputStream -Algorithm SHA256).Hash.ToLowerInvariant() }
+                finally { $InputStream.Dispose() }
+                $OutputStream = $Archive.CreateEntry($Name).Open()
+                try {
+                    $InputStream = $Entry.Open()
+                    try { $InputStream.CopyTo($OutputStream) }
+                    finally { $InputStream.Dispose() }
+                } finally { $OutputStream.Dispose() }
+                [ordered]@{ path = $Name; size = $Entry.Length; sha256 = $Hash }
+            })
+            $Manifest.files += $CliFiles
+            $Writer = [IO.StreamWriter]::new($Archive.CreateEntry('streampath-release.json').Open(), [Text.UTF8Encoding]::new($false))
+            try { $Writer.Write(($Manifest | ConvertTo-Json -Depth 6)) }
+            finally { $Writer.Dispose() }
+        } finally { $Archive.Dispose() }
+    } catch {
+        if (Test-Path -LiteralPath $AssetPath) { Remove-Item -LiteralPath $AssetPath }
+        throw
+    } finally { $CliArchive.Dispose() }
     Write-StreamPathReleaseMetadata $OutputDirectory $Options $AssetPath 'portable'
     Write-Host "Release ZIP: $AssetPath" -ForegroundColor Green
     Write-Host 'Upload the asset and StreamPath.release.json to the same GitHub Release.'
 }
 
 $Results = [ordered]@{}
-foreach ($Product in 'GUI', 'CLI') {
+$CliArchivePath = $null
+foreach ($Product in 'CLI', 'GUI') {
     Write-Host "=== StreamPath $Product Release ===" -ForegroundColor Cyan
     try {
         if ($Product -eq 'GUI') {
-            New-StreamPathGuiRelease
+            New-StreamPathGuiRelease -CliArchivePath $CliArchivePath
         } else {
             $CliOptions = @{
                 Version = $CliVersion
@@ -65,8 +95,9 @@ foreach ($Product in 'GUI', 'CLI') {
                 SkipAnalyze = $SkipCliAnalyze
                 PromptForVersion = $true
                 ZipOnly = $true
+                PassThru = $true
             }
-            & (Join-Path $PSScriptRoot 'package_cli.ps1') @CliOptions
+            $CliArchivePath = & (Join-Path $PSScriptRoot 'package_cli.ps1') @CliOptions
         }
         $Results[$Product] = 'Succeeded'
     } catch {

@@ -41,8 +41,15 @@ bool DelegatesToHostFrame(HWND root, LPARAM lparam, bool fullscreen) {
 LRESULT CALLBACK SurfaceWindowProc(HWND window, UINT message, WPARAM wparam,
                                    LPARAM lparam, UINT_PTR subclass_id,
                                    DWORD_PTR ref_data) {
+  auto* host = reinterpret_cast<MpvWindowHost*>(ref_data);
+  if (message == WM_SETFOCUS) {
+    // 容器收到焦点后，将按键交给可见的 MPV 子窗口。
+    PostMessage(window, kRestorePlayerFocus, 0, 0);
+  } else if (message == kRestorePlayerFocus) {
+    if (host != nullptr && GetFocus() == window) host->Focus();
+    return 0;
+  }
   if (message == WM_NCHITTEST) {
-    auto* host = reinterpret_cast<MpvWindowHost*>(ref_data);
     if (host != nullptr && host->root() != nullptr &&
         DelegatesToHostFrame(host->root(), lparam, host->is_fullscreen())) {
       return HTTRANSPARENT;
@@ -238,6 +245,8 @@ void MpvWindowHost::Handle(const flutter::MethodCall<Value>& call,
       result->Error("fullscreen_failed", "Unable to change fullscreen state");
     } else {
       NotifyWindowState();
+      // 全屏切换时 Flutter 可能已经持有焦点，不会再收到 WM_SETFOCUS。
+      PostMessage(flutter_view_, kRestorePlayerFocus, 0, 0);
       result->Success();
     }
     return;
@@ -320,6 +329,10 @@ void MpvWindowHost::Handle(const flutter::MethodCall<Value>& call,
       GetClientRect(surface.window, &bounds);
       SetWindowPos(surface.player, nullptr, 0, 0, bounds.right, bounds.bottom,
           SWP_NOACTIVATE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS);
+    }
+    // Flutter 提交新布局后，归还全屏或窗口尺寸切换期间留下的焦点。
+    if (IsWindowVisible(surface.window)) {
+      PostMessage(flutter_view_, kRestorePlayerFocus, 0, 0);
     }
     result->Success();
   } else if (method == "visible") {

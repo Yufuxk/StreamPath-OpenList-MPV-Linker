@@ -1,4 +1,4 @@
-[Setup]
+﻿[Setup]
 AppId={{B71DF9AF-23E5-4C52-9ADB-D465BE79F50E}
 AppName=StreamPath
 AppVersion={#AppVersion}

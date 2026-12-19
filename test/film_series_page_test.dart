@@ -69,6 +69,71 @@ void main() {
     }
   });
 
+  testWidgets('作品关联总进度在有待处理任务和暂停时持续显示', (tester) async {
+    final fixture = await _fixture(tester);
+    final catalog = (await tester.runAsync(fixture.app.getFilmCatalog))!;
+    final discovery = FilmRelationDiscovery(
+      store: catalog.store,
+      providers: [WikidataFilmRelationProvider(version: 'test')],
+      isBusy: () async => true,
+      activeSources: () => {'local:series'},
+    );
+    final settingsCatalog = FilmCatalogController(
+      store: catalog.store,
+      tmdb: catalog.tmdb,
+      images: catalog.images,
+      sourceFor: catalog.sourceFor,
+      ownedRelationDiscovery: discovery,
+      ownsResources: false,
+    );
+    addTearDown(settingsCatalog.close);
+    await tester.runAsync(() async {
+      await discovery.start();
+      await discovery.setEnabled(true);
+      await discovery.discover();
+    });
+    expect(discovery.running, isFalse);
+    expect(discovery.progress.count(FilmDiscoveryState.queued), greaterThan(0));
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<AppState>.value(
+        value: fixture.app,
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: FilmLibraryManagePage(
+                catalog: settingsCatalog,
+                embedded: true,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final progress = find.descendant(
+      of: find.byKey(const Key('film-relation-task-progress-panel')),
+      matching: find.byType(LinearProgressIndicator),
+    );
+    await pumpUntil(
+      tester,
+      () => progress.evaluate().isNotEmpty,
+      reason: 'Show overall progress while work is queued',
+    );
+    final value = tester.widget<LinearProgressIndicator>(progress).value;
+
+    await tester.runAsync(() => discovery.setPaused(true));
+    await tester.pump();
+    expect(find.text('作品关联发现已暂停'), findsOneWidget);
+    expect(tester.widget<LinearProgressIndicator>(progress).value, value);
+
+    await tester.runAsync(discovery.cancel);
+    await tester.pump();
+    expect(progress, findsNothing);
+    expect(discovery.progress.taskCount, greaterThan(0));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('主库设置提供 Bangumi 下载入口，安装前来源保持关闭', (tester) async {
     final fixture = await _fixture(tester);
     final catalog = (await tester.runAsync(fixture.app.getFilmCatalog))!;

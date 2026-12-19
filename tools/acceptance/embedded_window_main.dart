@@ -13,6 +13,7 @@ import 'package:win32/win32.dart';
 import 'package:streampath/data/local/stream_path_config_store.dart';
 import 'package:streampath/data/models/stream_path_config.dart';
 import 'package:streampath/data/models/media_entry.dart';
+import 'package:streampath/data/models/mpv_menu_shortcuts.dart';
 import 'package:streampath/data/models/video_window_mode.dart';
 import 'package:streampath/domain/services/external_player_service.dart';
 import 'package:streampath/domain/services/mpv_session_controller.dart';
@@ -26,9 +27,13 @@ Future<void> main() async {
   );
   await directory.create(recursive: true);
   final executable = Platform.environment['STREAMPATH_PATH_MPV']!;
+  final menuKey = Platform.environment['STREAMPATH_EMBED_ACCEPTANCE_MENU_KEY'];
   final coordinator = MpvWindowCoordinator(
     capabilityFile: File(p.join(directory.path, 'capability.json')),
     menuBaseDirectory: Directory(p.join(directory.path, 'menus')),
+    menuShortcuts: menuKey == null
+        ? null
+        : () => MpvMenuShortcuts(open: menuKey),
   );
   final navigation = MpvPlaybackNavigation(coordinator);
   const MethodChannel(
@@ -45,7 +50,9 @@ Future<void> main() async {
     ),
   );
   WidgetsBinding.instance.addPostFrameCallback(
-    (_) => unawaited(_verify(directory, executable, coordinator, navigation)),
+    (_) => unawaited(
+      _verify(directory, executable, coordinator, navigation, menuKey),
+    ),
   );
 }
 
@@ -54,6 +61,7 @@ Future<void> _verify(
   String executable,
   MpvWindowCoordinator coordinator,
   MpvPlaybackNavigation navigation,
+  String? menuKey,
 ) async {
   final result = <String, Object?>{};
   PlayerLaunchResult? launched;
@@ -161,8 +169,9 @@ Future<void> _verify(
 
     Future<bool> openMenu() async {
       await waitFor(() async => !await isUoscMenu(), 'previous menu closed');
-      await waitBinding('ctrl+alt+m', 'streampath-window-menu-toggle');
-      await connection.command(['keypress', 'Ctrl+Alt+m']);
+      final key = menuKey ?? const MpvMenuShortcuts().open;
+      await waitBinding(key.toLowerCase(), 'streampath-window-menu-toggle');
+      await connection.command(['keypress', key]);
       await waitFor(() async {
         if (await isUoscMenu()) return true;
         final bindings = await connection.getProperty('input-bindings');
@@ -273,21 +282,36 @@ Future<void> _verify(
     await File(
       p.join(directory.path, 'keyboard-window.txt'),
     ).writeAsString('$root\n');
-    await waitFor(
-      () async => GetForegroundWindow() == root && keyboardFocus() == window,
-      'foreground keyboard focus',
-    );
+    await waitFor(() async {
+      final foreground = GetForegroundWindow();
+      final focus = keyboardFocus();
+      final ready = foreground == root && focus == window;
+      if (!ready) {
+        result['waiting_for_focus'] = {
+          'foreground': foreground,
+          'focus': focus,
+          'root': root,
+          'surface': launch.host,
+          'player': window,
+          'player_visible': IsWindowVisible(window) != 0,
+        };
+      }
+      return ready;
+    }, 'foreground keyboard focus');
+    result.remove('waiting_for_focus');
     result['keyboard_focus'] = true;
     result['vo'] = await connection.getProperty('current-vo');
     result['input_default_bindings'] = await connection.getProperty(
       'input-default-bindings',
     );
-    void pressF23() {
+    void pressKey(int key) {
       final input = calloc<INPUT>(2);
       try {
         input[0].type = input[1].type = INPUT_KEYBOARD;
-        input[0].ki.wVk = input[1].ki.wVk = VK_F23;
-        input[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        input[0].ki.wVk = input[1].ki.wVk = key;
+        final flags = key == VK_RIGHT ? KEYEVENTF_EXTENDEDKEY : 0;
+        input[0].ki.dwFlags = flags;
+        input[1].ki.dwFlags = flags | KEYEVENTF_KEYUP;
         if (SendInput(2, input, sizeOf<INPUT>()) != 2) {
           throw StateError('Could not inject keyboard input');
         }
@@ -301,7 +325,7 @@ Future<void> _verify(
       if (GetForegroundWindow() != root) {
         throw StateError('Acceptance window lost foreground: $description');
       }
-      pressF23();
+      pressKey(VK_F23);
       await waitFor(
         () async => await connection.getProperty('speed') == 1.5,
         description,
@@ -310,6 +334,30 @@ Future<void> _verify(
 
     await verifyShortcut('native key input');
     result['native_key_input'] = true;
+    await connection.setProperty('pause', true);
+    pressKey(VK_SPACE);
+    await waitFor(
+      () async => await connection.getProperty('pause') == false,
+      'native space toggles pause',
+    );
+    await connection.setProperty('pause', true);
+    result['native_space'] = true;
+    final beforeSeek = await connection.getProperty('time-pos') as num;
+    pressKey(VK_RIGHT);
+    await waitFor(
+      () async =>
+          (await connection.getProperty('time-pos') as num) > beforeSeek,
+      'native right arrow seeks forward',
+    );
+    result['native_right_arrow'] = true;
+    SetFocus(launch.host);
+    result['focus_landed_on_surface'] = keyboardFocus() == launch.host;
+    await waitFor(
+      () async => keyboardFocus() == window,
+      'player regains keyboard focus from native surface',
+    );
+    await verifyShortcut('native key input after surface focus');
+    result['surface_focus_restore'] = true;
     final dispatcher = WidgetsBinding.instance.platformDispatcher;
     dispatcher.requestViewFocusChange(
       viewId: dispatcher.implicitView!.viewId,
@@ -346,6 +394,7 @@ Future<void> _verify(
           IsChild(launch.host, keyboardFocus()) == 0,
       'Flutter dialog retains keyboard focus',
     );
+    final flutterWindow = keyboardFocus();
     navigation.navigatorKey.currentState!.pop();
     await dialog;
     await waitFor(
@@ -355,14 +404,40 @@ Future<void> _verify(
     await verifyShortcut('native key input after Flutter dialog closes');
     result['dialog_focus_restore'] = true;
     for (var i = 0; i < 3; i++) {
+      if (i == 0) {
+        ShowWindow(launch.host, SW_HIDE);
+        SetFocus(flutterWindow);
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        if (keyboardFocus() != flutterWindow) {
+          throw StateError(
+            'Flutter did not retain focus while video was hidden',
+          );
+        }
+        ShowWindow(launch.host, SW_SHOWNOACTIVATE);
+      }
       await connection.command(['cycle', 'fullscreen']);
       await waitFor(() async => !coordinator.fullscreen, 'exit fullscreen $i');
       await Future<void>.delayed(const Duration(milliseconds: 150));
       if (await connection.getProperty('fullscreen') != false) {
         throw StateError('Fullscreen echo');
       }
+      if (i == 0) {
+        await waitFor(
+          () async => keyboardFocus() == window,
+          'fullscreen change returns existing Flutter focus to the player',
+        );
+        await verifyShortcut(
+          'native key input after fullscreen restores focus',
+        );
+        result['fullscreen_focus_restore'] = true;
+      }
       await connection.command(['cycle', 'fullscreen']);
-      await waitFor(() async => coordinator.fullscreen, 'enter fullscreen $i');
+      await waitFor(
+        () async =>
+            coordinator.fullscreen &&
+            await connection.getProperty('fullscreen') == true,
+        'enter fullscreen $i',
+      );
     }
     result['fullscreen_cycles'] = 3;
     result['fullscreen_stays_child'] = GetParent(window) == launch.host;

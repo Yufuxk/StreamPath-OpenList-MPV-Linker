@@ -23,6 +23,7 @@ void main() {
       'build.ps1',
       'release_common.ps1',
       'package.ps1',
+      'package_cli.ps1',
       'cleanup.ps1',
       'run.ps1',
       'benchmark_iso_phase1.ps1',
@@ -47,7 +48,7 @@ void main() {
       'LOCALAPPDATA': fakeLocalAppData.path,
       'TEMP': fakeTemp.path,
       'TMP': fakeTemp.path,
-    };
+    }..removeWhere((key, _) => key.toLowerCase() == 'psmodulepath');
   });
 
   tearDown(() {
@@ -79,6 +80,7 @@ void main() {
       ],
       workingDirectory: tempDir.path,
       environment: environment ?? isolatedEnvironment,
+      includeParentEnvironment: false,
     );
     final stdoutFuture = process.stdout
         .transform(systemEncoding.decoder)
@@ -220,20 +222,77 @@ Write-Output 'Release directory fixture passed.'
     expect(Directory(target).existsSync(), isFalse);
   });
 
-  test('package 的默认目标位于项目目录外且取消时不创建目录', () async {
-    final expected = p.join(tempDir.path, 'StreamPath 20260809 V0.1 portable');
-    final wrong = p.join(projectDir.path, 'StreamPath 20260809 V0.1 portable');
+  for (final guiFails in [true, false]) {
+    test('package 在 ${guiFails ? 'GUI' : 'CLI'} 失败后保留另一侧结果', () async {
+      final guiOutput = p.join(tempDir.path, 'gui-release');
+      final cliOutput = p.join(tempDir.path, 'cli-release');
+      final releasePath = 'project/build/windows/x64/runner/Release';
+      fixtureFile('$releasePath/streampath.exe');
+      fixtureFile(
+        '$releasePath/streampath-release.json',
+        '{"files":[{"path":"streampath.exe"}]}',
+      );
+      fixtureFile(
+        'project/tools/build.ps1',
+        r'''
+param($Mode, [switch]$SkipPackage, $Version, $BuildNumber, [switch]$SkipAnalyze)
+if (!$SkipPackage -or $Version -ne '1.2.7' -or $BuildNumber -ne 1) { throw 'Unexpected GUI options.' }
+''' +
+            (guiFails ? 'exit 23' : 'exit 0'),
+      );
+      fixtureFile(
+        'project/tools/package_cli.ps1',
+        r'''
+param($Version, $OutputDirectory, $CargoTargetDirectory, [switch]$SkipAnalyze, [switch]$PromptForVersion, [switch]$ZipOnly)
+if (!$ZipOnly -or !$SkipAnalyze -or $Version -ne '1.0.0+1') { throw 'Unexpected CLI options.' }
+''' +
+            (guiFails
+                ? r'New-Item -ItemType Directory -Path $OutputDirectory | Out-Null'
+                : "throw 'CLI static analysis failed.'"),
+      );
 
-    final result = await runScript(
-      'package.ps1',
-      inputLines: const <String>['', 'n'],
-    );
+      final result = await runScript(
+        'package.ps1',
+        arguments: [
+          '-Version',
+          '1.2.7',
+          '-BuildNumber',
+          '1',
+          '-ReleaseDate',
+          '20261218',
+          '-OutputDirectory',
+          guiOutput,
+          '-CliVersion',
+          '1.0.0+1',
+          '-CliOutputDirectory',
+          cliOutput,
+          '-SkipCliAnalyze',
+        ],
+      );
 
-    expect(result.exitCode, 0, reason: result.output);
-    expect(result.output, contains(expected));
-    expect(Directory(expected).existsSync(), isFalse);
-    expect(Directory(wrong).existsSync(), isFalse);
-  });
+      expect(result.exitCode, 1, reason: result.output);
+      expect(
+        result.output,
+        contains(
+          guiFails
+              ? 'Release results: GUI Failed, CLI Succeeded'
+              : 'Release results: GUI Succeeded, CLI Failed',
+        ),
+      );
+      expect(
+        result.output,
+        contains(guiFails ? 'exit code 23' : 'CLI static analysis failed.'),
+      );
+      expect(result.output, isNot(contains('StreamPath 20260809')));
+      expect(
+        File(
+          p.join(guiOutput, 'StreamPath.20261218.V1.2.7.portable.zip'),
+        ).existsSync(),
+        !guiFails,
+      );
+      expect(Directory(cliOutput).existsSync(), guiFails);
+    }, skip: !Platform.isWindows);
+  }
 
   test('run 从真实项目根调用 Flutter', () async {
     final fakeBin = Directory(p.join(tempDir.path, 'fake-bin'))..createSync();

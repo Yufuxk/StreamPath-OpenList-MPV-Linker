@@ -1755,6 +1755,8 @@ class _FilmDiscoverySettingsState extends State<_FilmDiscoverySettings> {
       builder: (context, _) {
         final status = discovery.progress;
         final queued = status.count(FilmDiscoveryState.queued);
+        final discovering =
+            discovery.enabled && (discovery.running || queued > 0);
         final checked = status.count(FilmDiscoveryState.checked);
         final empty = status.count(FilmDiscoveryState.noEvidence);
         final failed = status.count(FilmDiscoveryState.failed);
@@ -1829,13 +1831,13 @@ class _FilmDiscoverySettingsState extends State<_FilmDiscoverySettings> {
                   ),
                   if (discovery.enabled && discovery.paused)
                     AppText('作品关联发现已暂停', style: statusStyle)
-                  else if (discovery.running)
+                  else if (discovering)
                     AppText('正在发现关联…', style: statusStyle)
                   else if ((!discovery.enabled || queued == 0) &&
                       !discovery.bangumiWorking &&
                       !any)
                     AppText('空闲', style: statusStyle),
-                  if (discovery.running && status.taskCount > 0)
+                  if (discovering && status.taskCount > 0)
                     LinearProgressIndicator(
                       value:
                           1 -
