@@ -571,6 +571,30 @@ void main() {
       tester.renderObject<RenderParagraph>(titleFinder).didExceedMaxLines,
       isTrue,
     );
+    final cover = find.descendant(
+      of: find.byType(FilmWorkCard),
+      matching: find.byType(FilmArtwork),
+    );
+    final bounds = tester.getRect(cover);
+    expect(bounds.height, closeTo(1.5 * bounds.width, .001));
+    final titleBounds = tester.getRect(titleFinder);
+    expect(titleBounds.top - bounds.bottom, closeTo(8, .001));
+    expect(find.byTooltip(title), findsOneWidget);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    for (final target in [
+      bounds.center,
+      Offset.zero,
+      bounds.center,
+      Offset.zero,
+    ]) {
+      await mouse.moveTo(target);
+      for (var frame = 0; frame < 14; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(tester.getRect(titleFinder), titleBounds);
+      }
+    }
+    await mouse.removePointer();
     await render(tester, 'title-truncation');
     expect(tester.takeException(), isNull);
   });

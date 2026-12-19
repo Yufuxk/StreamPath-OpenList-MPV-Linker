@@ -11,6 +11,7 @@ import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
 import 'clipboard_history_menu.dart';
 import 'folder_path_field.dart';
+import 'glass_dialog.dart';
 
 class LocalRootDraft {
   const LocalRootDraft({
@@ -27,7 +28,7 @@ class LocalRootDraft {
 Future<LocalRootDraft?> showLocalRootDialog(
   BuildContext context, {
   LocalRootConfig? initial,
-}) => showDialog<LocalRootDraft>(
+}) => showGlassDialog<LocalRootDraft>(
   context: context,
   builder: (context) => _LocalRootDialog(initial: initial),
 );

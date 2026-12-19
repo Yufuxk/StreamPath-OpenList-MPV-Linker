@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
@@ -9,12 +10,15 @@ import 'package:streampath/data/local/film_catalog_store.dart';
 import 'package:streampath/data/local/tmdb_credential_store.dart';
 import 'package:streampath/data/models/film_catalog_item.dart';
 import 'package:streampath/data/models/media_source.dart';
+import 'package:streampath/data/models/app_language.dart';
 import 'package:streampath/domain/services/film_catalog_image_cache.dart';
 import 'package:streampath/domain/services/tmdb_metadata_service.dart';
 import 'package:streampath/presentation/controllers/film_catalog_controller.dart';
+import 'package:streampath/presentation/localization/app_localizations.dart';
 import 'package:streampath/presentation/pages/film_relation_canvas_page.dart';
 import 'package:streampath/presentation/state/app_state.dart';
 import 'package:streampath/presentation/theme/app_theme.dart';
+import 'package:streampath/presentation/widgets/film_relation_canvas/canvas_layout.dart';
 
 import 'helpers/pump_until.dart';
 
@@ -104,19 +108,32 @@ void main() {
       });
     });
 
-    await tester.pumpWidget(
-      MultiProvider(
-        providers: [Provider<AppState?>.value(value: null)],
-        child: MaterialApp(
-          theme: AppTheme.dark(),
-          home: FilmRelationCanvasPage(
-            catalog: catalog,
-            sidebarInset: 64,
-            onOpenItem: (_) async {},
-          ),
+    Widget page(AppLanguage language, double scale) => MultiProvider(
+      providers: [Provider<AppState?>.value(value: null)],
+      child: MaterialApp(
+        theme: AppTheme.dark(),
+        locale: language.locale,
+        supportedLocales: AppLanguage.values.map((item) => item.locale),
+        localizationsDelegates: const [
+          AppLocalizations.delegate,
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(scale)),
+          child: child!,
+        ),
+        home: FilmRelationCanvasPage(
+          catalog: catalog,
+          sidebarInset: 64,
+          onOpenItem: (_) async {},
         ),
       ),
     );
+    await tester.pumpWidget(page(AppLanguage.simplifiedChinese, 1));
     await pumpUntil(
       tester,
       () => find.text('A').evaluate().isNotEmpty,
@@ -156,16 +173,11 @@ void main() {
     // 再切回脉络应恢复刚才的自定义位置。
     final firstCard = find.byKey(ValueKey(first.id));
     final retained = tester.widget<Positioned>(firstCard);
-    await tester.drag(
-      firstCard,
-      const Offset(-100, -50),
-    );
+    await tester.drag(firstCard, const Offset(-100, -50));
     for (var i = 0; i < 30; i++) {
       await tester.pump(const Duration(milliseconds: 16));
     }
-    final customTop = tester
-        .getTopLeft(find.byKey(ValueKey(first.id)))
-        .dy;
+    final customTop = tester.getTopLeft(find.byKey(ValueKey(first.id))).dy;
     expect(customTop, lessThan(70));
     expect(tester.widget<Positioned>(firstCard), same(retained));
 
@@ -195,6 +207,44 @@ void main() {
     // 搜索可以直接定位，同样验证长系列右侧卡片可在画布上命中。
     final farCard = find.byKey(ValueKey(farRight.id));
     expect(farCard.hitTestable(), findsOneWidget);
+
+    final search = find.byType(EditableText);
+    final originalInput = tester.widget<EditableText>(search);
+    final world = find.byKey(ValueKey(farRight.id));
+    final worldTop = tester.getTopLeft(world).dy;
+    for (final language in AppLanguage.values) {
+      for (final scale in [1.0, 1.25]) {
+        tester.view.physicalSize = const Size(760, 720);
+        await tester.pumpWidget(page(language, scale));
+        await tester.pumpAndSettle();
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: '${language.name}/$scale',
+        );
+        final input = tester.widget<EditableText>(search);
+        expect(input.controller, same(originalInput.controller));
+        expect(input.focusNode, same(originalInput.focusNode));
+        expect(input.controller.text, farRight.title);
+        expect(
+          tester
+              .widget<TextField>(find.byType(TextField))
+              .decoration!
+              .hintMaxLines,
+          1,
+        );
+        expect(tester.getTopLeft(world).dy, closeTo(worldTop, .5));
+        expect(search.hitTestable(), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey(CanvasView.lineage)).hitTestable(),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey(CanvasView.all)).hitTestable(),
+          findsOneWidget,
+        );
+      }
+    }
   });
 }
 

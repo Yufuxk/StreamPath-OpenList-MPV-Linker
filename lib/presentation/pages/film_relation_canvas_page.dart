@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -601,18 +602,138 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
     final theme = Theme.of(context);
     final titleStyle =
         theme.appBarTheme.titleTextStyle ?? theme.textTheme.titleLarge;
-    return Row(
-      children: [
-        Text(
-          context.l10n.text('作品脉络'),
+    final l10n = context.l10n;
+    final title = l10n.text('作品脉络');
+    final hints = [
+      l10n.text('拖动平移'),
+      l10n.text('滚轮上下'),
+      l10n.text('Shift + 滚轮左右'),
+    ];
+    final labels = [
+      (CanvasView.lineage, l10n.text('脉络')),
+      (CanvasView.all, l10n.text('全部影片')),
+    ];
+    final segments = [
+      for (final (value, label) in labels)
+        ButtonSegment(value: value, label: Text(label)),
+    ];
+    final defaults = DefaultTextStyle.of(context).style;
+    final scaler = MediaQuery.textScalerOf(context);
+    final direction = Directionality.of(context);
+    final locale = Localizations.localeOf(context);
+    double width(String value, TextStyle? style) => TextPainter.computeWidth(
+      text: TextSpan(text: value, style: defaults.merge(style)),
+      textDirection: direction,
+      textScaler: scaler,
+      locale: locale,
+      maxLines: 1,
+    );
+    final titleWidth = width(title, titleStyle).ceilToDouble();
+    // 提示底板留白、边框以及两个居中的圆点。
+    final hintsWidth =
+        30 +
+        2 * 19 +
+        hints.fold<double>(
+          0,
+          (sum, hint) => sum + width(hint, theme.textTheme.bodySmall),
+        );
+    // 紧凑分段等宽，取最宽文字及其按钮留白、分段外框。
+    final widestSegment = labels
+        .map(
+          ((CanvasView, String) segment) => width(
+            segment.$2,
+            theme.textTheme.labelLarge?.copyWith(
+              fontSize: 12,
+              fontWeight: AppTheme.fontWeight(
+                context,
+                segment.$1 == _view ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ),
+        )
+        .reduce(math.max);
+    final segmentWidth = math.max(160.0, 8 + 2 * (20 + widestSegment));
+    const titleGap = 16.0;
+    const helpWidth = 40.0;
+    const searchMax = 190.0;
+    const searchMin = 120.0;
+    // 搜索底板留白与边框 10，分隔线及其两侧边距 17。
+    final dockChrome = (segmentWidth + 27).ceilToDouble();
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final available = constraints.maxWidth;
+        final fullHints =
+            available >=
+            titleWidth + titleGap + dockChrome + searchMax + hintsWidth;
+        final endWidth = fullHints ? hintsWidth : helpWidth;
+        final contentWidth = available - titleGap - endWidth;
+        final searchWidth = (contentWidth - titleWidth - dockChrome)
+            .clamp(searchMin, searchMax)
+            .toDouble();
+        final dockWidth = dockChrome + searchWidth;
+        final titleSlot = (contentWidth - dockWidth)
+            .clamp(math.min(titleWidth, 52.0), titleWidth)
+            .toDouble();
+        final viewport = math.max(
+          0.0,
+          math.min(dockWidth, contentWidth - titleSlot),
+        );
+        final titleText = Text(
+          title,
           maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: titleStyle,
-        ),
-        const SizedBox(width: 16),
-        _buildSearchDock(context),
-        const Spacer(),
-        _buildHintDock(context),
-      ],
+        );
+        return Row(
+          children: [
+            SizedBox(
+              width: titleSlot,
+              child: titleSlot < titleWidth
+                  ? Tooltip(
+                      message: title,
+                      excludeFromSemantics: true,
+                      child: titleText,
+                    )
+                  : titleText,
+            ),
+            const SizedBox(width: titleGap),
+            SizedBox(
+              width: viewport,
+              child: DirectoryScrollView(
+                scrollDirection: Axis.horizontal,
+                hideScrollbar: true,
+                builder: (controller) => SingleChildScrollView(
+                  controller: controller,
+                  scrollDirection: Axis.horizontal,
+                  clipBehavior: viewport < dockWidth
+                      ? Clip.hardEdge
+                      : Clip.none,
+                  child: _buildSearchDock(context, searchWidth, segments),
+                ),
+              ),
+            ),
+            const Spacer(),
+            if (fullHints)
+              _buildHintDock(context, hints)
+            else
+              Tooltip(
+                message: hints.join(' · '),
+                triggerMode: TooltipTriggerMode.manual,
+                child: Builder(
+                  builder: (context) => SizedBox.square(
+                    dimension: helpWidth,
+                    child: IconButton(
+                      icon: const Icon(SPIcons.info),
+                      onPressed: () => context
+                          .findAncestorStateOfType<TooltipState>()!
+                          .ensureTooltipVisible(),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 
@@ -893,7 +1014,11 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
     );
   }
 
-  Widget _buildSearchDock(BuildContext context) {
+  Widget _buildSearchDock(
+    BuildContext context,
+    double searchWidth,
+    List<ButtonSegment<CanvasView>> segments,
+  ) {
     final theme = Theme.of(context);
     return GlassSurface(
       level: GlassSurfaceLevel.floating,
@@ -905,7 +1030,7 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
         mainAxisSize: MainAxisSize.min,
         children: [
           SizedBox(
-            width: 190,
+            width: searchWidth,
             height: 34,
             child: Padding(
               padding: const EdgeInsets.only(left: 6),
@@ -926,16 +1051,7 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
           ),
           FilmSegmentedControl<CanvasView>(
             compact: true,
-            segments: [
-              ButtonSegment(
-                value: CanvasView.lineage,
-                label: Text(context.l10n.text('脉络')),
-              ),
-              ButtonSegment(
-                value: CanvasView.all,
-                label: Text(context.l10n.text('全部影片')),
-              ),
-            ],
+            segments: segments,
             selected: _view,
             onSelectionChanged: _setView,
           ),
@@ -1002,7 +1118,7 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
     );
   }
 
-  Widget _buildHintDock(BuildContext context) {
+  Widget _buildHintDock(BuildContext context, List<String> hints) {
     final theme = Theme.of(context);
     final style = theme.textTheme.bodySmall;
     Widget hint(String text) => Text(text, style: style);
@@ -1026,11 +1142,10 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          hint(context.l10n.text('拖动平移')),
-          dot(),
-          hint(context.l10n.text('滚轮上下')),
-          dot(),
-          hint(context.l10n.text('Shift + 滚轮左右')),
+          for (var index = 0; index < hints.length; index++) ...[
+            if (index != 0) dot(),
+            hint(hints[index]),
+          ],
         ],
       ),
     );

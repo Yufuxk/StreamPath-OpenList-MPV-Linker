@@ -44,7 +44,7 @@ try {
     # 只为本次发布覆盖版本，保留 Cargo 清单与锁文件。
     $env:STREAMPATH_CLI_VERSION = $Version
     if (-not $SkipAnalyze) {
-        cargo clippy --locked --target $Target --features shared-cli --all-targets -- -D warnings
+        cargo clippy --locked --release --target $Target --features shared-cli --all-targets -- -D warnings
         if ($LASTEXITCODE -ne 0) { throw 'CLI static analysis failed.' }
     }
     cargo build --locked --release --target $Target --features shared-cli

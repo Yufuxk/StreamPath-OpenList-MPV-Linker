@@ -12,6 +12,7 @@ import '../../domain/services/openlist_api_client.dart';
 import '../controllers/smooth_wheel_scroll_controller.dart';
 import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
+import '../theme/app_theme.dart';
 import '../state/app_state.dart';
 import '../widgets/cinematic_states.dart';
 import '../widgets/clipboard_history_menu.dart';
@@ -329,9 +330,9 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
             children: [
               Padding(
                 padding: EdgeInsets.fromLTRB(
+                  AppTheme.pageInset,
                   16,
-                  16,
-                  16,
+                  AppTheme.pageInset,
                   showEmptyState ? 12 : 16,
                 ),
                 child: Row(
@@ -369,6 +370,9 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
                         wheelFallback: false,
                         builder: (controller) => ListView.builder(
                           controller: controller,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppTheme.controlGap,
+                          ),
                           itemCount: _results.length,
                           itemBuilder: (context, index) {
                             final result = _results[index];
@@ -432,12 +436,13 @@ class _SearchEmptyState extends StatelessWidget {
   Widget build(BuildContext context) => DirectoryScrollView(
     builder: (controller) => ListView(
       controller: controller,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.symmetric(horizontal: AppTheme.pageInset),
       children: const [
         ImmersiveEmptyState(
           icon: SPIcons.search,
           title: '暂未搜索内容',
           description: '输入文件或文件夹名称开始搜索。',
+          padding: EdgeInsets.symmetric(vertical: AppTheme.pageInset),
         ),
       ],
     ),

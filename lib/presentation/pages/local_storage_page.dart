@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 
 import '../../data/models/local_root_config.dart';
@@ -71,21 +72,30 @@ class _LocalStoragePageState extends State<LocalStoragePage>
             separatorBuilder: (_, _) => const Divider(height: 1),
             itemBuilder: (context, index) {
               final root = roots[index];
+              final statusStyle = Theme.of(context).textTheme.bodySmall;
               return ListTile(
                 key: ValueKey('local-root-${root.rootId}'),
                 enabled: root.enabled,
+                isThreeLine: true,
+                titleAlignment: ListTileTitleAlignment.center,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: AppTheme.controlGap,
+                ),
                 leading: const Icon(SPIcons.folder, size: 32),
-                title: AppText(root.displayName),
+                title: Tooltip(
+                  message: root.displayName,
+                  excludeFromSemantics: true,
+                  child: Text(
+                    root.displayName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
                 subtitle: Column(
+                  mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      root.enabled
-                          ? root.path
-                          : context.l10n.format('{path} · 已停用', {
-                              'path': root.path,
-                            }),
-                    ),
+                    _SourcePath(root.path),
                     if (root.enabled)
                       FutureBuilder<int>(
                         future: _sizes.putIfAbsent(
@@ -98,9 +108,11 @@ class _LocalStoragePageState extends State<LocalStoragePage>
                               : snapshot.hasData
                               ? FileTile.formatBytes(snapshot.data!)
                               : '…',
-                          style: Theme.of(context).textTheme.bodySmall,
+                          style: statusStyle,
                         ),
-                      ),
+                      )
+                    else
+                      AppText('已停用', style: statusStyle),
                   ],
                 ),
                 onTap: root.enabled
@@ -173,6 +185,46 @@ class _LocalStoragePageState extends State<LocalStoragePage>
         child: content,
       ),
       bottomNavigationBar: bars,
+    );
+  }
+}
+
+class _SourcePath extends StatelessWidget {
+  const _SourcePath(this.path);
+
+  final String path;
+
+  @override
+  Widget build(BuildContext context) {
+    final tail = p.windows.basename(path);
+    final split = tail.isEmpty ? -1 : path.lastIndexOf(tail) - 1;
+    final theme = Theme.of(context);
+    final style = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    Widget part(String value) =>
+        Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: style);
+    return Semantics(
+      label: path,
+      excludeSemantics: true,
+      child: Tooltip(
+        message: path,
+        child: split <= 0
+            ? part(path)
+            : LayoutBuilder(
+                builder: (context, constraints) => Row(
+                  children: [
+                    Flexible(child: part(path.substring(0, split))),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: constraints.maxWidth * .55,
+                      ),
+                      child: part(path.substring(split)),
+                    ),
+                  ],
+                ),
+              ),
+      ),
     );
   }
 }

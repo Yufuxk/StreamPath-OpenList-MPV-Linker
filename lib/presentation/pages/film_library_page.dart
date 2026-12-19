@@ -631,7 +631,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                                     color: Theme.of(
                                       context,
                                     ).colorScheme.primary,
-                                    borderRadius: BorderRadius.circular(999),
+                                    borderRadius: AppTheme.pillRadius,
                                   ),
                                   child: Text(
                                     '${c.pendingCount}',

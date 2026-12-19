@@ -2000,10 +2000,17 @@ void main() {
         expect(bar.toolbarHeight, 48);
         expect(bar.backgroundColor, Colors.transparent);
         expect(bar.shape, const Border());
-        expect((bar.title! as Text).data, 'Related');
-        expect((bar.title! as Text).style, isNull);
-        expect(find.text('Related'), findsOneWidget);
-        expect(find.byTooltip('返回'), findsOneWidget);
+        final title = find.descendant(
+          of: find.byType(AppBar),
+          matching: find.text('Related'),
+        );
+        expect(tester.widget<Text>(title).style, isNull);
+        expect(tester.widget<Text>(title).maxLines, 1);
+        expect(find.byTooltip('Related'), findsOneWidget);
+        final back = find.byTooltip('返回');
+        expect(back, findsOneWidget);
+        expect(tester.getTopLeft(title).dx, 72 + 16);
+        expect(tester.getTopLeft(back).dx, tester.getTopLeft(title).dx);
         expect(find.text('重命名'), findsNothing);
         expect(find.text('修改图片'), findsNothing);
         expect(find.text('删除合集'), findsNothing);

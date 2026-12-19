@@ -269,8 +269,9 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    final addedDirectory = Directory(p.join(temporaryDirectory.path, 'Added'))
-      ..createSync();
+    final addedDirectory = Directory(
+      p.join(temporaryDirectory.path, 'LongParent' * 8, 'Added'),
+    )..createSync(recursive: true);
     await tester.tap(find.byKey(const Key('add-local-root-button')));
     await tester.pumpAndSettle();
     await tester.enterText(
@@ -289,6 +290,7 @@ void main() {
     final addedRow = find.byKey(ValueKey('local-root-${added.rootId}'));
     Finder rowAction(String tooltip) =>
         find.descendant(of: addedRow, matching: find.byTooltip(tooltip));
+    expect(rowAction(addedDirectory.path), findsOneWidget);
     await tester.tap(rowAction('编辑'));
     await tester.pumpAndSettle();
     await tester.enterText(
@@ -307,6 +309,15 @@ void main() {
           .enabled,
     );
     expect(tester.widget<ListTile>(addedRow).onTap, isNull);
+    expect(
+      find.descendant(of: addedRow, matching: find.text('已停用')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: addedRow, matching: find.byType(FutureBuilder<int>)),
+      findsNothing,
+    );
+    expect(rowAction('编辑').hitTestable(), findsOneWidget);
     await tester.tap(toggle);
     await waitForConfig(
       () => appState.localRoots

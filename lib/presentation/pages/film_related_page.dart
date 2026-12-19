@@ -151,10 +151,21 @@ class _FilmRelatedPageState extends State<FilmRelatedPage>
     backgroundColor: Colors.transparent,
     appBar: AppBar(
       toolbarHeight: 48,
+      titleSpacing: 16,
       automaticallyImplyLeading: false,
       backgroundColor: Colors.transparent,
       shape: const Border(),
-      title: widget.showCollections ? const AppText('合集') : Text(widget.title),
+      title: widget.showCollections
+          ? const AppText('合集')
+          : Tooltip(
+              message: widget.title,
+              excludeFromSemantics: true,
+              child: Text(
+                widget.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
     ),
     body: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

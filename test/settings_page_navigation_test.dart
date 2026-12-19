@@ -180,6 +180,59 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  for (final language in AppLanguage.values) {
+    testWidgets('${language.name} 设置缩窄与放大后保持选中分类可见', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1520, 720);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SettingsPageMemory.select(SettingsSection.general);
+      final selected = find.byKey(const Key('settings-section-general'));
+      final nav = find.byKey(const Key('settings-navigation-bar'));
+      final scrollable = find.descendant(
+        of: nav,
+        matching: find.byType(Scrollable),
+      );
+      ScrollPosition position() =>
+          tester.state<ScrollableState>(scrollable).position;
+
+      void expectVisible() {
+        final viewport = tester.getRect(scrollable);
+        final button = tester.getRect(selected);
+        expect(button.left, greaterThanOrEqualTo(viewport.left - .01));
+        expect(button.right, lessThanOrEqualTo(viewport.right + .01));
+        expect(selected.hitTestable(), findsOneWidget);
+      }
+
+      await tester.pumpWidget(buildSettings(language: language));
+      await pumpUntil(
+        tester,
+        () => selected.evaluate().isNotEmpty,
+        reason: '设置页需要完成加载',
+      );
+      await tester.pumpAndSettle();
+      expectVisible();
+      tester.view.physicalSize = const Size(760, 720);
+      await tester.pumpAndSettle();
+      expectVisible();
+      for (final scale in [1.25, 1.5, 2.0]) {
+        await tester.pumpWidget(
+          buildSettings(language: language, textScale: scale),
+        );
+        await tester.pumpAndSettle();
+        expectVisible();
+      }
+
+      position().jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(position().pixels, 0);
+      expect(selected.hitTestable(), findsNothing);
+      tester.view.physicalSize = const Size(1920, 900);
+      await tester.pumpAndSettle();
+      expectVisible();
+    });
+  }
+
   testWidgets('文件夹屏蔽名称与匹配模式随全部配置保存', (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1;

@@ -55,6 +55,7 @@ class SPSearchField extends StatelessWidget {
       onChanged: onChanged,
       decoration: InputDecoration(
         hintText: hintText,
+        hintMaxLines: borderless ? 1 : null,
         prefixIcon: trailingButton ? null : button,
         prefixIconConstraints: iconConstraints,
         suffixIcon: trailingButton ? button : null,

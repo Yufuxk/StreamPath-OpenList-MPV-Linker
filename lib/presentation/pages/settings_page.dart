@@ -4219,28 +4219,41 @@ class SettingsPageState extends State<SettingsPage> {
       key: const Key('settings-navigation-bar'),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1248),
+          constraints: const BoxConstraints(
+            maxWidth: AppTheme.controlBarMaxWidth,
+          ),
           child: DirectoryScrollView(
             hideScrollbar: true,
             scrollDirection: Axis.horizontal,
-            builder: (controller) => SingleChildScrollView(
-              controller: controller,
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  for (var index = 0; index < sections.length; index++) ...[
-                    _SettingsNavigationButton(
-                      key: Key(
-                        'settings-section-${sections[index].section.name}',
-                      ),
-                      definition: sections[index],
-                      selected: sections[index].section == _selectedSection,
-                      onTap: () => _selectSection(sections[index].section),
-                    ),
-                    if (index != sections.length - 1) const SizedBox(width: 8),
-                  ],
-                ],
-              ),
+            builder: (controller) => LayoutBuilder(
+              builder: (context, constraints) {
+                final geometry = (
+                  constraints.maxWidth,
+                  MediaQuery.textScalerOf(context),
+                  Localizations.localeOf(context),
+                );
+                return SingleChildScrollView(
+                  controller: controller,
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (var index = 0; index < sections.length; index++) ...[
+                        _SettingsNavigationButton(
+                          key: Key(
+                            'settings-section-${sections[index].section.name}',
+                          ),
+                          geometry: geometry,
+                          definition: sections[index],
+                          selected: sections[index].section == _selectedSection,
+                          onTap: () => _selectSection(sections[index].section),
+                        ),
+                        if (index != sections.length - 1)
+                          const SizedBox(width: 8),
+                      ],
+                    ],
+                  ),
+                );
+              },
             ),
           ),
         ),
@@ -4448,11 +4461,13 @@ class _SettingsSectionBuildProbe extends StatelessWidget {
 class _SettingsNavigationButton extends StatefulWidget {
   const _SettingsNavigationButton({
     super.key,
+    required this.geometry,
     required this.definition,
     required this.selected,
     required this.onTap,
   });
 
+  final (double, TextScaler, Locale) geometry;
   final _SettingsSectionDefinition definition;
   final bool selected;
   final VoidCallback onTap;
@@ -4472,14 +4487,21 @@ class _SettingsNavigationButtonState extends State<_SettingsNavigationButton> {
   @override
   void didUpdateWidget(_SettingsNavigationButton oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.selected && !oldWidget.selected) _revealSelection();
+    if (widget.selected &&
+        (!oldWidget.selected || oldWidget.geometry != widget.geometry)) {
+      _revealSelection();
+    }
   }
 
   void _revealSelection() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !widget.selected) return;
       final position = Scrollable.of(context).position;
-      final button = context.findRenderObject()!;
+      final button = context.findRenderObject()! as RenderBox;
+      if (button.size.width > position.viewportDimension) {
+        position.ensureVisible(button);
+        return;
+      }
       position.ensureVisible(
         button,
         alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,

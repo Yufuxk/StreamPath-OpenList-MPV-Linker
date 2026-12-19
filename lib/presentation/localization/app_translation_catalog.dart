@@ -253,6 +253,7 @@ const Map<String, String> englishTranslations = <String, String>{
   "只移除挂载配置，不删除磁盘文件；媒体中心历史会保留。":
       "Only the mount configuration is removed. Files on disk and media center history are retained.",
   "{path} · 已停用": "{path} · Disabled",
+  "已停用": "Disabled",
   "服务器档案缺少地址或用户名": "The server profile is missing an address or username",
   "该服务器未挂载": "This server is not mounted",
   "服务器挂载已移除": "The server mount has been removed",
@@ -1482,6 +1483,7 @@ const Map<String, String> japaneseTranslations = <String, String>{
   "添加 WebDAV 挂载": "WebDAV マウントを追加",
   "只移除挂载配置，不删除磁盘文件；媒体中心历史会保留。": "マウント設定のみ削除します。ディスク上のファイルとメディアセンターの履歴は保持されます。",
   "{path} · 已停用": "{path} · 無効",
+  "已停用": "無効",
   "服务器档案缺少地址或用户名": "サーバープロファイルにアドレスまたはユーザー名がありません",
   "该服务器未挂载": "このサーバーはマウントされていません",
   "服务器挂载已移除": "サーバーのマウントは削除されました",
@@ -2560,6 +2562,7 @@ const Map<String, String> traditionalChineseTranslations = <String, String>{
   "添加 WebDAV 挂载": "新增 WebDAV 掛載",
   "只移除挂载配置，不删除磁盘文件；媒体中心历史会保留。": "僅移除掛載設定，不刪除磁碟檔案；媒體中心歷史紀錄會保留。",
   "{path} · 已停用": "{path} · 已停用",
+  "已停用": "已停用",
   "服务器档案缺少地址或用户名": "伺服器設定檔缺少位址或使用者名稱",
   "该服务器未挂载": "此伺服器尚未掛載",
   "服务器挂载已移除": "伺服器掛載已移除",

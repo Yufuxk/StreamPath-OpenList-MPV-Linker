@@ -757,6 +757,7 @@ class _PendingWorkbenchState extends State<_PendingWorkbench>
           children: [
             ImmersiveEmptyState(
               icon: filtered ? SPIcons.search : SPIcons.folderOpen,
+              padding: const EdgeInsets.symmetric(vertical: AppTheme.pageInset),
               title: filtered ? '没有符合条件的待整理文件' : '没有待整理文件',
               description: filtered
                   ? '试试其他关键词或选择其他状态。'

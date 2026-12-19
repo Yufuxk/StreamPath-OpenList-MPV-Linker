@@ -573,25 +573,44 @@ class _FilmWorkCardLayout extends StatelessWidget {
               fontWeight: AppTheme.fontWeight(context, FontWeight.w500),
             );
         final captionStyle = defaults.merge(theme.textTheme.bodySmall);
-        double textHeight(String text, TextStyle style) {
+        ({double height, double width, bool multiline}) measure(
+          String text,
+          TextStyle style,
+        ) {
           final painter = TextPainter(
             text: TextSpan(text: text, style: style),
             textDirection: Directionality.of(context),
             textScaler: MediaQuery.textScalerOf(context),
             maxLines: 1,
           )..layout(maxWidth: constraints.maxWidth);
-          final height = painter.height;
+          final result = (
+            height: painter.height,
+            width: painter.maxIntrinsicWidth,
+            multiline: painter.didExceedMaxLines,
+          );
           painter.dispose();
-          return height;
+          return result;
         }
 
+        final titleMetrics = measure(title, titleStyle);
         final textSpace =
             8 +
-            textHeight(title, titleStyle) +
-            (subtitle.isEmpty ? 0 : textHeight(subtitle, captionStyle));
+            titleMetrics.height +
+            (subtitle.isEmpty ? 0 : measure(subtitle, captionStyle).height);
         final posterWidth = math.min(
           constraints.maxWidth,
           math.max(0.0, (constraints.maxHeight - textSpace) * 2 / 3),
+        );
+        final posterHeight = posterWidth * 1.5;
+        final topSpace = math.max(
+          0.0,
+          (constraints.maxHeight - textSpace - posterHeight) / 2,
+        );
+        final titleText = Text(
+          title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: titleStyle,
         );
         const radius = BorderRadius.all(Radius.circular(8));
         final poster = SkeletonRegion(
@@ -604,17 +623,21 @@ class _FilmWorkCardLayout extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: Center(child: FilmPosterHoverSurface(child: poster)),
+                SizedBox(height: topSpace),
+                SizedBox(
+                  height: posterHeight,
+                  child: FilmPosterHoverSurface(child: poster),
                 ),
                 const SizedBox(height: 8),
                 FilmPosterLabel(
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: titleStyle,
-                  ),
+                  child:
+                      titleMetrics.width > posterWidth || titleMetrics.multiline
+                      ? Tooltip(
+                          message: title,
+                          excludeFromSemantics: true,
+                          child: titleText,
+                        )
+                      : titleText,
                 ),
                 if (subtitle.isNotEmpty)
                   FilmPosterLabel(

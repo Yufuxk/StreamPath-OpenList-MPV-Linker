@@ -17,6 +17,7 @@ import '../widgets/sp_icons.dart';
 import '../widgets/sp_notice.dart';
 import '../widgets/directory_scroll_view.dart';
 import '../theme/app_theme.dart';
+import '../widgets/glass_dialog.dart';
 import '../widgets/sp_control_bar.dart';
 import 'media_connections_page.dart';
 import 'global_search_page.dart';
@@ -88,7 +89,7 @@ class _FoldersPageState extends State<FoldersPage>
   }
 
   Future<bool> _confirm(String title, String message) async =>
-      await showDialog<bool>(
+      await showGlassDialog<bool>(
         context: context,
         builder: (dialogContext) => SPDialog(
           title: AppText(title),

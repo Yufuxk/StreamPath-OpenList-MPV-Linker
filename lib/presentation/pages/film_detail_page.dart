@@ -1518,11 +1518,11 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                 padding: const EdgeInsets.all(4),
                 // 骨架透明度层必须在悬停变换之外，避免变换进入合成层取整。
                 child: SkeletonRegion(
-                  borderRadius: BorderRadius.circular(999),
+                  borderRadius: AppTheme.pillRadius,
                   child: FilmPosterHover(
-                    borderRadius: BorderRadius.circular(999),
+                    borderRadius: AppTheme.pillRadius,
                     child: FilmPosterHoverSurface(
-                      borderRadius: BorderRadius.circular(999),
+                      borderRadius: AppTheme.pillRadius,
                       child: ClipOval(
                         child: FilmArtwork(
                           cache: c.images,

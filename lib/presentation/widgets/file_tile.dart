@@ -150,14 +150,11 @@ class FileTile extends StatelessWidget {
                         file.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: AppTheme.fontWeight(
-                            context,
-                            file.isSelfEntry
-                                ? FontWeight.normal
-                                : FontWeight.w500,
-                          ),
+                        style: _fileNameStyle(
+                          context,
+                          file.isSelfEntry
+                              ? FontWeight.normal
+                              : FontWeight.w500,
                         ),
                       ),
                       if (file.isSelfEntry)
@@ -251,16 +248,16 @@ class FileTile extends StatelessWidget {
     );
   }
 
+  TextStyle _fileNameStyle(BuildContext context, FontWeight weight) =>
+      TextStyle(fontSize: 15, fontWeight: AppTheme.fontWeight(context, weight));
+
   Widget _buildWideName(BuildContext context) {
     if (!file.isSelfEntry && subtitle == null) {
       return AppText(
         file.name,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          fontSize: 15,
-          fontWeight: AppTheme.fontWeight(context, FontWeight.w500),
-        ),
+        style: _fileNameStyle(context, FontWeight.w500),
       );
     }
     return Column(
@@ -271,10 +268,7 @@ class FileTile extends StatelessWidget {
           file.name,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 15,
-            fontWeight: AppTheme.fontWeight(context, FontWeight.w500),
-          ),
+          style: _fileNameStyle(context, FontWeight.w500),
         ),
         AppText(
           file.isSelfEntry ? '返回上级目录' : subtitle!,
