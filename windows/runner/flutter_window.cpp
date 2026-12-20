@@ -743,7 +743,6 @@ void FlutterWindow::RequestActivation() {
     const HWND window = GetHandle();
     if (!SetWindowPos(window, nullptr, 0, 0, 0, 0,
                       kTrayVisibilityFlags | SWP_SHOWWINDOW)) return;
-    RemoveTrayIcon(window);
   }
   Win32Window::RequestActivation();
 }
@@ -896,6 +895,10 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_WINDOWPOSCHANGED && tray_hidden_ && IsWindowVisible(hwnd)) {
+    // 系统和播放器也能显示主窗口，统一在可见后撤下托盘图标。
+    RemoveTrayIcon(hwnd);
+  }
   if (message == WM_NCACTIVATE && tray_hidden_) {
     // 收起期间窗口样式尚可能可见，跳过会重设 WS_VISIBLE 的边框重绘。
     return DefWindowProcW(hwnd, message, wparam, static_cast<LPARAM>(-1));

@@ -2344,7 +2344,7 @@ class FilmEpisodeCard extends StatelessWidget {
             child: AppText('编辑元数据…'),
           ),
         ),
-        if (!resource.isDisc)
+        if (resource.mediaKind != 'bdmv')
           const PopupMenuItem(
             value: _FilmFileAction.extraType,
             child: SPMenuItemContent(

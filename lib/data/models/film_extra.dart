@@ -22,7 +22,7 @@ class FilmExtraType {
 class FilmExtraRules {
   const FilmExtraRules({this.revision = 1, this.types = defaults});
   final int revision;
-  int get classificationVersion => revision * 1000 + 1;
+  int get classificationVersion => revision * 1000 + 2;
   final List<FilmExtraType> types;
   static const genericAliases = [
     'Extras',

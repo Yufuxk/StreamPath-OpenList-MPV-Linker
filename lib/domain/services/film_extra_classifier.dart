@@ -127,7 +127,7 @@ class FilmExtraClassifier {
         path.split('/').any((s) => s == '.' || s == '..')) {
       return const FilmExtraClassification();
     }
-    if (mediaKind != 'video' && mediaKind != 'strm') {
+    if (mediaKind != 'video' && mediaKind != 'strm' && mediaKind != 'iso') {
       return const FilmExtraClassification();
     }
     if (excludedPath(

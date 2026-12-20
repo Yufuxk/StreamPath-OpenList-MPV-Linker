@@ -1,12 +1,15 @@
 import 'dart:io';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:streampath/data/local/film_catalog_store.dart';
 import 'package:streampath/data/models/app_language.dart';
 import 'package:streampath/data/models/film_catalog_item.dart';
+import 'package:streampath/data/models/media_library_item.dart';
 import 'package:streampath/data/models/media_source.dart';
 import 'package:streampath/data/local/tmdb_credential_store.dart';
 import 'package:streampath/data/local/playback_history_store.dart';
@@ -35,32 +38,52 @@ Future<void> settleExtras(WidgetTester tester) async {
 
 void main() {
   setUpAll(sqfliteFfiInit);
-  test('电影默认推荐跳过排在正片前面的特典，只有特典时不回退误播', () async {
-    final dir = await Directory.systemTemp.createTemp('extra_recommended_');
-    final store = await FilmCatalogStore.open('${dir.path}/catalog.db');
-    final progress = await PlaybackProgressService.open(
-      '${dir.path}/progress.db',
-    );
-    final config = StreamPathConfigStore.forPath('${dir.path}/config.json');
-    await config.save(
-      StreamPathConfig(
-        localRoots: [
-          LocalRootConfig(
-            rootId: 'fixture',
-            displayName: 'Fixture',
-            path: dir.path,
-          ),
-        ],
-      ),
-    );
-    final app = AppState(
-      configStore: config,
-      playbackHistoryStore: PlaybackHistoryStore.forPath(
-        '${dir.path}/history.json',
-      ),
-      progressService: progress,
-    );
-    try {
+  testWidgets('电影 ISO 特典独立分区并可显式播放，默认推荐只使用正片', (tester) async {
+    tester.view.physicalSize = const Size(1440, 1440);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final fixture = (await tester.runAsync(() async {
+      final dir = await Directory.systemTemp.createTemp('extra_recommended_');
+      final store = await FilmCatalogStore.open('${dir.path}/catalog.db');
+      final progress = await PlaybackProgressService.open(
+        '${dir.path}/progress.db',
+      );
+      final config = StreamPathConfigStore.forPath('${dir.path}/config.json');
+      await config.save(
+        StreamPathConfig(
+          localRoots: [
+            LocalRootConfig(
+              rootId: 'fixture',
+              displayName: 'Fixture',
+              path: dir.path,
+            ),
+          ],
+        ),
+      );
+      final app = AppState(
+        configStore: config,
+        playbackHistoryStore: PlaybackHistoryStore.forPath(
+          '${dir.path}/history.json',
+        ),
+        progressService: progress,
+      );
+      final tmdb = TmdbMetadataService(credentials: _NoExtraCredentials());
+      final catalog = FilmCatalogController(
+        store: store,
+        tmdb: tmdb,
+        images: FilmCatalogImageCache(Directory('${dir.path}/images'), tmdb),
+        sourceFor: (_) => throw StateError('No media I/O in UI test'),
+      );
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() async {
+          app.dispose();
+          await catalog.close();
+          await progress.close();
+          await dir.delete(recursive: true);
+        });
+      });
       final id = await store.addRoot(
         sourceId: 'local:fixture',
         kind: MediaSourceKind.local,
@@ -70,12 +93,17 @@ void main() {
       );
       final root = (await store.root(id))!, gen = await store.beginScan(id);
       await store.stage(root, gen, [
-        for (final name in ['MENU.mkv', 'PV01.mkv', 'Work.2020.mkv'])
+        for (final name in [
+          '00.SP.iso',
+          'MENU.mkv',
+          'PV01.mkv',
+          'Work.2020.mkv',
+        ])
           FilmScanEntry(
             path: 'Movies/Work/$name',
             parentPath: 'Movies/Work',
             name: name,
-            mediaKind: 'video',
+            mediaKind: name.endsWith('.iso') ? 'iso' : 'video',
           ),
       ]);
       await store.bind(
@@ -92,25 +120,58 @@ void main() {
       );
       final resources = await store.resources();
       final work = (await store.work(resources.first.workId!))!;
-      expect(resources.first.isExtra, isTrue);
-      expect(
-        recommendedFilmResource(app, work, resources)!.name,
-        'Work.2020.mkv',
-      );
-      expect(
-        recommendedFilmResource(
-          app,
-          work,
-          resources.where((r) => r.isExtra).toList(),
+      return (app, catalog, work, resources);
+    }))!;
+    final (app, catalog, work, resources) = fixture;
+    expect(resources.first.name, '00.SP.iso');
+    expect(resources.first.extraKind, 'sp');
+    expect(
+      recommendedFilmResource(app, work, resources)!.name,
+      'Work.2020.mkv',
+    );
+    expect(
+      recommendedFilmResource(
+        app,
+        work,
+        resources.where((r) => r.isExtra).toList(),
+      ),
+      isNull,
+    );
+    MediaLibraryItem? opened;
+    await tester.pumpWidget(
+      ChangeNotifierProvider<AppState>.value(
+        value: app,
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: FilmDetailPage(
+            catalog: catalog,
+            workId: work.id,
+            onOpenItem: (item) async => opened = item,
+          ),
         ),
-        isNull,
-      );
-    } finally {
-      app.dispose();
-      await progress.close();
-      await store.close();
-      await dir.delete(recursive: true);
-    }
+      ),
+    );
+    await settleExtras(tester);
+    final extraCard = find.byKey(
+      ValueKey('film-resource-${resources.first.id}'),
+    );
+    final main = resources.singleWhere((r) => r.isMovieMain);
+    final mainCard = find.byKey(ValueKey('film-resource-${main.id}'));
+    final heading = tester.getTopLeft(find.text('特典映像'));
+    expect(tester.getBottomLeft(mainCard).dy, lessThan(heading.dy));
+    expect(tester.getTopLeft(extraCard).dy, greaterThan(heading.dy));
+    final poster = find
+        .descendant(of: extraCard, matching: find.byType(InkWell))
+        .first;
+    await tester.ensureVisible(poster);
+    await tester.pumpAndSettle();
+    await tester.tap(poster);
+    await settleExtras(tester);
+    expect(opened?.kind, MediaLibraryKind.iso);
+    expect(opened?.targetPath, resources.first.path);
+    await tester.tap(poster, buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    expect(find.text('修改特典类型'), findsOneWidget);
   });
   testWidgets('无简介集数卡片显示原始文件名，正式简介仍保持', (tester) async {
     late Directory dir;

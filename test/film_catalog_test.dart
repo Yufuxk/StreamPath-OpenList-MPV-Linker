@@ -819,7 +819,10 @@ void main() {
               _file('影视/OVA', directory: true),
               _file('影视/Show', directory: true),
             ]
-          : [_file('$path/E01.mkv')],
+          : [
+              _file('$path/E01.mkv'),
+              if (path == '影视/Show') _file('$path/蓦然回首.2024.SP.01.BlueRay.ISO'),
+            ],
     );
     final scanner = FilmCatalogScanner(store, remoteInterval: Duration.zero);
     await scanner.scan(root, WebDavMediaSourceAdapter(dav));
@@ -831,18 +834,21 @@ void main() {
         '影视/电影 100%.mkv',
         '影视/entry.strm',
         '影视/disc.iso',
+        '影视/Show/蓦然回首.2024.SP.01.BlueRay.ISO',
         '影视/Show/E01.mkv',
         '影视/OVA/E01.mkv',
       ]),
     );
-    expect(await store.resources(), hasLength(5));
-    expect(
-      (await store.resources())
-          .singleWhere((r) => r.mediaKind == 'iso')
-          .playbackItem
-          .kind,
-      MediaLibraryKind.iso,
+    final resources = await store.resources();
+    expect(resources, hasLength(6));
+    final disc = resources.singleWhere((r) => r.name == 'disc.iso');
+    final extra = resources.singleWhere(
+      (r) => r.name == '蓦然回首.2024.SP.01.BlueRay.ISO',
     );
+    expect(disc.isExtra, isFalse);
+    expect(disc.playbackItem.kind, MediaLibraryKind.iso);
+    expect(extra.extraKind, 'sp');
+    expect(extra.playbackItem.kind, MediaLibraryKind.iso);
   });
 
   test('WebDAV 请求失败和跨源 href 不改变已入库可用性', () async {

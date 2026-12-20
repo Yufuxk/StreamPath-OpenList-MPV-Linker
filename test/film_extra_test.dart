@@ -9,6 +9,7 @@ import 'package:streampath/data/models/film_catalog_item.dart';
 import 'package:streampath/data/models/film_extra.dart';
 import 'package:streampath/data/models/film_watch_state.dart';
 import 'package:streampath/data/models/film_playlist.dart';
+import 'package:streampath/data/models/media_library_item.dart';
 import 'package:streampath/data/models/media_source.dart';
 import 'package:streampath/data/models/video_queue.dart';
 import 'package:streampath/domain/services/film_extra_classifier.dart';
@@ -127,19 +128,35 @@ void main() {
         reason: name,
       );
     }
-    for (final kind in ['iso', 'bdmv']) {
+    for (final (name, folder, kind) in [
+      ('蓦然回首.2024.SP.01.BlueRay.ISO', 'Work', 'sp'),
+      ('DISC02.iso', 'Work/Extras', 'other'),
+      ('SPIDER-MAN.iso', 'Work', null),
+    ]) {
       expect(
         classifier
             .classify(
-              name: 'MENU',
-              path: 'Library/Work/MENU',
+              name: name,
+              path: 'Library/$folder/$name',
               rootPath: 'Library',
-              mediaKind: kind,
+              mediaKind: 'iso',
             )
-            .isExtra,
-        isFalse,
+            .kind,
+        kind,
+        reason: name,
       );
     }
+    expect(
+      classifier
+          .classify(
+            name: 'MENU',
+            path: 'Library/Work/MENU',
+            rootPath: 'Library',
+            mediaKind: 'bdmv',
+          )
+          .isExtra,
+      isFalse,
+    );
   });
   test('全部真实库路径独立预期与排除清单', () {
     final corpus =
@@ -222,7 +239,7 @@ void main() {
             path: path,
             parentPath: p.posix.dirname(path),
             name: p.posix.basename(path),
-            mediaKind: 'video',
+            mediaKind: path.endsWith('.ISO') ? 'iso' : 'video',
           ),
       ]);
       await store.commitScan(root.id, generation, cancelled: () => false);
@@ -243,6 +260,56 @@ void main() {
     tearDown(() async {
       await store.close();
       await temp.delete(recursive: true);
+    });
+    test('旧库 ISO 补齐特典分类并保留人工类型及影片绑定', () async {
+      await inventory([
+        'Movies/Look Back/Look.Back.2024.SP.01.BlueRay.ISO',
+        'Movies/Look Back/Look.Back.2024.SP.02.BlueRay.ISO',
+        'Movies/Look Back/Look.Back.2024.BlueRay.ISO',
+      ]);
+      await store.bind(
+        await store.resources(),
+        const FilmWork(
+          type: FilmMediaType.movie,
+          tmdbId: 10,
+          title: 'Look Back',
+          originalTitle: 'Look Back',
+          overview: '',
+          language: 'zh-CN',
+        ),
+      );
+      final resources = await store.resources();
+      final automatic = resources.firstWhere((r) => r.name.contains('SP.01'));
+      final manual = resources.firstWhere((r) => r.name.contains('SP.02'));
+      final main = resources.firstWhere((r) => !r.name.contains('.SP.'));
+      await store.setExtraType(manual, null);
+
+      final path = store.path;
+      await store.close();
+      final db = await databaseFactoryFfi.openDatabase(path);
+      await db.update('resources', {
+        'extra_kind': null,
+        'extra_status': 'unknown',
+        'extra_origin': 'unset',
+        'extra_evidence_json': '{}',
+        'extra_rule_version': 1,
+      }, where: "extra_origin<>'manual'");
+      await db.close();
+      store = await FilmCatalogStore.open(path);
+      await store.waitForExtraBackfill();
+
+      final extra = (await store.resource(automatic.id))!;
+      expect(extra.extraKind, 'sp');
+      expect(extra.extraOrigin, 'filename');
+      expect(extra.isMovieMain, isFalse);
+      expect(extra.playbackItem.kind, MediaLibraryKind.iso);
+      expect(extra.workId, automatic.workId);
+      expect((await store.resource(main.id))!.isMovieMain, isTrue);
+      final overridden = (await store.resource(manual.id))!;
+      expect(overridden.extraOrigin, 'manual');
+      expect(overridden.isMovieMain, isTrue);
+      await store.setExtraType(overridden, null, automatic: true);
+      expect((await store.resource(manual.id))!.extraKind, 'sp');
     });
     test('扫描、人工非特典、规则更新、恢复自动与重启', () async {
       final paths = [
