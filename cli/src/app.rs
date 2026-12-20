@@ -241,8 +241,10 @@ mod windows {
     }
 
     fn launch(exe: &Path) -> Result<Response> {
-        let application: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
-        let directory: Vec<u16> = exe
+        // 更新助手的 Windows PowerShell 文件系统提供程序需要普通路径。
+        let launch_path = dunce::simplified(exe);
+        let application: Vec<u16> = launch_path.as_os_str().encode_wide().chain([0]).collect();
+        let directory: Vec<u16> = launch_path
             .parent()
             .expect("The executable has a parent directory.")
             .as_os_str()
@@ -251,7 +253,7 @@ mod windows {
             .collect();
         let mut command: Vec<u16> = "\""
             .encode_utf16()
-            .chain(exe.as_os_str().encode_wide())
+            .chain(launch_path.as_os_str().encode_wide())
             .chain("\" --cli-launch".encode_utf16())
             .chain([0])
             .collect();

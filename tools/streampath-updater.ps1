@@ -13,6 +13,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+# 使用助手自身的系统模块，避免继承调用终端的 PowerShell 模块路径。
+$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $Target = [IO.Path]::GetFullPath($Target).TrimEnd('\')
 $Transaction = Join-Path $Target '.streampath-update'
