@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="1560" viewBox="0 0 2400 1560"><rect width="2400" height="1560" fill="#f8fafc"/><g font-family="Microsoft YaHei, sans-serif">
+<text x="70" y="65" font-size="40" font-weight="bold" fill="#0f172a">StreamPath CLI 功能支持思维导图</text>
+
+<path d="M990 760 L950 292" fill="none" stroke="#2563eb" stroke-width="5"/><rect x="70" y="150" width="880" height="285" rx="14" fill="white" stroke="#dbe3ee"/><path d="M70 164 Q70 150 84 150 H936 Q950 150 950 164 V208 H70 Z" fill="#2563eb"/><text x="92" y="190" font-size="29" font-weight="bold" fill="white">入口与自动化</text>
+<text x="95" y="250" font-size="24" fill="#1e293b">• Windows x64：spc / stream-path</text>
+<text x="95" y="288" font-size="24" fill="#1e293b">• 指定数据根；doctor 诊断</text>
+<text x="95" y="326" font-size="24" fill="#1e293b">• 文本、表格或 JSON；分页与游标</text>
+<text x="95" y="364" font-size="24" fill="#1e293b">• capabilities、schema、PowerShell 补全</text>
+<text x="95" y="402" font-size="24" fill="#1e293b">• 请求 ID、退出码与错误详情</text>
+<path d="M990 760 L950 622" fill="none" stroke="#0e7490" stroke-width="5"/><rect x="70" y="480" width="880" height="285" rx="14" fill="white" stroke="#dbe3ee"/><path d="M70 494 Q70 480 84 480 H936 Q950 480 950 494 V538 H70 Z" fill="#0e7490"/><text x="92" y="520" font-size="29" font-weight="bold" fill="white">来源与扫描根</text>
+<text x="95" y="580" font-size="24" fill="#1e293b">• 本地、WebDAV、SMB、FTP / FTPS、NFS</text>
+<text x="95" y="618" font-size="24" fill="#1e293b">• Jellyfin / Emby 片库和账号</text>
+<text x="95" y="656" font-size="24" fill="#1e293b">• 来源及扫描根：查询、添加、计划编辑</text>
+<text x="95" y="694" font-size="24" fill="#1e293b">• 连接验证；Windows 凭据管理器</text>
+<text x="95" y="732" font-size="24" fill="#1e293b">• 用 source capabilities 查询具体能力</text>
+<path d="M990 760 L950 952" fill="none" stroke="#7c3aed" stroke-width="5"/><rect x="70" y="810" width="880" height="285" rx="14" fill="white" stroke="#dbe3ee"/><path d="M70 824 Q70 810 84 810 H936 Q950 810 950 824 V868 H70 Z" fill="#7c3aed"/><text x="92" y="850" font-size="29" font-weight="bold" fill="white">影视库与资料</text>
+<text x="95" y="910" font-size="24" fill="#1e293b">• 作品列表、标题搜索、详情和统计</text>
+<text x="95" y="948" font-size="24" fill="#1e293b">• 按来源 / 根查询资源、季集和特典</text>
+<text x="95" y="986" font-size="24" fill="#1e293b">• 扫描资源，使用 TMDB 刮削匹配</text>
+<text x="95" y="1024" font-size="24" fill="#1e293b">• 待整理、确认或校正匹配、手工建档</text>
+<text x="95" y="1062" font-size="24" fill="#1e293b">• 审计缺失或停用资源；导出目录</text>
+<path d="M990 760 L950 1282" fill="none" stroke="#be185d" stroke-width="5"/><rect x="70" y="1140" width="880" height="285" rx="14" fill="white" stroke="#dbe3ee"/><path d="M70 1154 Q70 1140 84 1140 H936 Q950 1140 950 1154 V1198 H70 Z" fill="#be185d"/><text x="92" y="1180" font-size="29" font-weight="bold" fill="white">关系、收藏与合集</text>
+<text x="95" y="1240" font-size="24" fill="#1e293b">• 查询人工关系和有效自动关系</text>
+<text x="95" y="1278" font-size="24" fill="#1e293b">• 建立 / 移除作品关系，管理人工系列</text>
+<text x="95" y="1316" font-size="24" fill="#1e293b">• 指定系列完整成员及顺序</text>
+<text x="95" y="1354" font-size="24" fill="#1e293b">• 管理作品收藏和自定义合集</text>
+<text x="95" y="1392" font-size="24" fill="#1e293b">• 通过计划预演、提交和查询结果</text>
+<path d="M1410 760 L1450 292" fill="none" stroke="#b45309" stroke-width="5"/><rect x="1450" y="150" width="880" height="285" rx="14" fill="white" stroke="#dbe3ee"/><path d="M1450 164 Q1450 150 1464 150 H2316 Q2330 150 2330 164 V208 H1450 Z" fill="#b45309"/><text x="1472" y="190" font-size="29" font-weight="bold" fill="white">播放列表与可用性</text>
+<text x="1475" y="250" font-size="24" fill="#1e293b">• 创建、改名、排序、删除和导出</text>
+<text x="1475" y="288" font-size="24" fill="#1e293b">• 跨来源混排电影、季集及资源</text>
+<text x="1475" y="326" font-size="24" fill="#1e293b">• 支持固定版本和服务器账号绑定</text>
+<text x="1475" y="364" font-size="24" fill="#1e293b">• --live 实时探测资源可用性</text>
+<text x="1475" y="402" font-size="24" fill="#1e293b">• 不可用条目保留；GUI 播放时跳过</text>
+<path d="M1410 760 L1450 622" fill="none" stroke="#047857" stroke-width="5"/><rect x="1450" y="480" width="880" height="285" rx="14" fill="white" stroke="#dbe3ee"/><path d="M1450 494 Q1450 480 1464 480 H2316 Q2330 480 2330 494 V538 H1450 Z" fill="#047857"/><text x="1472" y="520" font-size="29" font-weight="bold" fill="white">任务与桌面协作</text>
+<text x="1475" y="580" font-size="24" fill="#1e293b">• 扫描 / 刮削：查询、等待、取消、续跑</text>
+<text x="1475" y="618" font-size="24" fill="#1e293b">• GUI 持有数据根时由桥接协调写入</text>
+<text x="1475" y="656" font-size="24" fill="#1e293b">• app start / stop / restart 管理桌面</text>
+<text x="1475" y="694" font-size="24" fill="#1e293b">• source sync 离线同步服务器目录</text>
+<text x="1475" y="732" font-size="24" fill="#1e293b">• 部分配置与恢复操作要求退出 GUI</text>
+<path d="M1410 760 L1450 952" fill="none" stroke="#4338ca" stroke-width="5"/><rect x="1450" y="810" width="880" height="285" rx="14" fill="white" stroke="#dbe3ee"/><path d="M1450 824 Q1450 810 1464 810 H2316 Q2330 810 2330 824 V868 H1450 Z" fill="#4338ca"/><text x="1472" y="850" font-size="29" font-weight="bold" fill="white">计划、历史与恢复</text>
+<text x="1475" y="910" font-size="24" fill="#1e293b">• JSON 计划 → 预演 → plan apply</text>
+<text x="1475" y="948" font-size="24" fill="#1e293b">• 高影响操作核对确认摘要</text>
+<text x="1475" y="986" font-size="24" fill="#1e293b">• 查询回执、修订、提交记录和差异</text>
+<text x="1475" y="1024" font-size="24" fill="#1e293b">• history revert 生成反向计划；检查点</text>
+<text x="1475" y="1062" font-size="24" fill="#1e293b">• 备份创建、校验、恢复；排除媒体和凭据</text>
+<path d="M1410 760 L1450 1282" fill="none" stroke="#b91c1c" stroke-width="5"/><rect x="1450" y="1140" width="880" height="285" rx="14" fill="white" stroke="#dbe3ee"/><path d="M1450 1154 Q1450 1140 1464 1140 H2316 Q2330 1140 2330 1154 V1198 H1450 Z" fill="#b91c1c"/><text x="1472" y="1180" font-size="29" font-weight="bold" fill="white">服务器与使用边界</text>
+<text x="1475" y="1240" font-size="24" fill="#1e293b">• Jellyfin / Emby 同步授权账号目录</text>
+<text x="1475" y="1278" font-size="24" fill="#1e293b">• 远端合集和视频列表为只读镜像</text>
+<text x="1475" y="1316" font-size="24" fill="#1e293b">• 读写单项观看 / 收藏状态并回读</text>
+<text x="1475" y="1354" font-size="24" fill="#1e293b">• 实时探测受权限及网络影响</text>
+<text x="1475" y="1392" font-size="24" fill="#1e293b">• 具体版本以 capabilities / schema 为准</text>
+<rect x="990" y="690" width="420" height="140" rx="22" fill="#172554"/><text x="1035" y="752" font-size="40" font-weight="bold" fill="white">StreamPath CLI</text><text x="1065" y="797" font-size="25" fill="#dbeafe">影视库命令行工具</text><text x="70" y="1518" font-size="22" fill="#475569">提示：source capabilities 查看来源能力；备份恢复及部分操作有独占要求。</text></g></svg>

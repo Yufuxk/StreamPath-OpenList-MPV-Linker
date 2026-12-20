@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2800" height="2520" viewBox="0 0 2800 2520"><rect width="2800" height="2520" fill="#f8fafc"/><g font-family="Microsoft YaHei, sans-serif">
+<text x="65" y="75" font-size="44" font-weight="bold" fill="#0f172a">StreamPath GUI 功能支持思维导图</text>
+<path d="M1195 1260 L1095 295" fill="none" stroke="#2563eb" stroke-width="5"/><rect x="65" y="125" width="1030" height="350" rx="14" fill="white" stroke="#dbe3ee"/><path d="M65 139 Q65 125 79 125 H1081 Q1095 125 1095 139 V187 H65 Z" fill="#2563eb"/><text x="89" y="168" font-size="31" font-weight="bold" fill="white">媒体来源与浏览</text>
+<text x="90" y="233" font-size="25" fill="#1e293b">• 本地文件夹与 WebDAV 网络存储</text>
+<text x="90" y="273" font-size="25" fill="#1e293b">• SMB、FTP / FTPS、NFS 网络来源</text>
+<text x="90" y="313" font-size="25" fill="#1e293b">• 连接 Jellyfin、Emby 媒体服务器</text>
+<text x="90" y="353" font-size="25" fill="#1e293b">• 管理多个来源、账号和启用状态</text>
+<text x="90" y="393" font-size="25" fill="#1e293b">• 浏览目录并打开视频、音频及 STRM</text>
+<text x="90" y="433" font-size="25" fill="#1e293b">• 收藏目录、查看最近访问与播放历史</text>
+<path d="M1195 1260 L1095 685" fill="none" stroke="#0e7490" stroke-width="5"/><rect x="65" y="515" width="1030" height="350" rx="14" fill="white" stroke="#dbe3ee"/><path d="M65 529 Q65 515 79 515 H1081 Q1095 515 1095 529 V577 H65 Z" fill="#0e7490"/><text x="89" y="558" font-size="31" font-weight="bold" fill="white">影视库与发现</text>
+<text x="90" y="623" font-size="25" fill="#1e293b">• 主影视库汇总已启用的媒体来源</text>
+<text x="90" y="663" font-size="25" fill="#1e293b">• 服务器可独立展示或并入主影视库</text>
+<text x="90" y="703" font-size="25" fill="#1e293b">• 电影、剧集、季集、特典及作品详情</text>
+<text x="90" y="743" font-size="25" fill="#1e293b">• 海报墙按标题、年份、评分等排序</text>
+<text x="90" y="783" font-size="25" fill="#1e293b">• 浏览分类、每日精选与影片橱窗</text>
+<text x="90" y="823" font-size="25" fill="#1e293b">• 查看演职人员及其本库作品</text>
+<path d="M1195 1260 L1095 1075" fill="none" stroke="#7c3aed" stroke-width="5"/><rect x="65" y="905" width="1030" height="350" rx="14" fill="white" stroke="#dbe3ee"/><path d="M65 919 Q65 905 79 905 H1081 Q1095 905 1095 919 V967 H65 Z" fill="#7c3aed"/><text x="89" y="948" font-size="31" font-weight="bold" fill="white">扫描与元数据</text>
+<text x="90" y="1013" font-size="25" fill="#1e293b">• 添加电影、剧集或混合影视目录</text>
+<text x="90" y="1053" font-size="25" fill="#1e293b">• 手动、定时和指定目录扫描</text>
+<text x="90" y="1093" font-size="25" fill="#1e293b">• 普通扫描与全速扫描 / 刮削</text>
+<text x="90" y="1133" font-size="25" fill="#1e293b">• 通过 TMDB 或本地 NFO 获取资料</text>
+<text x="90" y="1173" font-size="25" fill="#1e293b">• 待整理项目可确认或纠正匹配</text>
+<text x="90" y="1213" font-size="25" fill="#1e293b">• 管理排除目录、只读与元数据写回</text>
+<path d="M1195 1260 L1095 1465" fill="none" stroke="#be185d" stroke-width="5"/><rect x="65" y="1295" width="1030" height="350" rx="14" fill="white" stroke="#dbe3ee"/><path d="M65 1309 Q65 1295 79 1295 H1081 Q1095 1295 1095 1309 V1357 H65 Z" fill="#be185d"/><text x="89" y="1338" font-size="31" font-weight="bold" fill="white">资料与特典管理</text>
+<text x="90" y="1403" font-size="25" fill="#1e293b">• 编辑作品、季和单集的文字及图片</text>
+<text x="90" y="1443" font-size="25" fill="#1e293b">• 可选择刮削图片、本地图片或网址</text>
+<text x="90" y="1483" font-size="25" fill="#1e293b">• 自定义资料可逐项恢复来源内容</text>
+<text x="90" y="1523" font-size="25" fill="#1e293b">• 手动调整季集，可批量编号</text>
+<text x="90" y="1563" font-size="25" fill="#1e293b">• 电影特典和剧集特别篇分类与筛选</text>
+<text x="90" y="1603" font-size="25" fill="#1e293b">• 自定义特典类别、别名和手工类型</text>
+<path d="M1195 1260 L1095 1855" fill="none" stroke="#b45309" stroke-width="5"/><rect x="65" y="1685" width="1030" height="350" rx="14" fill="white" stroke="#dbe3ee"/><path d="M65 1699 Q65 1685 79 1685 H1081 Q1095 1685 1095 1699 V1747 H65 Z" fill="#b45309"/><text x="89" y="1728" font-size="31" font-weight="bold" fill="white">关联、系列与合集</text>
+<text x="90" y="1793" font-size="25" fill="#1e293b">• 作品关联与系列按发行或手动顺序展示</text>
+<text x="90" y="1833" font-size="25" fill="#1e293b">• 作品脉络画布浏览与定位关联影片</text>
+<text x="90" y="1873" font-size="25" fill="#1e293b">• 手动管理关系、系列成员及顺序</text>
+<text x="90" y="1913" font-size="25" fill="#1e293b">• Wikidata 发现关联并审核候选</text>
+<text x="90" y="1953" font-size="25" fill="#1e293b">• Bangumi 关系数据支持离线发现</text>
+<text x="90" y="1993" font-size="25" fill="#1e293b">• 自定义合集：名称、封面和成员</text>
+<path d="M1195 1260 L1095 2245" fill="none" stroke="#047857" stroke-width="5"/><rect x="65" y="2075" width="1030" height="350" rx="14" fill="white" stroke="#dbe3ee"/><path d="M65 2089 Q65 2075 79 2075 H1081 Q1095 2075 1095 2089 V2137 H65 Z" fill="#047857"/><text x="89" y="2118" font-size="31" font-weight="bold" fill="white">版本与播放列表</text>
+<text x="90" y="2183" font-size="25" fill="#1e293b">• 选择剧集全剧或单季默认版本</text>
+<text x="90" y="2223" font-size="25" fill="#1e293b">• 确认重复文件的版本归属</text>
+<text x="90" y="2263" font-size="25" fill="#1e293b">• 自定义播放列表支持电影、剧集和资源</text>
+<text x="90" y="2303" font-size="25" fill="#1e293b">• 列表可排序、随机播放与循环播放</text>
+<text x="90" y="2343" font-size="25" fill="#1e293b">• 固定版本和跨来源条目；不可用项保留</text>
+<text x="90" y="2383" font-size="25" fill="#1e293b">• 服务器列表可复制为自定义列表</text>
+<path d="M1605 1260 L1705 295" fill="none" stroke="#4338ca" stroke-width="5"/><rect x="1705" y="125" width="1030" height="350" rx="14" fill="white" stroke="#dbe3ee"/><path d="M1705 139 Q1705 125 1719 125 H2721 Q2735 125 2735 139 V187 H1705 Z" fill="#4338ca"/><text x="1729" y="168" font-size="31" font-weight="bold" fill="white">视频播放</text>
+<text x="1730" y="233" font-size="25" fill="#1e293b">• 使用 MPV 或配置其他外部播放器</text>
+<text x="1730" y="273" font-size="25" fill="#1e293b">• 普通视频与 STRM 播放，支持续播</text>
+<text x="1730" y="313" font-size="25" fill="#1e293b">• 自动切集；跨来源切换时提示确认</text>
+<text x="1730" y="353" font-size="25" fill="#1e293b">• 兼容 MPV 可在应用内嵌或独立窗口播放</text>
+<text x="1730" y="393" font-size="25" fill="#1e293b">• 按动漫、电影、剧集配置启动参数</text>
+<text x="1730" y="433" font-size="25" fill="#1e293b">• 播放进度、观看状态和最近播放</text>
+<path d="M1605 1260 L1705 685" fill="none" stroke="#b91c1c" stroke-width="5"/><rect x="1705" y="515" width="1030" height="350" rx="14" fill="white" stroke="#dbe3ee"/><path d="M1705 529 Q1705 515 1719 515 H2721 Q2735 515 2735 529 V577 H1705 Z" fill="#b91c1c"/><text x="1729" y="558" font-size="31" font-weight="bold" fill="white">光盘与外挂资源</text>
+<text x="1730" y="623" font-size="25" fill="#1e293b">• 未加密 Blu-ray ISO / BDMV 标题播放</text>
+<text x="1730" y="663" font-size="25" fill="#1e293b">• 兼容 MPV 可使用蓝光原生菜单</text>
+<text x="1730" y="703" font-size="25" fill="#1e293b">• DVD ISO 支持标题播放列表</text>
+<text x="1730" y="743" font-size="25" fill="#1e293b">• 本地及 WebDAV 光盘支持外挂字幕</text>
+<text x="1730" y="783" font-size="25" fill="#1e293b">• 普通视频可自动加载匹配的外挂音轨</text>
+<text x="1730" y="823" font-size="25" fill="#1e293b">• 支持外挂字体；菜单与解密存在兼容限制</text>
+<path d="M1605 1260 L1705 1075" fill="none" stroke="#0f766e" stroke-width="5"/><rect x="1705" y="905" width="1030" height="350" rx="14" fill="white" stroke="#dbe3ee"/><path d="M1705 919 Q1705 905 1719 905 H2721 Q2735 905 2735 919 V967 H1705 Z" fill="#0f766e"/><text x="1729" y="948" font-size="31" font-weight="bold" fill="white">音频与歌词</text>
+<text x="1730" y="1013" font-size="25" fill="#1e293b">• 使用 MPV 或外部播放器播放音频</text>
+<text x="1730" y="1053" font-size="25" fill="#1e293b">• 支持音频播放进度和继续播放</text>
+<text x="1730" y="1093" font-size="25" fill="#1e293b">• 显示音乐封面及 LRC 歌词</text>
+<text x="1730" y="1133" font-size="25" fill="#1e293b">• 从媒体目录选择音频文件播放</text>
+<text x="1730" y="1173" font-size="25" fill="#1e293b">• 音频播放会话与视频进度分别保存</text>
+<text x="1730" y="1213" font-size="25" fill="#1e293b">• 具体格式取决于所选播放器</text>
+<path d="M1605 1260 L1705 1465" fill="none" stroke="#a21caf" stroke-width="5"/><rect x="1705" y="1295" width="1030" height="350" rx="14" fill="white" stroke="#dbe3ee"/><path d="M1705 1309 Q1705 1295 1719 1295 H2721 Q2735 1295 2735 1309 V1357 H1705 Z" fill="#a21caf"/><text x="1729" y="1338" font-size="31" font-weight="bold" fill="white">缓存与离线视频</text>
+<text x="1730" y="1403" font-size="25" fill="#1e293b">• 为作品、季、资源或列表缓存视频</text>
+<text x="1730" y="1443" font-size="25" fill="#1e293b">• 下载前确认版本、附件、容量和目录</text>
+<text x="1730" y="1483" font-size="25" fill="#1e293b">• 完整缓存后优先使用本地文件</text>
+<text x="1730" y="1523" font-size="25" fill="#1e293b">• ISO 下载完整镜像，BDMV 下载整盘目录</text>
+<text x="1730" y="1563" font-size="25" fill="#1e293b">• 支持暂停、继续及中断后恢复</text>
+<text x="1730" y="1603" font-size="25" fill="#1e293b">• 播放期间自动暂停下载；可管理缓存</text>
+<path d="M1605 1260 L1705 1855" fill="none" stroke="#a16207" stroke-width="5"/><rect x="1705" y="1685" width="1030" height="350" rx="14" fill="white" stroke="#dbe3ee"/><path d="M1705 1699 Q1705 1685 1719 1685 H2721 Q2735 1685 2735 1699 V1747 H1705 Z" fill="#a16207"/><text x="1729" y="1728" font-size="31" font-weight="bold" fill="white">界面与个人设置</text>
+<text x="1730" y="1793" font-size="25" fill="#1e293b">• 支持简体中文、繁体中文、日文及英文</text>
+<text x="1730" y="1833" font-size="25" fill="#1e293b">• 深浅主题、窗口材质、字体和强调色</text>
+<text x="1730" y="1873" font-size="25" fill="#1e293b">• 影视库首页栏目、显示与防剧透设置</text>
+<text x="1730" y="1913" font-size="25" fill="#1e293b">• 选择播放器、外挂资源和播放行为</text>
+<text x="1730" y="1953" font-size="25" fill="#1e293b">• 托盘模式：恢复窗口、扫描和退出</text>
+<text x="1730" y="1993" font-size="25" fill="#1e293b">• 支持安装版、便携版及软件更新</text>
+<path d="M1605 1260 L1705 2245" fill="none" stroke="#334155" stroke-width="5"/><rect x="1705" y="2075" width="1030" height="350" rx="14" fill="white" stroke="#dbe3ee"/><path d="M1705 2089 Q1705 2075 1719 2075 H2721 Q2735 2075 2735 2089 V2137 H1705 Z" fill="#334155"/><text x="1729" y="2118" font-size="31" font-weight="bold" fill="white">数据与使用边界</text>
+<text x="1730" y="2183" font-size="25" fill="#1e293b">• 按来源保存收藏、观看状态及播放历史</text>
+<text x="1730" y="2223" font-size="25" fill="#1e293b">• 影视库资料与个人状态可分类导入 / 导出</text>
+<text x="1730" y="2263" font-size="25" fill="#1e293b">• 备份不包含密码与媒体文件</text>
+<text x="1730" y="2303" font-size="25" fill="#1e293b">• 服务器支持直播放及观看状态同步</text>
+<text x="1730" y="2343" font-size="25" fill="#1e293b">• 服务器不提供转码、直播或远程控制</text>
+<text x="1730" y="2383" font-size="25" fill="#1e293b">• 蓝光不支持 AACS / BD+ 解密；DVD 不提供菜单</text>
+<rect x="1195" y="1185" width="410" height="150" rx="22" fill="#172554"/><text x="1240" y="1251" font-size="40" font-weight="bold" fill="white">StreamPath GUI</text><text x="1261" y="1296" font-size="25" fill="#dbeafe">影视与音乐管理</text></g></svg>
