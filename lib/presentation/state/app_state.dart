@@ -730,7 +730,8 @@ class AppState extends ChangeNotifier {
         }
 
         final plan = ImplicitVideoPlan(
-          loop: history.playlistLoop,
+          loop:
+              history.playlistLoop && history.crossSourcePlaylistOrder.isEmpty,
           completed: history.filmNextItem == null
               ? null
               : () async {
@@ -1374,6 +1375,7 @@ class AppState extends ChangeNotifier {
               'media_sources.json',
             ),
           ),
+          coordinate: _configStore.coordinateCliConfig,
         );
         await store.load();
         _mediaConnectionsValue = store;

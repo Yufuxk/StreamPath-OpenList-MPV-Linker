@@ -31,6 +31,7 @@ struct Storage {
   std::string root, url, user, password, domain;
   std::atomic<bool> cancelled{false};
   bool passive = true;
+  bool owns_winsock = false;
   smb2fh* stream_smb = nullptr;
   nfsfh* stream_nfs = nullptr;
   CURLM* stream_multi = nullptr;
@@ -49,6 +50,7 @@ struct Storage {
     if(smb) smb2_destroy_context(smb);
     if(nfs) nfs_destroy_context(nfs);
     if(ftp) curl_easy_cleanup(ftp);
+    if(owns_winsock) WSACleanup();
     std::fill(password.begin(), password.end(), '\0');
   }
 };
@@ -168,6 +170,11 @@ SP_API Storage* sp_storage_connect(int kind,const char* url,const char* user,con
   const char* domain,int version,int uid,int gid,int passive) {
   auto ctx=std::make_unique<Storage>();ctx->kind=kind;
   ctx->user=user;ctx->password=password;ctx->url=url;ctx->domain=domain;ctx->passive=passive!=0;
+  if(kind==0||kind==2) {
+    WSADATA socket_data{};
+    if(WSAStartup(MAKEWORD(2,2),&socket_data)!=0)return nullptr;
+    ctx->owns_winsock=true;
+  }
   if(kind==0) {
     if(!connectSmb(ctx.get()))return nullptr;
   } else if(kind==1) {

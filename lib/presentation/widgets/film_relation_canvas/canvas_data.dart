@@ -29,6 +29,7 @@ class CanvasWork {
     required this.collectionId,
     required this.resourceCount,
     required this.seasonCount,
+    this.externalSourceId,
   });
 
   /// 主项目作品，供播放、详情等入口复用。
@@ -54,6 +55,7 @@ class CanvasWork {
   final String? collectionId;
   final int resourceCount;
   final int seasonCount;
+  final String? externalSourceId;
 
   bool get isSeries => mediaType == 'tv';
   String get typeLabel => isSeries ? '剧集' : '电影';
@@ -122,32 +124,62 @@ class CanvasLibrary {
   static Future<CanvasLibrary> load(
     FilmCatalogController catalog, {
     Set<String>? sources,
+    String? anchor,
+    Set<String> crossLibrarySources = const {},
   }) async {
     final store = catalog.store;
     final works = await store.works(type: null, sourceIds: sources, limit: -1);
-    return _readGraph(store, works, sources);
+    return _readGraph(store, works, sources, anchor, crossLibrarySources);
   }
 
   Future<CanvasLibrary> reloadGraph(
     FilmCatalogStore store, {
     required Set<String>? sources,
+    String? anchor,
+    Set<String> crossLibrarySources = const {},
   }) => _readGraph(
     store,
-    [for (final work in works) work.source],
+    [
+      for (final work in works)
+        if (work.externalSourceId == null) work.source,
+    ],
     sources,
+    anchor,
+    crossLibrarySources,
     previous: this,
   );
 
   static Future<CanvasLibrary> _readGraph(
     FilmCatalogStore store,
     List<FilmWork> works,
-    Set<String>? sources, {
+    Set<String>? sources,
+    String? anchor,
+    Set<String> crossLibrarySources, {
     CanvasLibrary? previous,
   }) async {
     final collectionIds = {
       for (final collection in await store.collections()) collection.id,
     };
     final visibleIds = {for (final work in works) work.id};
+    final externalSources =
+        anchor == null ||
+            crossLibrarySources.isEmpty ||
+            !works.any((work) => work.identity == anchor)
+        ? <int, String>{}
+        : await store.crossLibraryManualRelationSources(
+            anchor,
+            crossLibrarySources,
+          );
+    externalSources.removeWhere((id, _) => visibleIds.contains(id));
+    final externalWorks = externalSources.isEmpty
+        ? const <FilmWork>[]
+        : await store.works(
+            type: null,
+            sourceIds: crossLibrarySources,
+            workIds: externalSources.keys.toSet(),
+            limit: -1,
+          );
+    visibleIds.addAll(externalWorks.map((work) => work.id));
     final series = <String, CanvasCollection>{};
     final collectionOfWork = <int, String>{};
     for (final member in await store.filmRelationSeriesMemberships(
@@ -165,14 +197,21 @@ class CanvasLibrary {
       collectionOfWork.putIfAbsent(member.workId, () => id);
     }
 
-    final canvasWorks = works.map((work) {
+    final canvasWorks = [...works, ...externalWorks].map((work) {
       final collectionId = collectionOfWork[work.id];
       final old = previous?.byId[work.id];
-      return old != null && old.collectionId == collectionId
+      final externalSource = externalSources[work.id];
+      return old != null &&
+              old.collectionId == collectionId &&
+              old.externalSourceId == externalSource
           ? old
-          : _canvasWork(work, collectionId: collectionId);
+          : _canvasWork(
+              work,
+              collectionId: collectionId,
+              externalSourceId: externalSource,
+            );
     }).toList();
-    if (previous == null) canvasWorks.sort(_byYear);
+    if (previous == null || externalWorks.isNotEmpty) canvasWorks.sort(_byYear);
     final byIdentity = {for (final work in canvasWorks) work.identity: work};
 
     final relations = <CanvasRelation>[];
@@ -197,7 +236,10 @@ class CanvasLibrary {
         ) &&
         setEquals(
           {for (final edge in relations) (edge.first, edge.second, edge.type)},
-          {for (final edge in previous.relations) (edge.first, edge.second, edge.type)},
+          {
+            for (final edge in previous.relations)
+              (edge.first, edge.second, edge.type),
+          },
         )) {
       return previous;
     }
@@ -216,7 +258,11 @@ class CanvasLibrary {
     );
   }
 
-  static CanvasWork _canvasWork(FilmWork work, {String? collectionId}) {
+  static CanvasWork _canvasWork(
+    FilmWork work, {
+    String? collectionId,
+    String? externalSourceId,
+  }) {
     final metadata = work.metadata;
     final credits = metadata['credits'];
     final crew = credits is Map ? credits['crew'] : null;
@@ -252,6 +298,7 @@ class CanvasLibrary {
           if (person['name'] is String) (person['name'] as String).trim(),
       ].where((name) => name.isNotEmpty).take(3).toList(),
       collectionId: collectionId,
+      externalSourceId: externalSourceId,
       resourceCount: work.resourceCount,
       seasonCount: work.seasonCount,
     );

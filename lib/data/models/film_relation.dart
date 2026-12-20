@@ -106,6 +106,7 @@ class FilmRelationSnapshot {
     this.candidates = const [],
     this.identityCandidates = const [],
     this.rejected = const [],
+    this.hasCrossLibraryManual = false,
   });
 
   final List<FilmSeries> series;
@@ -118,6 +119,7 @@ class FilmRelationSnapshot {
   final List<FilmRelationCandidate> candidates;
   final List<FilmIdentityCandidate> identityCandidates;
   final List<FilmRelationWork> rejected;
+  final bool hasCrossLibraryManual;
 
   List<String> get guideOrder {
     final saved = savedOrder.toSet();

@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::{
-    config_tx::Edit,
+    config_tx::{Document, Edit},
+    media_sources,
     protocol::{Error, Result},
     source::{self, MediaKind},
     store::{ROOT_ENABLED, Root},
@@ -15,6 +16,7 @@ use crate::{
 #[serde(rename_all = "camelCase")]
 pub enum Target {
     Source(String),
+    MediaSource(String),
     Root(i64),
 }
 
@@ -54,7 +56,18 @@ struct RootFields {
 
 pub fn prepare(root: &Root, db: &Connection, kind: &str, payload: Value) -> Result<Change> {
     let config = root.read_config()?;
+    if kind == "source.create" {
+        let Payload { id, changes }: Payload<String, Value> = decode(payload)?;
+        return prepare_media(root, db, &config, id, changes, true);
+    }
     let change = if kind == "source.update" {
+        let Payload { id, changes }: Payload<String, Value> = decode(payload.clone())?;
+        if media_sources::entries(root)?
+            .iter()
+            .any(|entry| entry["id"] == id)
+        {
+            return prepare_media(root, db, &config, id, changes, false);
+        }
         let Payload { id, changes }: Payload<String, SourceFields> = decode(payload)?;
         let before = source::find(&config, &id)?;
         let local = before["kind"] == "local";
@@ -113,8 +126,14 @@ pub fn reverse(root: &Root, db: &Connection, recorded: &Value) -> Result<Change>
     let config = root.read_config()?;
     let old = &recorded["before"];
     let new = &recorded["after"];
-    let target = if let Some(id) = new["id"].as_str() {
-        Target::Source(id.to_owned())
+    let identity = if new.is_null() { old } else { new };
+    let target = if let Some(id) = identity["id"].as_str() {
+        if matches!(identity["kind"].as_str(), Some(kind) if media_sources::native_kind(kind) || media_sources::server_kind(kind))
+        {
+            Target::MediaSource(id.to_owned())
+        } else {
+            Target::Source(id.to_owned())
+        }
     } else if let Some(id) = new["id"].as_i64() {
         Target::Root(id)
     } else {
@@ -122,6 +141,23 @@ pub fn reverse(root: &Root, db: &Connection, recorded: &Value) -> Result<Change>
     };
     let before = match &target {
         Target::Source(id) => source::find(&config, id)?,
+        Target::MediaSource(id) => {
+            let document = media_document(root)?;
+            let before = media_snapshot(&document, id)?;
+            if old.is_null() || new.is_null() {
+                if before != *new {
+                    return Err(media_changed());
+                }
+                let change = Change {
+                    target,
+                    before,
+                    after: old.clone(),
+                };
+                change.validate_media(db, &config, &document, id_from(identity))?;
+                return Ok(change);
+            }
+            before
+        }
         Target::Root(id) => root_snapshot(db, *id)?,
     };
     let mut after = before.clone();
@@ -148,7 +184,14 @@ pub fn reverse(root: &Root, db: &Connection, recorded: &Value) -> Result<Change>
 
 impl Change {
     pub fn is_source(&self) -> bool {
-        matches!(self.target, Target::Source(_))
+        !matches!(self.target, Target::Root(_))
+    }
+
+    pub fn document(&self) -> Document {
+        match self.target {
+            Target::MediaSource(_) => Document::MediaSources,
+            _ => Document::Main,
+        }
     }
 
     fn changed(&self, key: &str) -> bool {
@@ -156,7 +199,8 @@ impl Change {
     }
 
     fn requires_offline(&self) -> bool {
-        self.changed("path")
+        matches!(self.target, Target::MediaSource(_))
+            || self.changed("path")
             || self.changed("url")
             || self.changed("username")
             || self.changed("kind")
@@ -187,7 +231,8 @@ impl Change {
         }
         match &self.target {
             Target::Source(id) => self.validate_source(root, db, config, id),
-            Target::Root(id) => self.validate_root(db, config, *id),
+            Target::Root(id) => self.validate_root(root, db, config, *id),
+            Target::MediaSource(id) => self.validate_media(db, config, &media_document(root)?, id),
         }
     }
 
@@ -271,7 +316,7 @@ impl Change {
         Ok(())
     }
 
-    fn validate_root(&self, db: &Connection, config: &Value, id: i64) -> Result<()> {
+    fn validate_root(&self, root: &Root, db: &Connection, config: &Value, id: i64) -> Result<()> {
         if root_snapshot(db, id)? != self.before {
             return Err(Error::new(
                 "CONFLICT",
@@ -282,7 +327,7 @@ impl Change {
         let source_id = self.before["sourceId"]
             .as_str()
             .expect("A root has a source ID");
-        let configured = source::find(config, source_id)?;
+        let configured = source::find_configured(root, config, source_id)?;
         let status: String = db.query_row(
             "SELECT scan_status FROM catalog_roots WHERE id=?",
             [id],
@@ -338,6 +383,114 @@ impl Change {
         Ok(())
     }
 
+    fn validate_media(
+        &self,
+        db: &Connection,
+        main: &Value,
+        document: &Value,
+        id: &str,
+    ) -> Result<()> {
+        if media_snapshot(document, id)? != self.before {
+            return Err(media_changed());
+        }
+        if source::entries(main)?.iter().any(|entry| entry["id"] == id) {
+            return Err(Error::new(
+                "CONFLICT",
+                4,
+                "Another source already uses this ID.",
+            ));
+        }
+        let connection_changed = self.before.is_null()
+            || self.after.is_null()
+            || [
+                "url",
+                "username",
+                "domain",
+                "uid",
+                "gid",
+                "nfsVersion",
+                "passive",
+            ]
+            .iter()
+            .any(|field| self.changed(field));
+        if connection_changed {
+            let has_roots: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM catalog_roots WHERE source_id=?)",
+                [id],
+                |row| row.get(0),
+            )?;
+            if has_roots
+                || crate::credentials::credential(&format!("StreamPath/media-source/{id}"))?
+                    .is_some()
+            {
+                return Err(Error::new(
+                    "CONFLICT",
+                    4,
+                    "This source owns catalog roots or credentials. Use a separate source for a different connection.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_media(
+        &self,
+        root: &Root,
+        db: &Connection,
+        document: &mut Value,
+        id: &str,
+    ) -> Result<Edit> {
+        self.validate_media(db, &root.read_config()?, document, id)?;
+        let rows = document["sources"]
+            .as_array_mut()
+            .expect("Validated source list");
+        if let Some(index) = rows.iter().position(|row| row["id"] == id) {
+            if let Some(after) = self.after.as_object() {
+                for (key, value) in after {
+                    if self.changed(key) {
+                        rows[index][key] = value.clone();
+                    }
+                }
+            } else {
+                rows.remove(index);
+            }
+        } else {
+            rows.push(self.after.clone());
+        }
+        if self.after["kind"]
+            .as_str()
+            .is_some_and(media_sources::server_kind)
+        {
+            for (field, key) in [
+                ("enabled", "server_enabled"),
+                ("includeInMainLibrary", "server_main"),
+            ] {
+                if self.changed(field) {
+                    db.execute(
+                        "INSERT INTO catalog_preferences(key,value_json) VALUES(?,?)
+                         ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
+                        params![format!("{key}:{id}"), self.after[field].to_string()],
+                    )?;
+                }
+            }
+        }
+        if self.after.is_null() {
+            db.execute(
+                "DELETE FROM catalog_preferences WHERE key IN (?,?)",
+                params![format!("server_enabled:{id}"), format!("server_main:{id}")],
+            )?;
+        }
+        Ok(Edit {
+            before: self.before.clone(),
+            after: self.after.clone(),
+            result: if self.after.is_null() {
+                json!({"id":id,"removed":true})
+            } else {
+                self.after.clone()
+            },
+        })
+    }
+
     pub fn apply_source(
         &self,
         root: &Root,
@@ -345,10 +498,13 @@ impl Change {
         config: &mut Value,
         offline: bool,
     ) -> Result<Edit> {
+        self.check_online(offline)?;
+        if let Target::MediaSource(id) = &self.target {
+            return self.apply_media(root, db, config, id);
+        }
         let Target::Source(id) = &self.target else {
             unreachable!("Expected a source edit")
         };
-        self.check_online(offline)?;
         self.validate(root, db, config)?;
         if self.before["kind"] == "local" {
             let raw_id = id
@@ -445,6 +601,97 @@ impl Change {
     }
 }
 
+fn media_document(root: &Root) -> Result<Value> {
+    media_sources::decode_document(Document::MediaSources.read(root)?.as_deref())
+}
+
+fn media_snapshot(document: &Value, id: &str) -> Result<Value> {
+    media_sources::source_rows(document)
+        .iter()
+        .find(|row| row["id"] == id)
+        .map(media_sources::record)
+        .transpose()
+        .map(|entry| entry.unwrap_or(Value::Null))
+}
+
+fn id_from(identity: &Value) -> &str {
+    identity["id"]
+        .as_str()
+        .expect("The source snapshot includes its ID")
+}
+
+fn media_changed() -> Error {
+    Error::new(
+        "CONFLICT",
+        4,
+        "The media source changed after this operation was prepared.",
+    )
+}
+
+fn prepare_media(
+    root: &Root,
+    db: &Connection,
+    main: &Value,
+    id: String,
+    changes: Value,
+    create: bool,
+) -> Result<Change> {
+    let document = media_document(root)?;
+    let before = media_snapshot(&document, &id)?;
+    if create != before.is_null() {
+        return Err(media_changed());
+    }
+    let fields = changes
+        .as_object()
+        .ok_or_else(|| Error::invalid("changes", "Expected media source fields."))?;
+    let mut after = if create {
+        json!({"id":id})
+    } else {
+        before.clone()
+    };
+    for (key, value) in fields {
+        if !(matches!(
+            key.as_str(),
+            "name"
+                | "url"
+                | "username"
+                | "domain"
+                | "uid"
+                | "gid"
+                | "nfsVersion"
+                | "passive"
+                | "enabled"
+                | "readOnly"
+                | "writeBack"
+                | "localMetadata"
+                | "includeInMainLibrary"
+        ) || create && key == "kind")
+        {
+            return Err(Error::invalid(
+                "changes",
+                "The media source field cannot be edited.",
+            ));
+        }
+        after[key] = value.clone();
+    }
+    let after = media_sources::record(&after)
+        .map_err(|_| Error::invalid("changes", "The media source fields are invalid."))?;
+    let change = Change {
+        target: Target::MediaSource(id.clone()),
+        before,
+        after,
+    };
+    if change.before == change.after {
+        return Err(Error::new(
+            "CONFLICT",
+            4,
+            "The requested values already match.",
+        ));
+    }
+    change.validate_media(db, main, &document, &id)?;
+    Ok(change)
+}
+
 fn root_snapshot(db: &Connection, id: i64) -> Result<Value> {
     let row = db.query_row(
         &format!("SELECT c.source_id,c.source_kind,c.root_path,c.media_type,c.display_name,({ROOT_ENABLED})
@@ -453,11 +700,13 @@ fn root_snapshot(db: &Connection, id: i64) -> Result<Value> {
             "path":row.get::<_,String>(2)?,"kind":row.get::<_,String>(3)?,"name":row.get::<_,String>(4)?,
             "enabled":row.get::<_,bool>(5)?})),
     ).optional()?.ok_or_else(|| Error::not_found("The catalog root does not exist."))?;
-    if !matches!(row["sourceKind"].as_str(), Some("local" | "webdav")) {
+    if !row["sourceKind"].as_str().is_some_and(|kind| {
+        matches!(kind, "local" | "webdav") || crate::media_sources::native_kind(kind)
+    }) {
         return Err(Error::new(
             "UNSUPPORTED",
             2,
-            "This command supports local and WebDAV roots.",
+            "This command supports file-based scan roots.",
         ));
     }
     Ok(row)

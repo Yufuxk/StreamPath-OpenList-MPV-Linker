@@ -14,9 +14,10 @@ use crate::{
     config_tx::{self, Approval},
     metadata::ReviewChange,
     metadata_edit::Correction,
+    organize,
     playlist::{self, Snapshot},
     protocol::{Error, Response, Result, request_id},
-    scan_history, source_edit,
+    relation, scan_history, source_edit,
     store::{Root, read_bounded, revision},
 };
 
@@ -56,6 +57,8 @@ enum Change {
     Edit(source_edit::Change),
     Review { review: ReviewChange },
     Correction { correction: Box<Correction> },
+    Relations { relations: relation::Batch },
+    Organize { organize: organize::Batch },
     Scan { scan: scan_history::Revert },
 }
 
@@ -90,10 +93,13 @@ pub fn make(
     let draft: Draft = serde_json::from_slice(bytes)
         .map_err(|_| Error::invalid("file", "The file does not conform to the CLI plan schema."))?;
     let supported = match domain {
-        "source" => draft.kind == "source.update",
+        "source" => matches!(draft.kind.as_str(), "source.create" | "source.update"),
         "root" => draft.kind == "root.update",
         "metadata" => matches!(draft.kind.as_str(), "metadata.confirm" | "metadata.correct"),
         "playlist" => draft.kind.starts_with("playlist."),
+        "relation" => draft.kind == relation::KIND,
+        "favorite" => draft.kind == "favorite.update",
+        "collection" => draft.kind == "collection.update",
         _ => unreachable!("Only supported command domains create plans"),
     };
     if draft.schema_version != 1 || !supported {
@@ -118,13 +124,20 @@ pub fn make(
             "metadata" => Change::Correction {
                 correction: Box::new(Correction::prepare(db, draft.payload, timeout)?),
             },
+            "relation" => Change::Relations {
+                relations: relation::Batch::prepare(db, draft.payload)?,
+            },
+            "favorite" | "collection" => Change::Organize {
+                organize: organize::Batch::prepare(root, db, domain, draft.payload)?,
+            },
             _ => Change::Edit(source_edit::prepare(root, db, &draft.kind, draft.payload)?),
         };
         Ok(Plan {
             base_revision: draft.base_revision,
             root_id: instance_id(root)?,
             expires_at: now()? + PLAN_DURATION,
-            confirm: draft.kind == "playlist.delete",
+            confirm: draft.kind == "playlist.delete"
+                || matches!(&change, Change::Organize { organize } if organize.deletes_collection()),
             kind: draft.kind,
             change,
         })
@@ -190,9 +203,40 @@ pub fn revert(root: &Root, timeout: Duration, commit: &str, dry_run: bool) -> Re
                 },
             });
         }
+        if matches!(kind, relation::KIND | relation::REVERT_KIND) {
+            return Ok(Plan {
+                base_revision: current,
+                root_id: instance_id(root)?,
+                expires_at: now()? + PLAN_DURATION,
+                kind: relation::REVERT_KIND.to_owned(),
+                confirm: false,
+                change: Change::Relations {
+                    relations: relation::Batch::reverse(db, &commit)?,
+                },
+            });
+        }
         if matches!(
             kind,
-            "source.update" | "source.revert" | "root.update" | "root.revert"
+            "favorite.update" | "favorite.revert" | "collection.update" | "collection.revert"
+        ) {
+            let organize = organize::Batch::reverse(db, &commit)?;
+            return Ok(Plan {
+                base_revision: current,
+                root_id: instance_id(root)?,
+                expires_at: now()? + PLAN_DURATION,
+                kind: if kind.starts_with("favorite.") {
+                    "favorite.revert"
+                } else {
+                    "collection.revert"
+                }
+                .to_owned(),
+                confirm: organize.deletes_collection(),
+                change: Change::Organize { organize },
+            });
+        }
+        if matches!(
+            kind,
+            "source.create" | "source.update" | "source.revert" | "root.update" | "root.revert"
         ) {
             let change = source_edit::reverse(root, db, &commit)?;
             let kind = if change.is_source() {
@@ -287,6 +331,8 @@ fn plan_response(
                 Change::Edit(change) => change.overview(),
                 Change::Review { review } => json!({"before":review.before,"after":review.after}),
                 Change::Correction { correction } => correction.overview(),
+                Change::Relations { relations } => relations.overview(),
+                Change::Organize { organize } => organize.overview(),
                 Change::Scan { scan } => json!({"jobId":scan.job_id,"rootId":scan.root_id,
                     "batches":scan.batches,"resourcesRestored":scan.changed,"resourcesRetained":scan.retained}),
             }
@@ -313,7 +359,7 @@ pub fn apply(
 ) -> Result<Response> {
     if matches!(
         edit_kind(root, timeout, id)?.as_deref(),
-        Some("source.update" | "source.revert")
+        Some("source.create" | "source.update" | "source.revert")
     ) {
         let (plan, body, _) = load(&root.catalog(timeout)?, id)?;
         let Change::Edit(change) = plan.change else {
@@ -331,7 +377,7 @@ pub fn apply(
             root,
             timeout,
             request,
-            &plan.kind,
+            (change.document(), &plan.kind),
             &input,
             Some(Approval {
                 id,
@@ -397,6 +443,16 @@ pub fn apply(
             let (before, after, result) = correction.apply(&tx)?;
             (encode(&before)?, encode(&after)?, result)
         }
+        Change::Relations { relations } => (
+            encode(&relations.before)?,
+            encode(&relations.after)?,
+            relations.apply(&tx)?,
+        ),
+        Change::Organize { organize } => (
+            encode(&organize.before)?,
+            encode(&organize.after)?,
+            organize.apply(root, &tx)?,
+        ),
         Change::Scan { scan } => {
             let (before, after, result) = scan.apply(root, &tx)?;
             (encode(&before)?, encode(&after)?, result)
@@ -601,8 +657,9 @@ fn load(db: &Connection, id: &str) -> Result<(Plan, String, Option<i64>)> {
     let (body, applied): (String, Option<i64>) = db
         .query_row(
             "SELECT body_json,result_revision FROM cli_plans WHERE plan_id=? AND
-              (kind LIKE 'playlist.%' OR kind IN ('history.revert','source.update','source.revert','root.update','root.revert',
-                'metadata.confirm','metadata.confirm-revert','metadata.correct','metadata.correct-revert','library.scan.revert'))",
+              (kind LIKE 'playlist.%' OR kind IN ('history.revert','source.create','source.update','source.revert','root.update','root.revert',
+                'metadata.confirm','metadata.confirm-revert','metadata.correct','metadata.correct-revert','library.scan.revert',
+                'relation.update','relation.revert','favorite.update','favorite.revert','collection.update','collection.revert'))",
             [id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -617,7 +674,7 @@ pub fn edit_kind(root: &Root, timeout: Duration, id: &str) -> Result<Option<Stri
     let db = root.catalog(timeout)?;
     current_revision(&db)?;
     Ok(db.query_row(
-        "SELECT kind FROM cli_plans WHERE plan_id=? AND kind IN ('source.update','source.revert','root.update','root.revert')",
+        "SELECT kind FROM cli_plans WHERE plan_id=? AND kind IN ('source.create','source.update','source.revert','root.update','root.revert')",
         [id], |row| row.get(0),
     ).optional()?)
 }

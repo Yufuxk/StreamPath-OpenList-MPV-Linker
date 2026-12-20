@@ -1,4 +1,5 @@
 import 'support/legacy_film_catalog.dart';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -372,6 +373,110 @@ void main() {
       expect((await store.playlists(sourceId: config.id)).single.id, copy);
     },
   );
+  test('跨来源播放列表按来源、账号和固定版本解析，同路径无法替代原条目', () async {
+    final local = (await seed(['S01E01.mkv', 'S01E02.mkv'])).first;
+    final remote = (await store.root(
+      await store.addRoot(
+        sourceId: 'jellyfin:test',
+        kind: MediaSourceKind.jellyfin,
+        path: 'Shows',
+        type: FilmMediaType.tv,
+        name: 'Jellyfin',
+      ),
+    ))!;
+    final generation = await store.beginScan(remote.id);
+    await store.stage(remote, generation, [
+      FilmScanEntry(
+        path: local.path,
+        parentPath: local.parentPath,
+        name: local.name,
+        mediaKind: 'video',
+      ),
+    ]);
+    await store.commitScan(remote.id, generation, cancelled: () => false);
+    final remoteResource = (await store.resources(rootId: remote.id)).single;
+    await store.rememberServerIdentity(remote.sourceId, 'original-account');
+
+    final dbPath = '${temp.path}/catalog.db';
+    await store.close();
+    final db = await databaseFactoryFfi.openDatabase(dbPath);
+    await db.insert('film_playlists', {
+      'id': 'mixed',
+      'name': '剧情顺序',
+      'source_id': crossSourcePlaylistId,
+      'source_kind': 'local',
+      'source_name': '跨来源',
+      'kind': 'custom',
+      'created_at': 0,
+    });
+    for (final (index, r) in [local, remoteResource].indexed) {
+      await db.insert('film_playlist_items', {
+        'id': 'entry-$index',
+        'playlist_id': 'mixed',
+        'target_key': 'resource:${r.rootId}:${r.id}',
+        'work_id': r.workId,
+        'season_number': r.season,
+        'episode_number': r.episode,
+        'pinned_path': r.path,
+        'position': index,
+        'versions_json': jsonEncode([
+          {'path': r.path, 'name': r.name},
+        ]),
+        'display_json': jsonEncode({
+          'title': r.name,
+          'crossSource': {
+            'id': r.sourceId,
+            'name': index == 0 ? '本地' : 'Jellyfin',
+            'serverIdentity': index == 0 ? null : 'original-account',
+            'pinnedRootId': r.rootId,
+            'pinnedResourceId': r.id,
+          },
+        }),
+      });
+    }
+    await db.close();
+    store = await FilmCatalogStore.open(dbPath);
+    final snapshot = await store.playlistSnapshot('mixed');
+    expect((await store.playlists()).single.crossSource, isTrue);
+    expect(snapshot.entries.map((entry) => entry.resource?.id), [
+      local.id,
+      remoteResource.id,
+    ]);
+    expect(snapshot.nextAvailableIndex(0, loop: false), 1);
+    expect(snapshot.nextAvailableIndex(1, loop: false), -1);
+    expect(snapshot.nextAvailableIndex(1, loop: true), 0);
+    final order = snapshot.entries.reversed.map((entry) => entry.id).toList();
+    final history = PlaybackHistory.fromJson(
+      {},
+    ).copyWith(crossSourcePlaylistOrder: order);
+    expect(
+      PlaybackHistory.fromJson(history.toJson()).crossSourcePlaylistOrder,
+      order,
+    );
+    expect(
+      snapshot.inEntryOrder(order).entries.first.sourceId,
+      remote.sourceId,
+    );
+
+    await store.rememberServerIdentity(remote.sourceId, 'different-account');
+    final changed = await store.playlistSnapshot('mixed');
+    expect(changed.entries.first.available, isTrue);
+    expect(changed.entries.last.available, isFalse);
+    expect(changed.entries.last.pinnedResourceId, remoteResource.id);
+    expect(changed.nextAvailableIndex(0, loop: false), -1);
+    expect(changed.nextAvailableIndex(0, loop: true), 0);
+    await store.rememberServerIdentity(remote.sourceId, 'original-account');
+    await store.setRootEnabled(remote.id, false);
+    expect(
+      (await store.playlistSnapshot('mixed')).entries.last.available,
+      isFalse,
+    );
+    await store.setRootEnabled(remote.id, true);
+    expect(
+      (await store.playlistSnapshot('mixed')).entries.last.available,
+      isTrue,
+    );
+  });
   test(
     'history retains its original ordered versions after list edits and deletion',
     () async {

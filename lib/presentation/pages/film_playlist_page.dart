@@ -398,13 +398,14 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
               child: AppText('编辑元数据…'),
             ),
           ),
-        const PopupMenuItem(
-          value: 'cache',
-          child: SPMenuItemContent(
-            icon: SPIcons.download,
-            child: AppText('缓存视频…'),
+        if (!list.crossSource)
+          const PopupMenuItem(
+            value: 'cache',
+            child: SPMenuItemContent(
+              icon: SPIcons.download,
+              child: AppText('缓存视频…'),
+            ),
           ),
-        ),
         PopupMenuItem(
           value: 'refresh',
           enabled: workIds.isNotEmpty,
@@ -429,14 +430,15 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
             child: AppText('标记未看完'),
           ),
         ),
-        PopupMenuItem(
-          value: 'addPlaylist',
-          enabled: entries.isNotEmpty,
-          child: const SPMenuItemContent(
-            icon: SPIcons.add,
-            child: AppText('加入播放列表…'),
+        if (!list.crossSource)
+          PopupMenuItem(
+            value: 'addPlaylist',
+            enabled: entries.isNotEmpty,
+            child: const SPMenuItemContent(
+              icon: SPIcons.add,
+              child: AppText('加入播放列表…'),
+            ),
           ),
-        ),
         PopupMenuItem(
           value: 'playlist',
           enabled: entries.isNotEmpty,
@@ -628,7 +630,9 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
                                             : FilmWatchOverlay(
                                                 store: widget.catalog.store,
                                                 workId: list.artworkWorkId,
-                                                sourceId: list.sourceId,
+                                                sourceId:
+                                                    list.artworkSourceId ??
+                                                    list.sourceId,
                                                 path: list.artworkPath,
                                                 spoilerSensitive:
                                                     list.artworkSensitive,
@@ -644,7 +648,7 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
                                               ),
                                         title: Text(list.name),
                                         subtitle: Text(
-                                          '${list.sourceName} · ${context.l10n.format('成员数量：{count}', {'count': list.count})}${list.readOnly ? ' · ${context.l10n.text('只读镜像')}' : ''}',
+                                          '${list.crossSource ? context.l10n.text('跨来源') : list.sourceName} · ${context.l10n.format('成员数量：{count}', {'count': list.count})}${list.readOnly ? ' · ${context.l10n.text('只读镜像')}' : ''}',
                                         ),
                                         onTap: () => _open(list.id),
                                         trailing: SPPopupMenuButton<String>(
@@ -757,7 +761,9 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
         .where((e) => (e.artwork ?? '').isNotEmpty)
         .firstOrNull;
     final meta = [
-      snapshot.playlist.sourceName,
+      snapshot.playlist.crossSource
+          ? context.l10n.text('跨来源')
+          : snapshot.playlist.sourceName,
       context.l10n.format('{count} 项', {'count': entries.length}),
       context.l10n.format('{count} 部作品', {'count': works}),
     ].join(' · ');
@@ -895,7 +901,7 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
                     store: widget.catalog.store,
                     resource: item.resource,
                     workId: item.workId,
-                    sourceId: snapshot.playlist.sourceId,
+                    sourceId: item.sourceId ?? snapshot.playlist.sourceId,
                     path: item.queueItem.versions.first.path,
                     spoilerSensitive: item.display['episodeArtwork'] == true,
                     showStatus: false,
@@ -1014,6 +1020,7 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
     final entry = snapshot.entries[index];
     final versions = entry.currentVersions ?? entry.versions;
     final info = [
+      ?entry.sourceName,
       if (entry.year != null) '${entry.year}',
       if (entry.season != null)
         'S${entry.season.toString().padLeft(2, '0')}${entry.episode == null ? '' : 'E${entry.episode.toString().padLeft(2, '0')}'}',
@@ -1071,7 +1078,9 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
                                 store: widget.catalog.store,
                                 resource: entry.resource,
                                 workId: entry.workId,
-                                sourceId: snapshot.playlist.sourceId,
+                                sourceId:
+                                    entry.sourceId ??
+                                    snapshot.playlist.sourceId,
                                 path: versions.first.path,
                                 spoilerSensitive:
                                     entry.display['episodeArtwork'] == true,

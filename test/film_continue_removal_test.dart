@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:async';
+import 'dart:convert';
 import 'package:streampath/data/models/playback_progress.dart';
 
 import 'package:flutter/gestures.dart';
@@ -15,10 +16,14 @@ import 'package:streampath/data/local/playback_progress_db.dart';
 import 'package:streampath/data/local/stream_path_config_store.dart';
 import 'package:streampath/data/local/tmdb_credential_store.dart';
 import 'package:streampath/data/models/local_root_config.dart';
+import 'package:streampath/data/models/film_catalog_item.dart';
+import 'package:streampath/data/models/film_playlist.dart';
+import 'package:streampath/data/models/media_entry.dart';
 import 'package:streampath/data/models/media_library_item.dart';
 import 'package:streampath/data/models/media_source.dart';
 import 'package:streampath/data/models/playback_history.dart';
 import 'package:streampath/data/models/stream_path_config.dart';
+import 'package:streampath/data/models/video_queue.dart';
 import 'package:streampath/domain/services/external_player_service.dart';
 import 'package:streampath/domain/services/player_process_controller.dart';
 import 'package:streampath/domain/services/iso_playback_service.dart';
@@ -40,6 +45,173 @@ import 'helpers/pump_until.dart';
 
 void main() {
   setUpAll(sqfliteFfiInit);
+  testWidgets('跨来源播放列表自然结束后切换来源并只保留新的续播会话', (tester) async {
+    final prepared = (await tester.runAsync(() async {
+      final temp = await Directory.systemTemp.createTemp(
+        'film_cross_playlist_',
+      );
+      final dbPath = p.join(temp.path, 'catalog.db');
+      var store = await FilmCatalogStore.open(dbPath);
+      final roots = <LocalRootConfig>[];
+      final resources = <FilmResource>[];
+      for (final name in ['first', 'second']) {
+        final folder = await Directory(p.join(temp.path, name)).create();
+        await File(p.join(folder.path, 'same.mkv')).writeAsBytes([1]);
+        final root = LocalRootConfig(
+          rootId: name,
+          displayName: name,
+          path: folder.path,
+        );
+        roots.add(root);
+        final id = await store.addRoot(
+          sourceId: root.sourceId,
+          kind: MediaSourceKind.local,
+          path: '',
+          type: FilmMediaType.movie,
+          name: name,
+        );
+        final generation = await store.beginScan(id);
+        await store.stage((await store.root(id))!, generation, const [
+          FilmScanEntry(
+            path: 'same.mkv',
+            parentPath: '',
+            name: 'same.mkv',
+            mediaKind: 'video',
+          ),
+        ]);
+        await store.commitScan(id, generation, cancelled: () => false);
+        resources.add((await store.resources(rootId: id)).single);
+      }
+      await store.close();
+      final db = await databaseFactoryFfi.openDatabase(dbPath);
+      await db.insert('film_playlists', {
+        'id': 'mixed',
+        'name': 'Mixed',
+        'source_id': crossSourcePlaylistId,
+        'source_kind': 'local',
+        'source_name': 'Multiple sources',
+        'kind': 'custom',
+        'created_at': 0,
+      });
+      for (final (index, r) in resources.indexed) {
+        await db.insert('film_playlist_items', {
+          'id': 'entry-$index',
+          'playlist_id': 'mixed',
+          'target_key': 'resource:${r.id}',
+          'pinned_path': r.path,
+          'position': index,
+          'versions_json': jsonEncode([
+            {'path': r.path, 'name': r.name},
+          ]),
+          'display_json': jsonEncode({
+            'crossSource': {
+              'id': r.sourceId,
+              'name': roots[index].displayName,
+              'pinnedResourceId': r.id,
+              'pinnedRootId': r.rootId,
+            },
+          }),
+        });
+      }
+      await db.close();
+      store = await FilmCatalogStore.open(dbPath);
+      final tmdb = TmdbMetadataService(credentials: _NoToken());
+      final catalog = FilmCatalogController(
+        store: store,
+        tmdb: tmdb,
+        images: FilmCatalogImageCache(
+          Directory(p.join(temp.path, 'images')),
+          tmdb,
+        ),
+        sourceFor: (_) => throw StateError('Unexpected scan'),
+      );
+      final config = StreamPathConfigStore.forPath(
+        p.join(temp.path, 'config.json'),
+      );
+      await config.save(
+        StreamPathConfig(
+          localRoots: roots,
+          playerExecutable: 'mpv.exe',
+          subtitleInjectionEnabled: false,
+        ),
+      );
+      final progress = await PlaybackProgressService.open(
+        inMemoryDatabasePath,
+        factory: databaseFactoryFfi,
+      );
+      final player = _PlaylistPlayer(configStore: config);
+      final app = _App(
+        catalog,
+        configStore: config,
+        playbackHistoryStore: PlaybackHistoryStore.forPath(
+          p.join(temp.path, 'history.json'),
+        ),
+        mediaLibraryStore: MediaLibraryStore.forPath(
+          p.join(temp.path, 'media.json'),
+        ),
+        progressService: progress,
+        playerService: player,
+        isoPlaybackService: _IsoPlayer(configStore: config),
+      );
+      await app.initializeFilmPlayback();
+      return (
+        temp,
+        app,
+        progress,
+        catalog,
+        player,
+        roots,
+        await store.playlistSnapshot('mixed'),
+      );
+    }))!;
+    final (temp, app, progress, catalog, player, roots, snapshot) = prepared;
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() async {
+        app.dispose();
+        await catalog.close();
+        await progress.close();
+        await temp.delete(recursive: true);
+      });
+    });
+    final key = GlobalKey<FilmLibraryShellState>();
+    await tester.pumpWidget(
+      ChangeNotifierProvider<AppState>.value(
+        value: app,
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: FilmLibraryShell(key: key),
+        ),
+      ),
+    );
+    var started = false;
+    await tester.runAsync(() async {
+      unawaited(
+        key.currentState!.playPlaylist(snapshot, 0).then((_) => started = true),
+      );
+    });
+    await pumpUntil(tester, () => started, reason: '第一来源完成启动');
+    final launch = player.launches.single;
+    expect(launch.$1, roots.first.sourceId);
+    expect(launch.$2, contains(roots.first.path));
+    expect(launch.$3.items.length, 1);
+    await tester.runAsync(launch.$3.completed!);
+    await pumpUntil(
+      tester,
+      () => player.launches.length == 2,
+      reason: '自然结束后启动第二来源',
+    );
+    final successor = player.launches.last;
+    expect(successor.$1, roots.last.sourceId);
+    expect(successor.$2, contains(roots.last.path));
+    expect(successor.$3.completed, isNull);
+    final histories = (await tester.runAsync(
+      app.filmPlaybackHistoryStore.loadAll,
+    ))!;
+    expect(histories.single.sourceId, roots.last.sourceId);
+    expect(histories.single.filmPlaylistEntryIds, ['entry-1']);
+  });
+
   for (final mode in [
     'video',
     'orphan',
@@ -531,6 +703,46 @@ class _Player extends ExternalPlayerService {
         ? PlayerTerminationOutcome.refused
         : PlayerTerminationOutcome.terminated;
   }
+}
+
+class _PlaylistPlayer extends _Player {
+  _PlaylistPlayer({required super.configStore});
+
+  final launches = <(String, String, ImplicitVideoPlan)>[];
+
+  @override
+  Future<bool> isPlayerRunning([String? sessionId]) async => true;
+
+  @override
+  Future<bool> closeForFilmBoundary(
+    String sessionId, {
+    int? expectedPid,
+  }) async => true;
+
+  @override
+  Future<PlayerLaunchResult> launchLocal({
+    ImplicitVideoPlan? implicitPlan,
+    required List<MediaEntry> entries,
+    required String sourceId,
+    String? sessionId,
+    int playlistStart = 0,
+    int? resumeSeconds,
+    List<String?>? localFontDirectories,
+    SeasonPlaybackEntries? nextSeason,
+  }) async {
+    launches.add((sourceId, entries.single.url, implicitPlan!));
+    return PlayerLaunchResult(
+      process: _PlaylistProcess(),
+      args: const [],
+      sessionId: sessionId!,
+      launchEpoch: sessionId,
+    );
+  }
+}
+
+class _PlaylistProcess extends Fake implements Process {
+  @override
+  int get pid => 9876;
 }
 
 class _IsoPlayer extends IsoPlaybackService {

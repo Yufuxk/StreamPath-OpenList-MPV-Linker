@@ -90,6 +90,7 @@ extension FilmCatalogPlaylists on FilmCatalogStore {
       json_extract(cover.display_json,'\$.artworkTarget') AS artwork_target,
       json_extract(cover.display_json,'\$.episodeArtwork') AS artwork_sensitive,
       json_extract(cover.versions_json,'\$[0].path') AS artwork_path,
+      json_extract(cover.display_json,'\$.crossSource.id') AS artwork_source_id,
       cover.work_id AS artwork_work_id
       FROM film_playlists p LEFT JOIN film_playlist_items cover ON cover.id=(
         SELECT i.id FROM film_playlist_items i WHERE i.playlist_id=p.id AND i.excluded=0
@@ -144,14 +145,17 @@ extension FilmCatalogPlaylists on FilmCatalogStore {
     DatabaseExecutor db,
     String source, {
     int? workId,
+    int? resourceId,
   }) async =>
       (await _classifyExtraRows(
             await db.rawQuery(
               '''${FilmCatalogStore._resourceSelect} WHERE c.source_id=? AND ${FilmCatalogStore._rootEnabledSql}
+      AND ${FilmCatalogStore._libraryMembershipEnabledSql}
       ${workId == null ? '' : 'AND r.work_id=?'}
+      ${resourceId == null ? '' : 'AND r.id=?'}
       AND r.availability='present' AND r.media_kind IN ('video','strm')
       ORDER BY r.relative_path,r.id''',
-              [source, ?workId],
+              [source, ?workId, ?resourceId],
             ),
             executor: db,
           ))
@@ -522,6 +526,7 @@ extension FilmCatalogPlaylists on FilmCatalogStore {
     );
     for (final list in lists) {
       final source = list['source_id'] as String;
+      if (source == crossSourcePlaylistId) continue;
       if (list['server_identity'] !=
           await _playlistServerIdentity(txn, source)) {
         continue;
@@ -583,7 +588,9 @@ extension FilmCatalogPlaylists on FilmCatalogStore {
 
   Future<FilmPlaylistSnapshot> playlistSnapshot(String id) async {
     final list = await playlist(id);
-    if (!list.readOnly) await reconcilePlaylists(sourceId: list.sourceId);
+    if (!list.readOnly && !list.crossSource) {
+      await reconcilePlaylists(sourceId: list.sourceId);
+    }
     return _db.transaction((txn) async {
       final rows = await txn.query(
         'film_playlist_items',
@@ -601,18 +608,34 @@ extension FilmCatalogPlaylists on FilmCatalogStore {
           header['error'] == null &&
           list.serverIdentity ==
               await _playlistServerIdentity(txn, list.sourceId);
-      final byWork = <int?, List<FilmResource>>{};
+      final byTarget = <(String, int?, int?), List<FilmResource>>{};
+      final identities = <String, String?>{};
       for (var i = 0; i < entries.length; i++) {
         final entry = entries[i];
         if (!identityMatches) continue;
-        final resources = byWork[entry.workId] ??= await _playlistResources(
+        final source = entry.sourceId ?? list.sourceId;
+        if (list.crossSource) {
+          if (entry.sourceId == null) continue;
+          if (!identities.containsKey(source)) {
+            identities[source] = await _playlistServerIdentity(txn, source);
+          }
+          if (entry.sourceServerIdentity != identities[source]) continue;
+        }
+        final workId = entry.pinnedResourceId == null ? entry.workId : null;
+        final target = (source, workId, entry.pinnedResourceId);
+        final resources = byTarget[target] ??= await _playlistResources(
           txn,
-          list.sourceId,
-          workId: entry.workId,
+          source,
+          workId: workId,
+          resourceId: entry.pinnedResourceId,
         );
         var group = resources
             .where(
-              (r) => entry.pinnedPath != null
+              (r) => entry.pinnedResourceId != null
+                  ? r.rootId == entry.pinnedRootId &&
+                        r.id == entry.pinnedResourceId &&
+                        r.path == entry.pinnedPath
+                  : entry.pinnedPath != null
                   ? r.path == entry.pinnedPath
                   : entry.workId != null &&
                         r.workId == entry.workId &&
@@ -625,7 +648,7 @@ extension FilmCatalogPlaylists on FilmCatalogStore {
           final mappings = await txn.query(
             'server_items',
             where: 'source_id=? AND item_id=?',
-            whereArgs: [list.sourceId, entry.serverItemId],
+            whereArgs: [source, entry.serverItemId],
           );
           final ids = mappings.map((r) => r['resource_id']).toSet();
           group = resources.where((r) => ids.contains(r.id)).toList();

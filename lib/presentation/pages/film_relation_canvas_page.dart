@@ -65,6 +65,7 @@ class FilmRelationCanvasPage extends StatefulWidget {
     super.key,
     required this.catalog,
     this.initialIdentity,
+    this.includeCrossLibraryManual = false,
     this.sidebarInset = 0,
     required this.onOpenItem,
     this.onContinueSelected,
@@ -73,14 +74,14 @@ class FilmRelationCanvasPage extends StatefulWidget {
 
   final FilmCatalogController catalog;
   final String? initialIdentity;
+  final bool includeCrossLibraryManual;
   final double sidebarInset;
   final Future<void> Function(MediaLibraryItem) onOpenItem;
   final ValueChanged<MediaLibraryRecord>? onContinueSelected;
   final void Function(MediaLibraryRecord, Offset)? onContinueMenu;
 
   @override
-  State<FilmRelationCanvasPage> createState() =>
-      _FilmRelationCanvasPageState();
+  State<FilmRelationCanvasPage> createState() => _FilmRelationCanvasPageState();
 }
 
 class _FilmRelationCanvasPageState extends State<FilmRelationCanvasPage> {
@@ -88,6 +89,9 @@ class _FilmRelationCanvasPageState extends State<FilmRelationCanvasPage> {
   bool _failed = false;
   bool _started = false;
   Set<String>? _sources;
+  Set<String>? _loadedSources;
+  Set<String> _crossLibrarySources = const {};
+  AppState? _app;
   Timer? _refreshTimer;
   bool _reading = false;
   int _revision = 0;
@@ -97,12 +101,33 @@ class _FilmRelationCanvasPageState extends State<FilmRelationCanvasPage> {
     super.didChangeDependencies();
     if (_started) return;
     _started = true;
-    _sources = activeFilmRelationSources(
-      context.read<AppState?>(),
-      mainLibrary: widget.catalog.mainLibrary,
-    );
+    _app = context.read<AppState?>();
+    _refreshSources();
+    if (widget.includeCrossLibraryManual) _app?.addListener(_refreshSources);
     widget.catalog.store.filmRelationChanges.addListener(_scheduleRefresh);
     _load();
+  }
+
+  void _refreshSources() {
+    final available = activeFilmRelationSources(
+      _app,
+      mainLibrary: widget.catalog.mainLibrary,
+    );
+    final id = widget.catalog.sourceId;
+    final sources =
+        widget.includeCrossLibraryManual && id != null && available != null
+        ? available.intersection({id})
+        : available;
+    final cross = widget.includeCrossLibraryManual
+        ? crossLibraryFilmRelationSources(_app, widget.catalog)
+        : const <String>{};
+    if (setEquals(sources, _sources) &&
+        setEquals(cross, _crossLibrarySources)) {
+      return;
+    }
+    _sources = sources;
+    _crossLibrarySources = cross;
+    if (_library != null || _reading) _scheduleRefresh();
   }
 
   void _scheduleRefresh() {
@@ -118,13 +143,27 @@ class _FilmRelationCanvasPageState extends State<FilmRelationCanvasPage> {
     _reading = true;
     try {
       final current = _library;
-      final library = current == null
-          ? await CanvasLibrary.load(widget.catalog, sources: _sources)
-          : await current.reloadGraph(widget.catalog.store, sources: _sources);
+      final sources = _sources;
+      final cross = _crossLibrarySources;
+      final anchor = widget.initialIdentity;
+      final library = current == null || !setEquals(sources, _loadedSources)
+          ? await CanvasLibrary.load(
+              widget.catalog,
+              sources: sources,
+              anchor: anchor,
+              crossLibrarySources: cross,
+            )
+          : await current.reloadGraph(
+              widget.catalog.store,
+              sources: sources,
+              anchor: anchor,
+              crossLibrarySources: cross,
+            );
       if (!mounted || revision != _revision || identical(library, current)) {
         return;
       }
       setState(() {
+        _loadedSources = sources;
         _library = library;
         _failed = false;
       });
@@ -147,6 +186,7 @@ class _FilmRelationCanvasPageState extends State<FilmRelationCanvasPage> {
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    if (widget.includeCrossLibraryManual) _app?.removeListener(_refreshSources);
     widget.catalog.store.filmRelationChanges.removeListener(_scheduleRefresh);
     super.dispose();
   }
@@ -154,7 +194,9 @@ class _FilmRelationCanvasPageState extends State<FilmRelationCanvasPage> {
   Future<void> _play(CanvasWork work) async {
     showPlaybackRequestNotice(context);
     final catalog = widget.catalog;
-    final sources = _sources;
+    final foreign = work.externalSourceId;
+    if (foreign != null && !_crossLibrarySources.contains(foreign)) return;
+    final sources = foreign == null ? _sources : {foreign};
     final available = await catalog.store.resources(
       workId: work.source.id,
       enabledOnly: true,
@@ -176,8 +218,11 @@ class _FilmRelationCanvasPageState extends State<FilmRelationCanvasPage> {
 
   Future<void> _openDetail(CanvasWork work) async {
     final origin = widget.catalog;
-    var catalog = origin;
-    if (origin.taskOwner case final owner?) {
+    final foreign = work.externalSourceId;
+    if (foreign != null && !_crossLibrarySources.contains(foreign)) return;
+    final externalCatalog = foreign == null ? null : origin.forSource(foreign);
+    var catalog = externalCatalog ?? origin;
+    if (origin.taskOwner case final owner? when externalCatalog == null) {
       final resources = await origin.store.resources(
         workId: work.source.id,
         sourceId: origin.sourceId,
@@ -187,22 +232,29 @@ class _FilmRelationCanvasPageState extends State<FilmRelationCanvasPage> {
       // 跨来源作品仍在全局画布上，详情需能读取实际可用的资源。
       if (resources.isEmpty) catalog = owner;
     }
-    if (!mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => StreamPathTransitionContent(
-          shellBuilder: (_) => const StreamPathPageShell(),
-          contentBuilder: (_) => FilmDetailPage(
-            catalog: catalog,
-            workId: work.source.id,
-            initialWork: work.source,
-            onOpenItem: widget.onOpenItem,
-            onContinueSelected: widget.onContinueSelected,
-            onContinueMenu: widget.onContinueMenu,
-          ),
+    if (!mounted) {
+      externalCatalog?.dispose();
+      return;
+    }
+    final route = MaterialPageRoute<void>(
+      builder: (_) => StreamPathTransitionContent(
+        shellBuilder: (_) => const StreamPathPageShell(),
+        contentBuilder: (_) => FilmDetailPage(
+          catalog: catalog,
+          workId: work.source.id,
+          initialWork: work.source,
+          onOpenItem: widget.onOpenItem,
+          onContinueSelected: widget.onContinueSelected,
+          onContinueMenu: widget.onContinueMenu,
         ),
       ),
     );
+    try {
+      await Navigator.of(context).push(route);
+      await route.completed;
+    } finally {
+      externalCatalog?.dispose();
+    }
   }
 
   @override
@@ -237,9 +289,7 @@ class _FilmRelationCanvasPageState extends State<FilmRelationCanvasPage> {
             Positioned.fill(child: chrome(body: const SizedBox.expand())),
           if (_failed)
             Positioned.fill(
-              child: chrome(
-                body: _CanvasError(onRetry: _retry),
-              ),
+              child: chrome(body: _CanvasError(onRetry: _retry)),
             ),
         ],
       ),
@@ -390,7 +440,10 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
     final panelMinX =
         _viewport.width - _panelSpace - CanvasMetrics.panMargin - content.right;
     _pan.setBounds(
-      min: Offset(_selected != null && panelMinX < minX ? panelMinX : minX, minY),
+      min: Offset(
+        _selected != null && panelMinX < minX ? panelMinX : minX,
+        minY,
+      ),
       max: Offset(maxX, maxY),
       animateCorrection: animateCorrection,
     );
@@ -818,10 +871,8 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
             onPanStart: (details) {
               _pan.dragStart(eventTime: details.sourceTimeStamp);
             },
-            onPanUpdate: (details) => _pan.dragBy(
-              details.delta,
-              eventTime: details.sourceTimeStamp,
-            ),
+            onPanUpdate: (details) =>
+                _pan.dragBy(details.delta, eventTime: details.sourceTimeStamp),
             onPanEnd: (details) {
               _pan.dragEnd(details.velocity.pixelsPerSecond);
             },
@@ -849,7 +900,9 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
                         worldSize: layout.worldSize,
                         // 在高质量平移采样前限制画布范围，边缘留出滤镜采样余量。
                         child: ClipRect(
-                          clipper: _WorldClip((-renderOffset & size).inflate(4)),
+                          clipper: _WorldClip(
+                            (-renderOffset & size).inflate(4),
+                          ),
                           child: child,
                         ),
                       ),
@@ -862,9 +915,7 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
                       child: Stack(
                         clipBehavior: Clip.none,
                         children: [
-                          Positioned.fill(
-                            child: CustomPaint(painter: painter),
-                          ),
+                          Positioned.fill(child: CustomPaint(painter: painter)),
                           ..._buildHeaders(context),
                           Positioned.fill(child: _buildCards(layout, size)),
                           Positioned.fill(
@@ -889,11 +940,9 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
     final widgets = <Widget>[];
     for (var i = 0; i < _layout.series.length; i++) {
       final block = _layout.series[i];
-      final years = block.works
-          .map((work) => work.year)
-          .whereType<int>()
-          .toList()
-        ..sort();
+      final years =
+          block.works.map((work) => work.year).whereType<int>().toList()
+            ..sort();
       final range = years.isEmpty
           ? ''
           : years.first == years.last
@@ -907,9 +956,7 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
           child: _SectionHeader(
             title: block.collection.name,
             meta: [
-              context.l10n.format('{count} 部作品', {
-                'count': block.works.length,
-              }),
+              context.l10n.format('{count} 部作品', {'count': block.works.length}),
               if (range.isNotEmpty) range,
             ].join(' · '),
             accent: _seriesAccents[i % _seriesAccents.length],
@@ -937,14 +984,12 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
                     'count': block.works.length,
                   })
                 : block.title == '独立关联作品'
-                ? context.l10n.format(
-                    '{count} 部 · 与系列或其他作品存在直接关联',
-                    {'count': block.works.length},
-                  )
-                : context.l10n.format(
-                    '{count} 部 · 暂未建立作品关系',
-                    {'count': block.works.length},
-                  ),
+                ? context.l10n.format('{count} 部 · 与系列或其他作品存在直接关联', {
+                    'count': block.works.length,
+                  })
+                : context.l10n.format('{count} 部 · 暂未建立作品关系', {
+                    'count': block.works.length,
+                  }),
             accent: null,
           ),
         ),
@@ -1244,10 +1289,7 @@ class _CanvasError extends StatelessWidget {
           style: Theme.of(context).textTheme.bodyMedium,
         ),
         const SizedBox(height: 12),
-        SPButton(
-          label: const AppText('重试'),
-          onPressed: onRetry,
-        ),
+        SPButton(label: const AppText('重试'), onPressed: onRetry),
       ],
     ),
   );
@@ -1372,9 +1414,7 @@ class _CanvasCard extends StatelessWidget {
     } else {
       pieces.add(
         work.resourceCount > 0
-            ? context.l10n.format('{count}项内容', {
-                'count': work.resourceCount,
-              })
+            ? context.l10n.format('{count}项内容', {'count': work.resourceCount})
             : context.l10n.text('电影'),
       );
     }
@@ -1554,8 +1594,7 @@ class _CanvasDimMaskPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_CanvasDimMaskPainter oldDelegate) =>
-      color != oldDelegate.color ||
-      borderRadius != oldDelegate.borderRadius;
+      color != oldDelegate.color || borderRadius != oldDelegate.borderRadius;
 }
 
 class _PanelView extends StatelessWidget {
@@ -1602,7 +1641,25 @@ class _PanelView extends StatelessWidget {
           if (mate.id != work.id && !directIds.contains(mate.id)) mate,
     ];
     final l10n = context.l10n;
+    final externalSource = work.externalSourceId;
+    final app = externalSource == null ? null : context.read<AppState?>();
+    final sourceName = externalSource == null
+        ? null
+        : (app?.mediaConnections
+                  .where((source) => source.id == externalSource)
+                  .firstOrNull
+                  ?.name ??
+              app?.localRoots
+                  .where((source) => source.sourceId == externalSource)
+                  .firstOrNull
+                  ?.displayName ??
+              app?.configStore.current.profiles
+                  .where((source) => source.profileId == externalSource)
+                  .firstOrNull
+                  ?.name ??
+              externalSource);
     final meta = <String>[
+      ?sourceName,
       if (work.vote != null) '★ ${work.vote!.toStringAsFixed(1)}',
       if (work.year != null) '${work.year}',
       work.isSeries ? l10n.text('剧集') : l10n.text('电影'),
@@ -1866,10 +1923,7 @@ class _LegendEntry extends StatelessWidget {
                     color: theme.colorScheme.onSurface.withValues(
                       alpha: active ? .92 : .38,
                     ),
-                    fontWeight: AppTheme.fontWeight(
-                      context,
-                      FontWeight.w400,
-                    ),
+                    fontWeight: AppTheme.fontWeight(context, FontWeight.w400),
                   ),
                 ),
               ],
@@ -1901,10 +1955,7 @@ class _RelationRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final pieces = <String>[
-      if (target.year != null) '${target.year}',
-      reason,
-    ];
+    final pieces = <String>[if (target.year != null) '${target.year}', reason];
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
       child: SPTile(

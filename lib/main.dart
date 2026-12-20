@@ -387,13 +387,17 @@ class _StreamPathAppState extends State<StreamPathApp> {
       }
       var seen = 0;
       var seenConfig = 0;
+      var seenRelations = 0;
       _cliRevisionPoll = Timer.periodic(const Duration(milliseconds: 250), (
         _,
       ) async {
         final revision = bridge.revision;
         final configRevision = bridge.configRevision;
+        final relationRevision = bridge.relationRevision;
         if (_cliRefreshing ||
-            (revision <= seen && configRevision <= seenConfig)) {
+            (revision <= seen &&
+                configRevision <= seenConfig &&
+                relationRevision <= seenRelations)) {
           return;
         }
         _cliRefreshing = true;
@@ -412,9 +416,12 @@ class _StreamPathAppState extends State<StreamPathApp> {
             if (!mounted) return;
             appState.refreshCliConfig();
           }
-          catalog.notifyCliCommit();
+          catalog.notifyCliCommit(
+            relationsChanged: relationRevision > seenRelations,
+          );
           seen = revision;
           seenConfig = configRevision;
+          seenRelations = relationRevision;
         } on Exception catch (error) {
           debugPrint(
             'Could not refresh a StreamPath CLI commit: ${error.runtimeType}',

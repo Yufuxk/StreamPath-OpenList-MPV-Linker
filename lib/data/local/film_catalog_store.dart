@@ -2750,7 +2750,10 @@ class FilmCatalogStore extends ChangeNotifier {
 
   void _changed() => notifyListeners();
 
-  void notifyCliCommit() => _changed();
+  void notifyCliCommit({bool relationsChanged = false}) {
+    _changed();
+    if (relationsChanged) _notifyFilmRelations();
+  }
 
   Future<void> refreshWork(FilmWork work) async {
     await _db.transaction((txn) => _saveWork(txn, work));

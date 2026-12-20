@@ -74,7 +74,12 @@ Name: clipath; Description: "{cm:CliPath}"; Flags: unchecked; Check: not IsStagi
 #endif
 
 [Files]
+#ifdef ProgramManifest
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,streampath-installed,stream_path_data\*,stream-path.exe,spc.exe,streampath_cli.dll,cli\*,streampath-release.json"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#ProgramManifest}"; DestDir: "{app}"; DestName: "streampath-release.json"; Flags: ignoreversion
+#else
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,streampath-installed,stream_path_data\*,stream-path.exe,spc.exe,streampath_cli.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 #ifdef CliDir
 Source: "{#CliDir}\stream-path.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#CliDir}\spc.exe"; DestDir: "{app}"; Flags: ignoreversion

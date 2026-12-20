@@ -2,6 +2,7 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdio>
 
 #include "flutter_window.h"
@@ -34,9 +35,15 @@ struct SingleInstance {
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  std::vector<std::string> command_line_arguments = GetCommandLineArguments();
+  const auto cli_launch = std::find(command_line_arguments.begin(),
+                                   command_line_arguments.end(), "--cli-launch");
+  const bool attach_console = cli_launch == command_line_arguments.end();
+  if (!attach_console) command_line_arguments.erase(cli_launch);
   // Attach to console when present (e.g., 'flutter run') or create a
   // new console when running with a debugger.
-  if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
+  if (attach_console && !::AttachConsole(ATTACH_PARENT_PROCESS) &&
+      ::IsDebuggerPresent()) {
     CreateAndAttachConsole();
   }
 
@@ -67,9 +74,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
-
-  std::vector<std::string> command_line_arguments =
-      GetCommandLineArguments();
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 

@@ -1,3 +1,5 @@
+mod app;
+mod availability;
 mod backup;
 mod catalog;
 mod config_tx;
@@ -7,14 +9,21 @@ mod gui_bridge;
 #[cfg(windows)]
 mod gui_pipe;
 mod history;
+mod media_server;
+mod media_sources;
 mod metadata;
 mod metadata_edit;
+#[cfg(windows)]
+mod native_storage;
+mod organize;
 mod playlist;
 mod protocol;
+mod relation;
 mod render;
 mod scan;
 mod scan_history;
 mod secrets;
+mod server_sync;
 mod settings;
 mod source;
 mod source_edit;
@@ -26,7 +35,8 @@ mod webdav;
 #[cfg(windows)]
 pub use gui_bridge::{
     streampath_cli_begin_config, streampath_cli_claim, streampath_cli_config_revision,
-    streampath_cli_end_config, streampath_cli_revision, streampath_cli_start,
+    streampath_cli_end_config, streampath_cli_relation_revision, streampath_cli_revision,
+    streampath_cli_start,
 };
 
 use std::{
@@ -89,7 +99,7 @@ enum Domain {
     Doctor,
     /// Initialize an empty data directory.
     Init,
-    /// Show application status or version information.
+    /// Inspect, start, or exit the StreamPath desktop application.
     App {
         #[command(subcommand)]
         command: App,
@@ -141,10 +151,20 @@ enum Domain {
         #[command(subcommand)]
         command: Episode,
     },
-    /// List confirmed catalog relationships.
+    /// Read and edit manual relationships and series.
     Relation {
         #[command(subcommand)]
         command: Relation,
+    },
+    /// Read and edit StreamPath work favorites.
+    Favorite {
+        #[command(subcommand)]
+        command: Favorite,
+    },
+    /// Read and edit StreamPath custom collections.
+    Collection {
+        #[command(subcommand)]
+        command: Collection,
     },
     /// Inspect and apply stored change plans.
     Plan {
@@ -197,6 +217,21 @@ enum CompletionShell {
 enum App {
     Status,
     Version,
+    Start {
+        /// Select an installed or portable streampath.exe by absolute path.
+        #[arg(long)]
+        exe: Option<PathBuf>,
+    },
+    Stop {
+        /// Require the process to match this absolute executable path.
+        #[arg(long)]
+        exe: Option<PathBuf>,
+    },
+    Restart {
+        /// Select an installed or portable streampath.exe by absolute path.
+        #[arg(long)]
+        exe: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -223,6 +258,8 @@ enum Playlist {
     },
     Get {
         id: String,
+        #[arg(long)]
+        live: bool,
         #[command(flatten)]
         page: PageArgs,
     },
@@ -292,6 +329,36 @@ enum Sources {
     },
     Test {
         id: String,
+    },
+    /// Show the operations available for this configured source.
+    Capabilities {
+        id: String,
+    },
+    /// Read the libraries visible to the connected Jellyfin or Emby account.
+    Libraries {
+        id: String,
+    },
+    /// Sync a Jellyfin or Emby account to the local catalog while the desktop is closed.
+    Sync {
+        id: String,
+    },
+    /// Read the connected account's state for a catalog resource.
+    AccountGet {
+        id: String,
+        #[arg(long)]
+        resource: i64,
+    },
+    /// Set watched or favorite state for the connected account.
+    AccountSet {
+        id: String,
+        #[arg(long)]
+        resource: i64,
+        #[arg(long, value_enum)]
+        field: media_server::StateField,
+        #[arg(long, action = clap::ArgAction::Set, required = true)]
+        value: bool,
+        #[arg(long)]
+        dry_run: bool,
     },
     Plan {
         #[arg(long)]
@@ -428,6 +495,24 @@ enum Library {
     },
     Pending(LibraryFilter),
     Stats,
+    /// Report catalog availability across selected sources.
+    Audit {
+        #[command(flatten)]
+        filter: LibraryFilter,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        live: bool,
+    },
+    /// Write a source-filtered catalog inventory as a JSON file.
+    Export {
+        #[arg(long)]
+        source: Option<String>,
+        #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
+        root: Option<i64>,
+        #[arg(long)]
+        file: PathBuf,
+    },
     Scan {
         #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
         root: i64,
@@ -497,6 +582,20 @@ enum Relation {
         #[command(flatten)]
         page: PageArgs,
     },
+    /// Preview or save a batch of relationship and series edits.
+    Plan {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// List manual series and their member counts.
+    SeriesList {
+        #[command(flatten)]
+        page: PageArgs,
+    },
+    /// Read a manual series, its members, and its presentation order.
+    SeriesGet { id: String },
 }
 
 const CONFIG_COLUMNS: &[(&str, &str)] = &[
@@ -505,6 +604,37 @@ const CONFIG_COLUMNS: &[(&str, &str)] = &[
     ("type", "Type"),
     ("effect", "Applies"),
 ];
+
+#[derive(Subcommand)]
+enum Favorite {
+    List {
+        #[command(flatten)]
+        page: PageArgs,
+    },
+    Plan {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum Collection {
+    List {
+        #[command(flatten)]
+        page: PageArgs,
+    },
+    Get {
+        id: String,
+    },
+    Plan {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
 
 pub fn main() -> ExitCode {
     ExitCode::from(run_command())
@@ -621,12 +751,13 @@ fn run(cli: Cli, id: &str) -> Result<Response> {
         }
         Domain::App {
             command: App::Status,
-        } => Ok(Response::item(root()?.status()?)),
+        } => app::status(root()?.status()?),
         Domain::App {
             command: App::Version,
         } => Ok(Response::item(json!({
             "version":CLI_VERSION, "apiVersion":"1","architecture":std::env::consts::ARCH,
         }))),
+        Domain::App { command } => app::run(command, timeout),
         Domain::Init => {
             let path = cli
                 .data_dir
@@ -695,7 +826,9 @@ fn run(cli: Cli, id: &str) -> Result<Response> {
             Playlist::List { source, page } => {
                 catalog::playlists(&root()?, timeout, source.as_deref(), &page)
             }
-            Playlist::Get { id, page } => catalog::playlist(&root()?, timeout, &id, &page),
+            Playlist::Get { id, page, live } => {
+                catalog::playlist(&root()?, timeout, &id, &page, live)
+            }
             Playlist::Export { id, file } => playlist::export(&root()?, timeout, &id, &file),
             Playlist::Plan { file, dry_run } => {
                 make_plan(&root()?, timeout, id, &file, dry_run, "playlist")
@@ -757,6 +890,19 @@ fn run(cli: Cli, id: &str) -> Result<Response> {
                 &filter.page,
             ),
             Library::Stats => scan::stats(&root()?, timeout),
+            Library::Audit { filter, all, live } => catalog::audit(
+                &root()?,
+                timeout,
+                filter.source.as_deref(),
+                filter.root,
+                (all, live),
+                &filter.page,
+            ),
+            Library::Export {
+                source,
+                root: root_id,
+                file,
+            } => catalog::export(&root()?, timeout, source.as_deref(), root_id, &file),
             Library::Scan {
                 root: catalog_root,
                 wait,
@@ -818,6 +964,30 @@ fn run(cli: Cli, id: &str) -> Result<Response> {
         Domain::Relation {
             command: Relation::List { identity, page },
         } => catalog::relations(&root()?, timeout, &identity, &page),
+        Domain::Relation {
+            command: Relation::Plan { file, dry_run },
+        } => make_plan(&root()?, timeout, id, &file, dry_run, "relation"),
+        Domain::Relation {
+            command: Relation::SeriesList { page },
+        } => relation::list_series(&root()?, timeout, &page),
+        Domain::Relation {
+            command: Relation::SeriesGet { id },
+        } => relation::get_series(&root()?, timeout, &id),
+        Domain::Favorite {
+            command: Favorite::List { page },
+        } => organize::favorites(&root()?, timeout, &page),
+        Domain::Favorite {
+            command: Favorite::Plan { file, dry_run },
+        } => make_plan(&root()?, timeout, id, &file, dry_run, "favorite"),
+        Domain::Collection {
+            command: Collection::List { page },
+        } => organize::collections(&root()?, timeout, &page),
+        Domain::Collection {
+            command: Collection::Get { id },
+        } => organize::collection(&root()?, timeout, &id),
+        Domain::Collection {
+            command: Collection::Plan { file, dry_run },
+        } => make_plan(&root()?, timeout, id, &file, dry_run, "collection"),
         Domain::Plan { command } => {
             let root = root()?;
             match command {
@@ -880,6 +1050,25 @@ fn run(cli: Cli, id: &str) -> Result<Response> {
             Sources::List => source::list(&root()?),
             Sources::Get { id } => source::get(&root()?, &id),
             Sources::Test { id } => source::check(&root()?, timeout, &id),
+            Sources::Capabilities { id } => source::capabilities(&root()?, &id),
+            Sources::Libraries { id } => source::libraries(&root()?, timeout, &id),
+            Sources::Sync { id: source_id } => server_sync::sync(&root()?, timeout, &source_id, id),
+            Sources::AccountGet { id, resource } => {
+                source::account_state(&root()?, timeout, &id, resource, None)
+            }
+            Sources::AccountSet {
+                id,
+                resource,
+                field,
+                value,
+                dry_run,
+            } => source::account_state(
+                &root()?,
+                timeout,
+                &id,
+                resource,
+                Some((field, value, dry_run)),
+            ),
             Sources::Plan { file, dry_run } => {
                 make_plan(&root()?, timeout, id, &file, dry_run, "source")
             }
@@ -1021,6 +1210,9 @@ fn make_plan(
                 "root" => gui_bridge::Action::RootPlan { draft },
                 "playlist" => gui_bridge::Action::Plan { draft },
                 "metadata" => gui_bridge::Action::MetadataPlan { draft },
+                "relation" => gui_bridge::Action::RelationPlan { draft },
+                "favorite" => gui_bridge::Action::FavoritePlan { draft },
+                "collection" => gui_bridge::Action::CollectionPlan { draft },
                 _ => unreachable!("Only supported command domains create plans"),
             })
         });

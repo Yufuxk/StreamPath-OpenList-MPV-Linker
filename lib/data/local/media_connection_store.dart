@@ -6,7 +6,8 @@ import 'windows_credential_text_store.dart';
 
 /// 独立来源配置只保存连接参数，密码和服务器令牌写入 Windows 凭据管理器。
 class MediaConnectionStore {
-  MediaConnectionStore(this.file);
+  MediaConnectionStore(this.file, {this.coordinate});
+  final Future<void> Function(Future<void> Function())? coordinate;
   final File file;
   final List<MediaConnection> connections = [];
   Future<void> _tail = Future.value();
@@ -94,7 +95,7 @@ class MediaConnectionStore {
   }
 
   Future<void> _enqueue(Future<void> Function() action) {
-    final task = _tail.then((_) => action());
+    final task = _tail.then((_) => coordinate?.call(action) ?? action());
     _tail = task.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     return task;
   }

@@ -47,7 +47,7 @@ fn wide(text: &str) -> Vec<u16> {
     OsStr::new(text).encode_wide().chain(Some(0)).collect()
 }
 
-fn user_sid(process: HANDLE) -> io::Result<String> {
+pub fn user_sid(process: HANDLE) -> io::Result<String> {
     let mut token = null_mut();
     if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
         return Err(io::Error::last_os_error());

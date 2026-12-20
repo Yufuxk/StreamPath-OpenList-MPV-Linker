@@ -10,8 +10,20 @@ use serde_json::{Value, json};
 
 use crate::{
     protocol::{Error, Response, Result, request_id},
-    store::{ROOT_ENABLED, Root, create_file, revision, shown_path},
+    store::{LIBRARY_MEMBERSHIP_ENABLED, ROOT_ENABLED, Root, create_file, revision, shown_path},
 };
+
+pub const CROSS_SOURCE_ID: &str = "streampath:cross-source";
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EntrySource {
+    id: String,
+    name: String,
+    server_identity: Option<String>,
+    pinned_resource_id: Option<i64>,
+    pinned_root_id: Option<i64>,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -325,7 +337,7 @@ fn refresh_item(db: &Connection, item: &mut Item, versions: &[&Resource]) -> Res
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Create {
     name: String,
-    source_id: String,
+    source_id: Option<String>,
     items: Vec<Target>,
 }
 
@@ -338,6 +350,7 @@ struct Create {
 )]
 enum Target {
     Movie {
+        source_id: Option<String>,
         work_identity: String,
         version_resource_id: Option<i64>,
         note: Option<String>,
@@ -345,6 +358,7 @@ enum Target {
         evidence: Vec<Evidence>,
     },
     Episode {
+        source_id: Option<String>,
         work_identity: String,
         season: i64,
         episode: i64,
@@ -354,6 +368,7 @@ enum Target {
         evidence: Vec<Evidence>,
     },
     Resource {
+        source_id: Option<String>,
         root_id: i64,
         resource_id: i64,
         note: Option<String>,
@@ -412,12 +427,16 @@ struct Resource {
     year: Option<i64>,
     poster: Option<String>,
     backdrop: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server_identity: Option<String>,
 }
 
 const RESOURCE_COLUMNS: &str =
     "SELECT r.id,r.root_id,c.source_id,c.source_kind,c.display_name,r.name,r.relative_path,
        r.parent_path,r.path_key,r.media_kind,r.work_id,w.media_type,w.title,r.season_number,
-       r.episode_number,r.extra_status,r.binding_origin,w.year,w.poster_path,w.backdrop_path
+       r.episode_number,r.extra_status,r.binding_origin,w.year,w.poster_path,w.backdrop_path,
+       (SELECT json_extract(q.value_json,'$') FROM catalog_preferences q
+        WHERE q.key='server_identity:' || c.source_id)
      FROM resources r JOIN catalog_roots c ON c.id=r.root_id LEFT JOIN works w ON w.id=r.work_id
      WHERE r.availability='present'";
 
@@ -432,11 +451,11 @@ pub fn export(root: &Root, timeout: Duration, id: &str, output: &Path) -> Result
         )
     })?;
     let list = load(&tx, id)?.ok_or_else(|| Error::not_found("The playlist does not exist."))?;
-    if list.kind != "custom" || !matches!(list.source_kind.as_str(), "local" | "webdav") {
+    if list.kind != "custom" || !file_source(&list.source_kind) {
         return Err(Error::new(
             "UNSUPPORTED",
             2,
-            "Export supports custom local and WebDAV playlists.",
+            "Export supports custom file-source playlists.",
         ));
     }
     let items = list
@@ -451,10 +470,13 @@ pub fn export(root: &Root, timeout: Duration, id: &str, output: &Path) -> Result
             "An importable playlist needs 1–2000 entries.",
         ));
     }
-    let plan = json!({
+    let mut plan = json!({
         "schemaVersion":1, "kind":"playlist.create", "baseRevision":head,
-        "payload":{"name":list.name,"sourceId":list.source_id,"items":items}
+        "payload":{"name":list.name,"items":items}
     });
+    if list.source_id != CROSS_SOURCE_ID {
+        plan["payload"]["sourceId"] = json!(list.source_id);
+    }
     let mut contents = serde_json::to_vec_pretty(&plan)
         .map_err(|_| Error::integrity("The playlist plan could not be encoded."))?;
     contents.push(b'\n');
@@ -475,7 +497,22 @@ pub fn export(root: &Root, timeout: Duration, id: &str, output: &Path) -> Result
 }
 
 fn export_item(db: &Connection, source: &str, item: &Item) -> Result<Value> {
-    let mut target = if let Some(path) = &item.pinned_path {
+    let display: Value = serde_json::from_str(&item.display)
+        .map_err(|_| Error::integrity("A playlist entry contains invalid display data."))?;
+    let entry_source: Option<EntrySource> = if source == CROSS_SOURCE_ID {
+        Some(
+            serde_json::from_value(display["crossSource"].clone())
+                .map_err(|_| Error::integrity("A cross-source entry is missing its source."))?,
+        )
+    } else {
+        None
+    };
+    let mut target = if let Some((root_id, resource_id)) = entry_source
+        .as_ref()
+        .and_then(|source| source.pinned_root_id.zip(source.pinned_resource_id))
+    {
+        json!({"kind":"resource","rootId":root_id,"resourceId":resource_id})
+    } else if let Some(path) = &item.pinned_path {
         let mut query = db.prepare(&format!(
             "SELECT r.root_id,r.id FROM resources r JOIN catalog_roots c ON c.id=r.root_id
              WHERE c.source_id=? AND r.relative_path=? AND r.availability='present' AND {ROOT_ENABLED}
@@ -522,9 +559,10 @@ fn export_item(db: &Connection, source: &str, item: &Item) -> Result<Value> {
             }
         }
     };
-    let display: Value = serde_json::from_str(&item.display)
-        .map_err(|_| Error::integrity("A playlist entry contains invalid display data."))?;
-    if let Some(note) = display.get("note") {
+    if let Some(source) = entry_source {
+        target["sourceId"] = json!(source.id);
+    }
+    if let Some(note) = display.get("note").filter(|note| !note.is_null()) {
         target["note"] = note.clone();
     }
     if let Some(evidence) = display.get("evidence") {
@@ -605,7 +643,7 @@ fn change_existing(
     compute: impl FnOnce(Snapshot) -> Result<Option<Snapshot>>,
 ) -> Result<Change> {
     let before = load(db, &id)?.ok_or_else(|| Error::not_found("The playlist does not exist."))?;
-    if before.kind != "custom" || !matches!(before.source_kind.as_str(), "local" | "webdav") {
+    if before.kind != "custom" || !file_source(&before.source_kind) {
         return Err(Error::new(
             "READ_ONLY",
             7,
@@ -638,9 +676,21 @@ fn create(db: &Connection, payload: Value, created_at: i64) -> Result<Change> {
     let mut items = Vec::with_capacity(args.items.len());
     let mut selected = Vec::new();
     let mut keys = BTreeSet::new();
+    let cross_source = args.source_id.is_none();
+    let source = |entry: Option<String>| match (&args.source_id, entry) {
+        (Some(source), None) if source != CROSS_SOURCE_ID => Ok(source.clone()),
+        (None, Some(source)) if !source.trim().is_empty() && source != CROSS_SOURCE_ID => {
+            Ok(source)
+        }
+        _ => Err(Error::invalid(
+            "sourceId",
+            "Specify the playlist source or a source for every entry.",
+        )),
+    };
     for (position, entry) in args.items.into_iter().enumerate() {
-        let (versions, pinned, note, evidence) = match entry {
+        let (mut versions, pinned, note, evidence) = match entry {
             Target::Movie {
+                source_id,
                 work_identity,
                 version_resource_id,
                 note,
@@ -648,7 +698,7 @@ fn create(db: &Connection, payload: Value, created_at: i64) -> Result<Change> {
             } => (
                 logical_resources(
                     db,
-                    &args.source_id,
+                    &source(source_id)?,
                     &work_identity,
                     None,
                     version_resource_id,
@@ -658,6 +708,7 @@ fn create(db: &Connection, payload: Value, created_at: i64) -> Result<Change> {
                 evidence,
             ),
             Target::Episode {
+                source_id,
                 work_identity,
                 season,
                 episode,
@@ -674,7 +725,7 @@ fn create(db: &Connection, payload: Value, created_at: i64) -> Result<Change> {
                 (
                     logical_resources(
                         db,
-                        &args.source_id,
+                        &source(source_id)?,
                         &work_identity,
                         Some((season, episode)),
                         version_resource_id,
@@ -685,6 +736,7 @@ fn create(db: &Connection, payload: Value, created_at: i64) -> Result<Change> {
                 )
             }
             Target::Resource {
+                source_id,
                 root_id,
                 resource_id,
                 note,
@@ -693,15 +745,30 @@ fn create(db: &Connection, payload: Value, created_at: i64) -> Result<Change> {
                 let resource = resource(db, resource_id)?.ok_or_else(|| {
                     Error::not_found("A selected resource is missing or unavailable.")
                 })?;
-                if resource.root_id != root_id || resource.source_id != args.source_id {
+                if resource.root_id != root_id || resource.source_id != source(source_id)? {
                     return Err(Error::new("SOURCE_MISMATCH",4,"A selected resource belongs to a different source or root.")
                         .with_details(json!({"resourceId":resource_id,"sourceId":resource.source_id,"rootId":resource.root_id,"position":position})));
                 }
                 (vec![resource], true, note, evidence)
             }
         };
+        if cross_source {
+            versions.retain(|r| matches!(r.kind.as_str(), "video" | "strm"));
+            if versions.is_empty() {
+                return Err(Error::new(
+                    "UNSUPPORTED",
+                    2,
+                    "A cross-source playlist entry needs a video or STRM resource.",
+                )
+                .with_details(json!({"position":position})));
+            }
+        }
         let entry = &versions[0];
-        if !matches!(entry.source_kind.as_str(), "local" | "webdav") {
+        if !file_source(&entry.source_kind)
+            && !(cross_source
+                && matches!(entry.source_kind.as_str(), "jellyfin" | "emby")
+                && entry.server_identity.is_some())
+        {
             return Err(Error::new(
                 "UNSUPPORTED",
                 2,
@@ -710,7 +777,9 @@ fn create(db: &Connection, payload: Value, created_at: i64) -> Result<Change> {
         }
         let logical = entry.work_id.is_some()
             && (entry.movie_main() || entry.season.is_some() && entry.episode.is_some());
-        let key = if logical {
+        let key = if cross_source && pinned {
+            format!("resource:{}:{}", entry.root_id, entry.id)
+        } else if logical {
             format!(
                 "work:{}:{}:{}",
                 entry.work_id.unwrap(),
@@ -720,7 +789,7 @@ fn create(db: &Connection, payload: Value, created_at: i64) -> Result<Change> {
         } else {
             format!("path:{}", entry.path_key)
         };
-        if !keys.insert(key.clone()) {
+        if !keys.insert((entry.source_id.clone(), key.clone())) {
             return Err(
                 Error::invalid("items", "Each playback target may appear only once.")
                     .with_details(json!({"target":key,"position":position})),
@@ -749,12 +818,21 @@ fn create(db: &Connection, payload: Value, created_at: i64) -> Result<Change> {
             .iter()
             .map(|row| json!({"path":row.path,"name":row.name}))
             .collect();
-        let display = json!({
+        let mut display = json!({
             "title":entry.title.as_deref().unwrap_or(&entry.name),"year":entry.year,
             "artwork":entry.backdrop.as_deref().or(entry.poster.as_deref()),
             "artworkTarget":if entry.backdrop.is_some() {"w780"} else {"w342"},
             "note":note,"evidence":evidence
         });
+        if cross_source {
+            display["crossSource"] = json!(EntrySource {
+                id: entry.source_id.clone(),
+                name: entry.source_name.clone(),
+                server_identity: entry.server_identity.clone(),
+                pinned_resource_id: pinned.then_some(entry.id),
+                pinned_root_id: pinned.then_some(entry.root_id),
+            });
+        }
         items.push(Item {
             id: request_id(None)?,
             target: key,
@@ -774,9 +852,17 @@ fn create(db: &Connection, payload: Value, created_at: i64) -> Result<Change> {
     let after = Snapshot {
         id: id.clone(),
         name,
-        source_id: args.source_id,
-        source_kind: first.source_kind.clone(),
-        source_name: first.source_name.clone(),
+        source_id: args.source_id.unwrap_or_else(|| CROSS_SOURCE_ID.to_owned()),
+        source_kind: if cross_source {
+            "local".to_owned()
+        } else {
+            first.source_kind.clone()
+        },
+        source_name: if cross_source {
+            "跨来源".to_owned()
+        } else {
+            first.source_name.clone()
+        },
         kind: "custom".to_owned(),
         server_identity: None,
         remote_id: None,
@@ -793,6 +879,10 @@ fn create(db: &Connection, payload: Value, created_at: i64) -> Result<Change> {
     })
 }
 
+fn file_source(kind: &str) -> bool {
+    matches!(kind, "local" | "webdav") || crate::media_sources::native_kind(kind)
+}
+
 fn logical_resources(
     db: &Connection,
     source: &str,
@@ -807,7 +897,7 @@ fn logical_resources(
         "movie"
     };
     let mut query = db.prepare(&format!(
-        "{RESOURCE_COLUMNS} AND {ROOT_ENABLED} AND c.source_id=?1 AND w.identity_key=?2 AND w.media_type=?3
+        "{RESOURCE_COLUMNS} AND {ROOT_ENABLED} AND {LIBRARY_MEMBERSHIP_ENABLED} AND c.source_id=?1 AND w.identity_key=?2 AND w.media_type=?3
          AND (?4 IS NULL OR (r.season_number=?4 AND r.episode_number=?5))
          AND (?6 IS NULL OR r.id=?6) ORDER BY r.path_key,r.id"
     ))?;
@@ -847,7 +937,9 @@ fn logical_resources(
 fn resource(db: &Connection, id: i64) -> Result<Option<Resource>> {
     let selected = db
         .query_row(
-            &format!("{RESOURCE_COLUMNS} AND {ROOT_ENABLED} AND r.id=?"),
+            &format!(
+                "{RESOURCE_COLUMNS} AND {ROOT_ENABLED} AND {LIBRARY_MEMBERSHIP_ENABLED} AND r.id=?"
+            ),
             [id],
             resource_row,
         )
@@ -877,6 +969,7 @@ fn resource_row(row: &Row<'_>) -> rusqlite::Result<Resource> {
         year: row.get(17)?,
         poster: row.get(18)?,
         backdrop: row.get(19)?,
+        server_identity: row.get(20)?,
     })
 }
 
@@ -1038,10 +1131,19 @@ impl Change {
                 .iter()
                 .filter(|item| !item.excluded)
                 .map(|item| {
-                    json!({
+                    let mut details = json!({
                         "entryId":item.id, "target":item.target, "position":item.position,
                         "pinnedPath":item.pinned_path,"season":item.season,"episode":item.episode,
-                    })
+                    });
+                    if snapshot.source_id == CROSS_SOURCE_ID {
+                        let display: Value =
+                            serde_json::from_str(&item.display).unwrap_or(Value::Null);
+                        details["sourceId"] = display["crossSource"]["id"].clone();
+                        details["pinnedResourceId"] =
+                            display["crossSource"]["pinnedResourceId"].clone();
+                        details["pinnedRootId"] = display["crossSource"]["pinnedRootId"].clone();
+                    }
+                    details
                 })
                 .collect();
             json!({"name":snapshot.name,"sourceId":snapshot.source_id,"itemCount":items.len(),"items":items})

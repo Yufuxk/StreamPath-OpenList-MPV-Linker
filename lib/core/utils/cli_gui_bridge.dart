@@ -23,6 +23,13 @@ final class CliGuiBridge {
             'streampath_cli_config_revision',
             isLeaf: true,
           ),
+      _relationRevision =
+          library.providesSymbol('streampath_cli_relation_revision')
+          ? library.lookupFunction<ffi.Int64 Function(), int Function()>(
+              'streampath_cli_relation_revision',
+              isLeaf: true,
+            )
+          : null,
       _beginConfig = library
           .lookupFunction<ffi.Uint8 Function(), int Function()>(
             'streampath_cli_begin_config',
@@ -37,6 +44,7 @@ final class CliGuiBridge {
   final int Function() _start;
   final int Function() _revision;
   final int Function() _configRevision;
+  final int Function()? _relationRevision;
   final int Function() _beginConfig;
   final void Function() _endConfig;
 
@@ -74,6 +82,7 @@ final class CliGuiBridge {
 
   int get revision => _revision();
   int get configRevision => _configRevision();
+  int get relationRevision => _relationRevision?.call() ?? 0;
   bool beginConfig() => _beginConfig() == 1;
   void endConfig() => _endConfig();
 }

@@ -21,6 +21,11 @@ pub const CONFIG_LIMIT: u64 = 16 * 1024 * 1024;
 pub const ROOT_ENABLED: &str = "NOT EXISTS (SELECT 1 FROM catalog_preferences p
       WHERE p.key IN ('library_enabled:' || c.id,'server_enabled:' || c.source_id)
       AND p.value_json='false')";
+pub const LIBRARY_MEMBERSHIP_ENABLED: &str = "(NOT EXISTS (
+      SELECT 1 FROM server_library_members lm WHERE lm.resource_id=r.id)
+    OR EXISTS (SELECT 1 FROM server_library_members lm WHERE lm.resource_id=r.id
+      AND NOT EXISTS (SELECT 1 FROM catalog_preferences p
+        WHERE p.key='library_enabled:' || lm.root_id AND p.value_json='false')))";
 
 pub const REGISTRY: &[Setting] = &[
     Setting {

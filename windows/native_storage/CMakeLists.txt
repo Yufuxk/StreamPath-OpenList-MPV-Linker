@@ -62,7 +62,7 @@ target_compile_features(streampath_storage PRIVATE cxx_std_17)
 target_compile_definitions(streampath_storage PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 target_compile_options(streampath_storage PRIVATE /W4 /WX /EHsc /utf-8)
 target_include_directories(streampath_storage PRIVATE ${sp_nfs_SOURCE_DIR}/include)
-target_link_libraries(streampath_storage PRIVATE smb2 nfs CURL::libcurl)
+target_link_libraries(streampath_storage PRIVATE smb2 nfs CURL::libcurl ws2_32)
 add_custom_command(TARGET streampath_storage POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:smb2> $<TARGET_FILE_DIR:streampath_storage>
   COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:nfs> $<TARGET_FILE_DIR:streampath_storage>
@@ -71,6 +71,15 @@ install(TARGETS streampath_storage smb2 nfs libcurl_shared RUNTIME DESTINATION "
 install(FILES ${sp_smb2_SOURCE_DIR}/COPYING DESTINATION "${CMAKE_INSTALL_PREFIX}/licenses/libsmb2" COMPONENT Runtime)
 install(FILES ${sp_nfs_SOURCE_DIR}/LICENCE-LGPL-2.1.txt ${sp_nfs_SOURCE_DIR}/LICENCE-BSD.txt DESTINATION "${CMAKE_INSTALL_PREFIX}/licenses/libnfs" COMPONENT Runtime)
 install(FILES ${sp_curl_SOURCE_DIR}/COPYING DESTINATION "${CMAKE_INSTALL_PREFIX}/licenses/libcurl" COMPONENT Runtime)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+  include(InstallRequiredSystemLibraries)
+  list(FILTER CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS INCLUDE REGEX
+    "/(msvcp140|vcruntime140|vcruntime140_1)[.]dll$")
+  install(FILES ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS}
+    DESTINATION "${CMAKE_INSTALL_PREFIX}" CONFIGURATIONS Release COMPONENT Runtime)
+endif()
 
 # 凭据封装不依赖网络存储库。
 add_library(streampath_credentials SHARED credentials.cpp)

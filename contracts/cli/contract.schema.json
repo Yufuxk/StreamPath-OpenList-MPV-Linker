@@ -247,6 +247,9 @@
           "type": "string",
           "minLength": 1
         },
+        "crossSource": {
+          "const": true
+        },
         "kind": {
           "enum": [
             "custom",
@@ -330,6 +333,7 @@
             "items": {
               "type": "array",
               "minItems": 1,
+              "maxItems": 2000,
               "items": {
                 "oneOf": [
                   {
@@ -347,9 +351,25 @@
           },
           "required": [
             "name",
-            "sourceId",
             "items"
-          ]
+          ],
+          "if": {
+            "required": ["sourceId"]
+          },
+          "then": {
+            "properties": {
+              "items": {
+                "items": {"not": {"required": ["sourceId"]}}
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "items": {
+                "items": {"required": ["sourceId"]}
+              }
+            }
+          }
         }
       },
       "required": [
@@ -365,6 +385,10 @@
       "properties": {
         "kind": {
           "const": "episode"
+        },
+        "sourceId": {
+          "type": "string",
+          "minLength": 1
         },
         "workIdentity": {
           "type": "string",
@@ -406,6 +430,10 @@
         "kind": {
           "const": "movie"
         },
+        "sourceId": {
+          "type": "string",
+          "minLength": 1
+        },
         "workIdentity": {
           "type": "string",
           "minLength": 1
@@ -435,6 +463,10 @@
       "properties": {
         "kind": {
           "const": "resource"
+        },
+        "sourceId": {
+          "type": "string",
+          "minLength": 1
         },
         "rootId": {
           "type": "integer",

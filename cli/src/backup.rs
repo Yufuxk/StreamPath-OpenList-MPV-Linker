@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::{
-    config_tx::{has_legacy_secrets, prepare_swap},
+    config_tx::{Document, Swap, has_legacy_secrets, prepare_swap},
     protocol::{Error, Response, Result, request_id},
     store::{CONFIG_LIMIT, Root, catalog_version, config_version, read_bounded, revision},
 };
@@ -21,6 +21,8 @@ const CATALOG_LIMIT: u64 = 16 * 1024 * 1024 * 1024;
 const MANIFEST_LIMIT: u64 = 64 * 1024;
 const CATALOG: &str = "catalog.db";
 const CONFIG: &str = "config.json";
+const MEDIA: &str = "media_sources.json";
+const ARCHIVE_LIMIT: u64 = CATALOG_LIMIT + 2 * CONFIG_LIMIT + MANIFEST_LIMIT + 65536;
 const MANIFEST: &str = "manifest.json";
 
 #[derive(Serialize, Deserialize)]
@@ -33,6 +35,16 @@ struct Manifest {
     config_version: i64,
     catalog: Member,
     configuration: Member,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    media_sources: Option<Member>,
+}
+
+fn scope(has_media_snapshot: bool) -> &'static [&'static str] {
+    if has_media_snapshot {
+        &["filmCatalog", "mainConfig", "mediaSources"]
+    } else {
+        &["filmCatalog", "mainConfig"]
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -94,6 +106,8 @@ fn write_archive(root: &Root, db: &mut Connection, output: &Path) -> Result<Resp
             "Move legacy plaintext credentials to Windows Credential Manager before creating a backup.",
         ));
     }
+    let media = Document::MediaSources.read(root)?;
+    crate::media_sources::decode_document(media.as_deref())?;
     let marker = root.marker()?;
     let id = marker["rootId"]
         .as_str()
@@ -114,13 +128,17 @@ fn write_archive(root: &Root, db: &mut Connection, output: &Path) -> Result<Resp
         ));
     }
     let manifest = Manifest {
-        format_version: 1,
+        format_version: 2,
         root_id: id.to_owned(),
         revision: head,
         catalog_version,
         config_version,
         catalog: member(fs::File::open(&catalog)?)?,
         configuration: member(config.as_slice())?,
+        media_sources: media
+            .as_ref()
+            .map(|raw| member(raw.as_bytes()))
+            .transpose()?,
     };
     let package = scratch.0.join("backup.zip");
     let file = fs::OpenOptions::new()
@@ -136,6 +154,10 @@ fn write_archive(root: &Root, db: &mut Connection, output: &Path) -> Result<Resp
         .map_err(|_| Error::integrity("Could not write the backup manifest."))?;
     backup.start_file(CONFIG, options).map_err(zip_error)?;
     backup.write_all(&config)?;
+    if let Some(raw) = media {
+        backup.start_file(MEDIA, options).map_err(zip_error)?;
+        backup.write_all(raw.as_bytes())?;
+    }
     backup.start_file(CATALOG, options).map_err(zip_error)?;
     std::io::copy(&mut BufReader::new(fs::File::open(catalog)?), &mut backup)?;
     backup.finish().map_err(zip_error)?.sync_all()?;
@@ -144,7 +166,7 @@ fn write_archive(root: &Root, db: &mut Connection, output: &Path) -> Result<Resp
         revision: Some(head),
         ..Response::item(json!({
             "path":crate::store::shown_path(&std::path::absolute(output)?),"rootId":id,"revision":head,
-            "included":["filmCatalog","mainConfig"],"credentialsIncluded":false,
+            "included":scope(true),"credentialsIncluded":false,
         }))
     })
 }
@@ -156,7 +178,7 @@ pub fn verify(path: &Path) -> Result<Response> {
         revision: Some(manifest.revision),
         ..Response::item(json!({
             "verified":true,"revision":manifest.revision,"rootId":manifest.root_id,"catalogVersion":manifest.catalog_version,
-            "configVersion":manifest.config_version,"included":["filmCatalog","mainConfig"],
+            "configVersion":manifest.config_version,"included":scope(manifest.format_version == 2),
         }))
     })
 }
@@ -164,26 +186,14 @@ pub fn verify(path: &Path) -> Result<Response> {
 fn extract(path: &Path, scratch: &Scratch) -> Result<Manifest> {
     let file = fs::File::open(path)?;
     let mut zip = ZipArchive::new(BufReader::new(file)).map_err(zip_error)?;
-    if zip.len() != 3 {
-        return Err(Error::integrity(
-            "The backup must contain three named entries.",
-        ));
-    }
-    for name in [MANIFEST, CONFIG, CATALOG] {
-        let entry = zip.by_name(name).map_err(zip_error)?;
-        if !entry.is_file() || entry.compression() != CompressionMethod::Stored {
-            return Err(Error::integrity(
-                "The backup contains an unexpected entry type.",
-            ));
-        }
-    }
     let mut manifest_bytes = Vec::new();
     bounded(&mut zip, MANIFEST, MANIFEST_LIMIT)?
         .read_to_end(&mut manifest_bytes)
         .map_err(archive_read_error)?;
     let manifest: Manifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|_| Error::integrity("The backup manifest is invalid."))?;
-    if manifest.format_version != 1
+    if !matches!(manifest.format_version, 1 | 2)
+        || manifest.format_version == 1 && manifest.media_sources.is_some()
         || manifest.catalog_version != 20
         || manifest.config_version != 6
     {
@@ -192,6 +202,32 @@ fn extract(path: &Path, scratch: &Scratch) -> Result<Manifest> {
             8,
             "The backup format or data schema is not supported.",
         ));
+    }
+    let mut names = vec![MANIFEST, CONFIG, CATALOG];
+    if manifest.media_sources.is_some() {
+        names.push(MEDIA);
+    }
+    if zip.len() != names.len() {
+        return Err(Error::integrity(
+            "The backup contains an unexpected number of entries.",
+        ));
+    }
+    for name in names {
+        let entry = zip.by_name(name).map_err(zip_error)?;
+        if !entry.is_file() || entry.compression() != CompressionMethod::Stored {
+            return Err(Error::integrity(
+                "The backup contains an unexpected entry type.",
+            ));
+        }
+    }
+    if let Some(expected) = &manifest.media_sources {
+        let mut raw = String::new();
+        bounded(&mut zip, MEDIA, CONFIG_LIMIT)?
+            .read_to_string(&mut raw)
+            .map_err(archive_read_error)?;
+        check_member(expected, member(raw.as_bytes())?)?;
+        crate::media_sources::decode_document(Some(&raw))?;
+        crate::store::create_file(&scratch.0.join(MEDIA), raw.as_bytes())?;
     }
     let mut config = Vec::new();
     bounded(&mut zip, CONFIG, CONFIG_LIMIT)?
@@ -332,6 +368,8 @@ struct RestorePlan {
     base_revision: i64,
     snapshot_revision: i64,
     current_config_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current_media_sha256: Option<String>,
     expires_at: i64,
 }
 
@@ -388,6 +426,13 @@ pub fn plan_restore(
             base_revision,
             snapshot_revision: snapshot.revision,
             current_config_sha256: member(fs::File::open(root.config_path())?)?.sha256,
+            current_media_sha256: if snapshot.format_version == 2 {
+                Some(media_checksum(
+                    Document::MediaSources.read(root)?.as_deref(),
+                )?)
+            } else {
+                None
+            },
             expires_at,
         })
     };
@@ -493,6 +538,19 @@ pub fn apply_plan(
             "The configuration changed after restore was planned.",
         ));
     }
+    let media_before = if let Some(expected) = &plan.current_media_sha256 {
+        let before = Document::MediaSources.read(root)?;
+        if media_checksum(before.as_deref())? != *expected {
+            return Err(Error::new(
+                "CONFLICT",
+                4,
+                "Media sources changed after restore was planned.",
+            ));
+        }
+        before
+    } else {
+        None
+    };
     let scratch = Scratch::beside(&root.control().join("restore"))?;
     let (manifest, actual) = inspect_bundle(&plan.archive, &scratch)?;
     if actual != plan.archive_sha256
@@ -532,7 +590,7 @@ pub fn apply_plan(
         .ok_or_else(|| Error::integrity("The catalog revision is exhausted."))?;
     let result = json!({
         "restoredRevision":manifest.revision,"revision":next,
-        "checkpoint":crate::store::shown_path(&before_archive),"scope":["filmCatalog","mainConfig"]
+        "checkpoint":crate::store::shown_path(&before_archive),"scope":scope(plan.current_media_sha256.is_some())
     });
     let retained_path = crate::store::shown_path(&root.catalog_path());
     stage.execute("ATTACH DATABASE ? AS current_catalog", [&retained_path])?;
@@ -564,7 +622,24 @@ pub fn apply_plan(
     sqlite_integrity(&stage)?;
 
     // 先落盘配置补偿材料，再由 SQLite 原子替换目录库内容。
-    let recovery = prepare_swap(root, &commit, request, &input_hash, old, new)?;
+    let media = if manifest.format_version == 2 {
+        let after = if manifest.media_sources.is_some() {
+            Some(fs::read_to_string(scratch.0.join(MEDIA))?)
+        } else {
+            None
+        };
+        Some(Swap {
+            before: media_before,
+            after,
+        })
+    } else {
+        None
+    };
+    let main = Swap {
+        before: Some(old),
+        after: Some(new),
+    };
+    let recovery = prepare_swap(root, &commit, request, &input_hash, Some(main), media)?;
     let restore = Backup::new(&stage, &mut db)?;
     restore.run_to_completion(128, Duration::from_millis(2), None)?;
     drop(restore);
@@ -600,14 +675,14 @@ fn restore_preview(
         ..Response::item(json!({
             "planId":id,"kind":"backup.restore","requiresConfirmation":true,"confirmationDigest":confirm,
             "archive":crate::store::shown_path(&plan.archive),"sourceRevision":plan.snapshot_revision,
-            "scope":["filmCatalog","mainConfig"],"expiresAtEpochSeconds":plan.expires_at,
+            "scope":scope(plan.current_media_sha256.is_some()),"expiresAtEpochSeconds":plan.expires_at,
         }))
     }
 }
 
 fn inspect_bundle(archive: &Path, scratch: &Scratch) -> Result<(Manifest, String)> {
     let source = fs::File::open(archive)?;
-    if source.metadata()?.len() > CATALOG_LIMIT + CONFIG_LIMIT + MANIFEST_LIMIT + 65536 {
+    if source.metadata()?.len() > ARCHIVE_LIMIT {
         return Err(Error::invalid(
             "file",
             "The archive is larger than the supported backup size.",
@@ -618,10 +693,8 @@ fn inspect_bundle(archive: &Path, scratch: &Scratch) -> Result<(Manifest, String
         .write(true)
         .create_new(true)
         .open(&staged)?;
-    let mut source = source.take(CATALOG_LIMIT + CONFIG_LIMIT + MANIFEST_LIMIT + 65537);
-    if std::io::copy(&mut source, &mut target)?
-        > CATALOG_LIMIT + CONFIG_LIMIT + MANIFEST_LIMIT + 65536
-    {
+    let mut source = source.take(ARCHIVE_LIMIT + 1);
+    if std::io::copy(&mut source, &mut target)? > ARCHIVE_LIMIT {
         return Err(Error::invalid(
             "file",
             "The source archive grew outside the backup size limit.",
@@ -630,6 +703,12 @@ fn inspect_bundle(archive: &Path, scratch: &Scratch) -> Result<(Manifest, String
     drop(target);
     let digest = member(fs::File::open(&staged)?)?.sha256;
     Ok((extract(&staged, scratch)?, digest))
+}
+
+fn media_checksum(raw: Option<&str>) -> Result<String> {
+    raw.map(|raw| member(raw.as_bytes()).map(|entry| entry.sha256))
+        .transpose()
+        .map(Option::unwrap_or_default)
 }
 
 fn load_plan(db: &Connection, id: &str) -> Result<Option<(String, Option<i64>)>> {

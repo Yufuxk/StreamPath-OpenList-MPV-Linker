@@ -169,7 +169,7 @@ pub fn apply(root: &Root, timeout: Duration, id: &str, request: &str) -> Result<
         root,
         timeout,
         request,
-        &plan.kind,
+        (config_tx::Document::Main, &plan.kind),
         &descriptor,
         Some(Approval {
             id,

@@ -769,6 +769,7 @@ const filmCatalogTranslations = <String, List<String>>{
     'Exact match (entire name)',
   ],
   "播放列表": ["播放清單", "プレイリスト", "Playlists"],
+  '跨来源': ['跨來源', '複数ソース', 'Multiple sources'],
   '全部播放': ['全部播放', '全再生', 'Play all'],
   '随机播放': ['隨機播放', 'シャッフル再生', 'Shuffle play'],
   '循环播放': ['循環播放', 'リストをリピート', 'Loop playlist'],

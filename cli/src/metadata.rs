@@ -390,7 +390,8 @@ fn verify(db: &Connection, draft: &Draft) -> Result<()> {
             )
             .with_details(json!({"resourceId":binding.resource_id,"sourceId":source})));
         }
-        if !matches!(kind.as_str(), "local" | "webdav") {
+        if !matches!(kind.as_str(), "local" | "webdav") && !crate::media_sources::native_kind(&kind)
+        {
             return Err(Error::new(
                 "READ_ONLY",
                 7,

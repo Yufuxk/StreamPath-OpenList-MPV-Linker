@@ -1,6 +1,7 @@
 ﻿param(
     [string]$OutputDirectory,
     [string]$CargoTargetDirectory,
+    [string]$NativeStorageDirectory,
     [string]$Version,
     [switch]$PromptForVersion,
     [switch]$ZipOnly,
@@ -35,6 +36,37 @@ if (Test-Path -LiteralPath $OutputDirectory) {
 if ($CargoTargetDirectory) {
     $CargoTargetDirectory = [IO.Path]::GetFullPath($CargoTargetDirectory)
 }
+$NativeFiles = @(
+    'streampath_storage.dll', 'smb2.dll', 'libnfs.dll', 'libcurl.dll',
+    'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'
+)
+$NativeLicenses = @('libsmb2/COPYING', 'libnfs/LICENCE-LGPL-2.1.txt',
+    'libnfs/LICENCE-BSD.txt', 'libcurl/COPYING')
+$RequiredNativeArtifacts = $NativeFiles + ($NativeLicenses | ForEach-Object { "licenses/$_" })
+if (-not $NativeStorageDirectory) {
+    $DesktopRelease = Join-Path $ProjectRoot 'build/windows/x64/runner/Release'
+    $Missing = $RequiredNativeArtifacts | Where-Object {
+        -not (Test-Path -LiteralPath (Join-Path $DesktopRelease $_) -PathType Leaf)
+    }
+    if (-not $Missing) {
+        $NativeStorageDirectory = $DesktopRelease
+    } else {
+        $BuildRoot = if ($CargoTargetDirectory) { $CargoTargetDirectory } else { Join-Path $CliRoot 'target' }
+        $NativeBuild = Join-Path $BuildRoot 'native-storage-windows-x64'
+        $NativeStorageDirectory = Join-Path $NativeBuild 'install'
+        cmake -S (Join-Path $ProjectRoot 'windows/native_storage') -B $NativeBuild -A x64 "-DCMAKE_INSTALL_PREFIX=$NativeStorageDirectory" | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'Native storage configuration failed.' }
+        cmake --build $NativeBuild --config Release | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'Native storage Release build failed.' }
+        cmake --install $NativeBuild --config Release | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'Native storage install failed.' }
+    }
+}
+foreach ($Name in $RequiredNativeArtifacts) {
+    if (-not (Test-Path -LiteralPath (Join-Path $NativeStorageDirectory $Name) -PathType Leaf)) {
+        throw "Missing native storage dependency $Name. Use a complete Windows Release output with -NativeStorageDirectory."
+    }
+}
 
 $PreviousVersion = $env:STREAMPATH_CLI_VERSION
 $PreviousTarget = $env:CARGO_TARGET_DIR
@@ -67,6 +99,14 @@ try {
     $null = New-Item -ItemType Directory -Path $Docs, $Licenses
     foreach ($Name in @('stream-path.exe', 'spc.exe', 'streampath_cli.dll')) {
         Copy-Item -LiteralPath (Join-Path $Built $Name) -Destination $Payload
+    }
+    foreach ($Name in $NativeFiles) {
+        Copy-Item -LiteralPath (Join-Path $NativeStorageDirectory $Name) -Destination $Payload
+    }
+    foreach ($Name in $NativeLicenses) {
+        $Destination = Join-Path $Licenses $Name
+        $null = New-Item -ItemType Directory -Force -Path (Split-Path $Destination -Parent)
+        Copy-Item -LiteralPath (Join-Path $NativeStorageDirectory "licenses/$Name") -Destination $Destination
     }
     Copy-Item -Path (Join-Path $ProjectRoot 'docs/cli/*.md') -Destination $Docs
     Copy-Item -LiteralPath (Join-Path $ProjectRoot 'contracts/cli/contract.schema.json') -Destination $Docs
@@ -120,6 +160,26 @@ try {
                 ForEach-Object { $Refs[$_] } | Sort-Object -Unique)
         }
     }
+    $StorageRef = "streampath-storage@$Version"
+    $Components += @{ type = 'library'; name = 'streampath_storage'; version = $Version; 'bom-ref' = $StorageRef }
+    $NativeRefs = foreach ($Dependency in @(
+        @{ name = 'libsmb2'; version = '6.2'; repository = 'https://github.com/sahlberg/libsmb2' },
+        @{ name = 'libnfs'; version = '6.0.2'; repository = 'https://github.com/sahlberg/libnfs' },
+        @{ name = 'libcurl'; version = '8.22.0'; repository = 'https://curl.se/' }
+    )) {
+        $Ref = "$($Dependency.name)@$($Dependency.version)"
+        $Components += @{ type = 'library'; name = $Dependency.name; version = $Dependency.version; 'bom-ref' = $Ref
+            externalReferences = @(@{ type = 'website'; url = $Dependency.repository }) }
+        $Ref
+    }
+    foreach ($Name in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+        $Runtime = Get-Item -LiteralPath (Join-Path $Payload $Name)
+        $Ref = "$Name@$($Runtime.VersionInfo.FileVersion)"
+        $NativeRefs += $Ref
+        $Components += @{ type = 'library'; name = $Name; version = $Runtime.VersionInfo.FileVersion; 'bom-ref' = $Ref }
+    }
+    ($Graph | Where-Object { $_.ref -eq $AppRef }).dependsOn += $StorageRef
+    $Graph += @{ ref = $StorageRef; dependsOn = @($NativeRefs) }
     @{
         bomFormat = 'CycloneDX'; specVersion = '1.5'; version = 1
         metadata = @{ component = @{ type = 'application'; name = $Package.name; version = $Version; 'bom-ref' = $AppRef } }

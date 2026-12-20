@@ -60,9 +60,38 @@ if (Test-Path -LiteralPath $AssetPath) { throw "Release asset already exists: $A
 Initialize-StreamPathReleaseDirectory -Path $OutputDirectory -ProjectRoot $ProjectRoot
 & (Join-Path $PSScriptRoot 'build.ps1') -Mode release -SkipPackage -Version $Options.Version.Name -BuildNumber $Options.Version.Build -SkipAnalyze:$SkipAnalyze
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-& $Compiler @CliDefine "/DSourceDir=$Source" "/DOutputDir=$OutputDirectory" "/DOutputName=$([IO.Path]::GetFileNameWithoutExtension($AssetName))" "/DAppVersion=$($Options.Version.Name)" "/DDisplayVersion=$($Options.Version.Display)" "/DWindowsVersion=$($Options.Version.Windows)" (Join-Path $PSScriptRoot 'installer\StreamPath.iss')
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-Repair-StreamPathReleaseIntegrity -Path $AssetPath
+$ManifestPath = $null
+try {
+    if ($CliPayloadDirectory) {
+        $ManifestPath = Join-Path $OutputDirectory ('.program-manifest-' + [guid]::NewGuid().ToString('N') + '.json')
+        $Manifest = Get-Content -LiteralPath (Join-Path $Source 'streampath-release.json') -Raw -Encoding utf8 | ConvertFrom-Json
+        $CliBinaries = @('stream-path.exe', 'spc.exe', 'streampath_cli.dll')
+        $Manifest.files = @($Manifest.files | Where-Object { $_.path.Split('/')[0] -notin ($CliBinaries + @('cli')) })
+        $CliFiles = @(foreach ($Name in $CliBinaries + @('dependencies.json', 'sbom.cdx.json')) {
+            Get-Item -LiteralPath (Join-Path $CliPayloadDirectory $Name)
+        })
+        $CliFiles += @(foreach ($Folder in 'docs', 'licenses') {
+            Get-ChildItem -LiteralPath (Join-Path $CliPayloadDirectory $Folder) -Recurse -File
+        })
+        $Manifest.files += @(foreach ($File in $CliFiles) {
+            $Name = $File.FullName.Substring($CliPayloadDirectory.TrimEnd('\').Length + 1).Replace('\', '/')
+            if ($Name -notin $CliBinaries) { $Name = "cli/$Name" }
+            [ordered]@{
+                path = $Name
+                size = $File.Length
+                sha256 = (Get-FileHash -LiteralPath $File.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+        })
+        [IO.File]::WriteAllText($ManifestPath, ($Manifest | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+        $CliDefine += "/DProgramManifest=$ManifestPath"
+    }
+    & $Compiler @CliDefine "/DSourceDir=$Source" "/DOutputDir=$OutputDirectory" "/DOutputName=$([IO.Path]::GetFileNameWithoutExtension($AssetName))" "/DAppVersion=$($Options.Version.Name)" "/DDisplayVersion=$($Options.Version.Display)" "/DWindowsVersion=$($Options.Version.Windows)" (Join-Path $PSScriptRoot 'installer\StreamPath.iss')
+    if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed (exit code $LASTEXITCODE)." }
+} finally {
+    if ($ManifestPath -and (Test-Path -LiteralPath $ManifestPath)) {
+        Remove-Item -LiteralPath $ManifestPath
+    }
+}
 Write-StreamPathReleaseMetadata $OutputDirectory $Options $AssetPath 'installed'
 Write-Host "Installer: $AssetPath" -ForegroundColor Green
 Write-Host 'Upload the installer and StreamPath.release.json to the same GitHub Release.'

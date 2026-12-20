@@ -526,7 +526,7 @@ impl Binding {
             &format!("SELECT c.id,c.source_id,c.media_type,r.path_key,r.name,w.id,w.identity_key,r.binding_version,
                  r.binding_origin,r.episode_mapping_origin,r.review_required,r.season_number,r.episode_number,
                  r.extra_status,r.extra_origin FROM resources r JOIN catalog_roots c ON c.id=r.root_id JOIN works w ON w.id=r.work_id
-                 WHERE r.id=? AND c.source_kind IN ('local','webdav') AND r.availability='present' AND ({ROOT_ENABLED})"),
+                 WHERE r.id=? AND c.source_kind IN ('local','webdav','smb','ftp','nfs') AND r.availability='present' AND ({ROOT_ENABLED})"),
             [id], |row| Ok(Self {
                 resource_id:id,root_id:row.get(0)?,source_id:row.get(1)?,root_mode:row.get(2)?,
                 path_key:row.get(3)?,name:row.get(4)?,work_id:row.get(5)?,work_identity:row.get(6)?,

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use clap::Args;
@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::{
     protocol::{Error, Response, Result},
-    store::{ROOT_ENABLED, Root, revision},
+    store::{LIBRARY_MEMBERSHIP_ENABLED, ROOT_ENABLED, Root, create_file, revision, shown_path},
 };
 
 const PLAYLIST_COLUMNS: &[(&str, &str)] = &[
@@ -24,6 +24,13 @@ const PLAYLIST_ENTRY_COLUMNS: &[(&str, &str)] = &[
     ("season", "Season"),
     ("episode", "Episode"),
     ("versionCount", "Versions"),
+    ("entryId", "Entry ID"),
+];
+const PLAYLIST_LIVE_COLUMNS: &[(&str, &str)] = &[
+    ("position", "Position"),
+    ("title", "Title"),
+    ("sourceId", "Source"),
+    ("liveStatus", "Live availability"),
     ("entryId", "Entry ID"),
 ];
 const WORK_COLUMNS: &[(&str, &str)] = &[
@@ -200,14 +207,21 @@ pub fn playlists(
         "SELECT p.id,p.name,p.source_id,p.source_name,p.kind,
          (SELECT COUNT(*) FROM film_playlist_items i WHERE i.playlist_id=p.id AND i.excluded=0)
          FROM film_playlists p
-         WHERE (?1 IS NULL OR p.source_id=?1) AND p.id>?2
+         WHERE (?1 IS NULL OR p.source_id=?1 OR (p.source_id=?4 AND EXISTS (
+           SELECT 1 FROM film_playlist_items i WHERE i.playlist_id=p.id AND i.excluded=0
+             AND json_extract(i.display_json,'$.crossSource.id')=?1))) AND p.id>?2
            AND NOT EXISTS (SELECT 1 FROM catalog_preferences q
              WHERE q.key='server_enabled:' || p.source_id AND q.value_json='false')
          ORDER BY p.id LIMIT ?3",
     )?;
     let rows = query
         .query_map(
-            params![source, page.after_text()?, page.limit()],
+            params![
+                source,
+                page.after_text()?,
+                page.limit(),
+                crate::playlist::CROSS_SOURCE_ID
+            ],
             playlist_header,
         )?
         .collect::<rusqlite::Result<_>>()?;
@@ -216,14 +230,25 @@ pub fn playlists(
 
 fn playlist_header(row: &Row<'_>) -> rusqlite::Result<Value> {
     let kind: String = row.get(4)?;
-    Ok(json!({
+    let source: String = row.get(2)?;
+    let mut header = json!({
         "id":row.get::<_, String>(0)?, "name":row.get::<_, String>(1)?,
-        "sourceId":row.get::<_, String>(2)?, "sourceName":row.get::<_, String>(3)?,
+        "sourceId":source, "sourceName":row.get::<_, String>(3)?,
         "kind":kind, "readOnly":kind=="server", "itemCount":row.get::<_, i64>(5)?,
-    }))
+    });
+    if source == crate::playlist::CROSS_SOURCE_ID {
+        header["crossSource"] = json!(true);
+    }
+    Ok(header)
 }
 
-pub fn playlist(root: &Root, timeout: Duration, id: &str, page: &PageArgs) -> Result<Response> {
+pub fn playlist(
+    root: &Root,
+    timeout: Duration,
+    id: &str,
+    page: &PageArgs,
+    live: bool,
+) -> Result<Response> {
     let mut db = root.catalog(timeout)?;
     let db = db.transaction()?;
     let page = Page::start(root, &db, "playlist get", json!({"id":id}), page)?;
@@ -239,7 +264,11 @@ pub fn playlist(root: &Root, timeout: Duration, id: &str, page: &PageArgs) -> Re
         .ok_or_else(|| Error::not_found("The playlist does not exist."))?;
     let mut query = db.prepare(
         "SELECT i.id,i.position,i.target_key,w.identity_key,i.season_number,i.episode_number,
-           json_extract(i.display_json,'$.title'),json_array_length(i.versions_json),i.pinned_path
+           json_extract(i.display_json,'$.title'),json_array_length(i.versions_json),i.pinned_path,
+           json_extract(i.display_json,'$.crossSource.id'),
+           json_extract(i.display_json,'$.crossSource.name'),
+           json_extract(i.display_json,'$.crossSource.pinnedRootId'),
+           json_extract(i.display_json,'$.crossSource.pinnedResourceId')
          FROM film_playlist_items i LEFT JOIN works w ON w.id=i.work_id
          WHERE i.playlist_id=?1 AND i.excluded=0
            AND (i.position>?2 OR (i.position=?2 AND i.id>?3))
@@ -263,19 +292,38 @@ pub fn playlist(root: &Root, timeout: Duration, id: &str, page: &PageArgs) -> Re
         .query_map(params![id, position, entry, page.limit()], |row| {
             let id: String = row.get(0)?;
             let position: i64 = row.get(1)?;
-            Ok(json!({
+            let mut details = json!({
                 "entryId":id,"position":position,"workIdentity":row.get::<_,Option<String>>(3)?,
                 "season":row.get::<_,Option<i64>>(4)?,"episode":row.get::<_,Option<i64>>(5)?,
                 "title":row.get::<_,Option<String>>(6)?,"versionCount":row.get::<_,i64>(7)?,
                 "target":row.get::<_,String>(2)?,"pinnedPath":row.get::<_,Option<String>>(8)?,
                 "cursorKey":[position,id]
-            }))
+            });
+            if let Some(source) = row.get::<_, Option<String>>(9)? {
+                details["sourceId"] = json!(source);
+                details["sourceName"] = json!(row.get::<_, Option<String>>(10)?);
+                details["pinnedRootId"] = json!(row.get::<_, Option<i64>>(11)?);
+                details["pinnedResourceId"] = json!(row.get::<_, Option<i64>>(12)?);
+            }
+            Ok(details)
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut result = page.finish(rows, "cursorKey", PLAYLIST_ENTRY_COLUMNS)?;
     result.data["playlist"] = header;
+    if live {
+        result.data["liveProbe"] = json!(true);
+        result.columns = PLAYLIST_LIVE_COLUMNS;
+    }
+    let mut probe = live
+        .then(|| crate::availability::Probe::new(root, timeout))
+        .transpose()?;
     if let Some(items) = result.data["items"].as_array_mut() {
         for item in items {
+            if let Some(probe) = &mut probe {
+                let observed = crate::availability::playlist_entry(&db, probe, id, item)?;
+                item["liveStatus"] = observed["status"].clone();
+                item["liveAvailability"] = observed;
+            }
             item.as_object_mut()
                 .expect("Playlist entries are built as objects.")
                 .remove("cursorKey");
@@ -361,16 +409,76 @@ pub fn relations(
         json!({"identity":identity}),
         args,
     )?;
-    let mut query = db.prepare(
-        "SELECT neighbor,w.title,type,auto_override,reversed FROM (
+    let choices = |mapping: &str| {
+        format!(
+        "NOT EXISTS (SELECT 1 FROM film_discovery_choices ch
+         WHERE ch.provider={mapping}.provider AND (
+           (ch.identity={mapping}.identity AND ch.external_id={mapping}.external_id AND ch.accepted=0)
+           OR (ch.identity={mapping}.identity AND ch.scope_key={mapping}.scope_key
+               AND ch.external_id<>{mapping}.external_id AND ch.accepted=1)
+           OR (ch.external_id={mapping}.external_id AND ch.identity<>{mapping}.identity AND ch.accepted=1)
+         ))"
+    )
+    };
+    let verified = |work: &str| {
+        format!(
+            "EXISTS (SELECT 1 FROM resources r JOIN catalog_roots c ON c.id=r.root_id
+         WHERE r.work_id={work}.id AND r.availability='present' AND r.review_required=0
+         AND ({ROOT_ENABLED}) AND {LIBRARY_MEMBERSHIP_ENABLED})"
+        )
+    };
+    // 与详情的作品脉络采用相同的映射、年份、人工覆盖和冲突规则。
+    let mut query = db.prepare(&format!(
+        "WITH candidates AS (
+           SELECT c.*,b.identity AS neighbor,
+                  a.year AS anchor_year,b.year AS neighbor_year,1 AS outgoing
+           FROM film_discovery_mappings a
+           JOIN film_discovery_claims c ON c.provider=a.provider AND c.owner=a.external_id
+           JOIN film_discovery_mappings b ON b.provider=c.provider AND b.external_id=c.target
+           WHERE a.identity=?1 AND b.identity>?2
+             AND a.verified=1 AND b.verified=1 AND a.scope_key='wholeWork' AND b.scope_key='wholeWork'
+             AND {a_choice} AND {b_choice}
+           UNION ALL
+           SELECT c.*,a.identity,b.year,a.year,0
+           FROM film_discovery_mappings b
+           JOIN film_discovery_claims c ON c.provider=b.provider AND c.target=b.external_id
+           JOIN film_discovery_mappings a ON a.provider=c.provider AND a.external_id=c.owner
+           WHERE b.identity=?1 AND a.identity>?2
+             AND a.verified=1 AND b.verified=1 AND a.scope_key='wholeWork' AND b.scope_key='wholeWork'
+             AND {a_choice} AND {b_choice}
+         ), directed AS (
+           SELECT d.neighbor, w.title, CASE WHEN d.outgoing=1 THEN
+             CASE d.fact WHEN 'spinOff' THEN 'sideStory' ELSE d.fact END
+           ELSE CASE d.fact WHEN 'sequel' THEN 'prequel' WHEN 'prequel' THEN 'sequel'
+             WHEN 'spinOff' THEN 'mainStory' WHEN 'sideStory' THEN 'mainStory'
+             WHEN 'mainStory' THEN 'sideStory' WHEN 'summary' THEN 'original'
+             WHEN 'original' THEN 'summary' ELSE d.fact END END AS kind
+           FROM candidates d
+           JOIN film_discovery_entities e ON e.provider=d.provider AND e.external_id=d.owner
+           JOIN works aw ON aw.identity_key=?1 JOIN works w ON w.identity_key=d.neighbor
+           WHERE d.neighbor<>?1 AND d.fact NOT IN ('membership','unknown','sequence') AND d.qualified<>1
+             AND (d.anchor_year IS NULL OR aw.year IS NULL OR ABS(d.anchor_year-aw.year)<=1)
+             AND (d.neighbor_year IS NULL OR w.year IS NULL OR ABS(d.neighbor_year-w.year)<=1)
+             AND {anchor_available} AND {target_available}
+             AND NOT EXISTS (SELECT 1 FROM film_relation_rejections r
+                 WHERE r.first_identity=MIN(?1,d.neighbor) AND r.second_identity=MAX(?1,d.neighbor))
+         ), manual AS (
            SELECT second_identity AS neighbor,type,auto_override,0 AS reversed FROM film_relation_edges
            WHERE first_identity=?1 AND second_identity>?2
            UNION ALL
            SELECT first_identity,type,auto_override,1 FROM film_relation_edges
            WHERE second_identity=?1 AND first_identity>?2
-         ) AS edges LEFT JOIN works w ON w.identity_key=edges.neighbor
-         ORDER BY neighbor LIMIT ?3"
-    )?;
+         )
+         SELECT m.neighbor,w.title,m.type,m.auto_override,m.reversed,0 AS automatic
+         FROM manual m LEFT JOIN works w ON w.identity_key=m.neighbor
+         UNION ALL
+         SELECT d.neighbor,d.title,MIN(d.kind),0,0,1 FROM directed d
+         WHERE NOT EXISTS (SELECT 1 FROM manual m WHERE m.neighbor=d.neighbor)
+         GROUP BY d.neighbor,d.title HAVING COUNT(DISTINCT d.kind)=1
+         ORDER BY neighbor LIMIT ?3",
+         a_choice=choices("a"), b_choice=choices("b"),
+         anchor_available=verified("aw"), target_available=verified("w"),
+    ))?;
     let rows = query
         .query_map(params![identity, page.after_text()?, page.limit()], |row| {
             let kind: String = row.get(2)?;
@@ -389,14 +497,14 @@ pub fn relations(
             };
             Ok(
                 json!({"identity":row.get::<_,String>(0)?, "title":row.get::<_,Option<String>>(1)?,
-            "kind":kind, "autoOverride":row.get::<_,bool>(3)?}),
+            "kind":kind, "autoOverride":row.get::<_,bool>(3)?, "automatic":row.get::<_,bool>(5)?}),
             )
         })?
         .collect::<rusqlite::Result<_>>()?;
     page.finish(rows, "identity", RELATION_COLUMNS)
 }
 
-fn work_id(db: &Connection, identity: &str) -> Result<i64> {
+pub fn work_id(db: &Connection, identity: &str) -> Result<i64> {
     db.query_row(
         "SELECT id FROM works WHERE identity_key=?",
         [identity],
@@ -492,6 +600,111 @@ pub fn work(root: &Root, timeout: Duration, identity: &str) -> Result<Response> 
     Ok(Response {
         revision: revision(&db)?,
         ..Response::item(data)
+    })
+}
+
+pub fn audit(
+    root: &Root,
+    timeout: Duration,
+    source: Option<&str>,
+    root_id: Option<i64>,
+    (all, live): (bool, bool),
+    args: &PageArgs,
+) -> Result<Response> {
+    let mut db = root.catalog(timeout)?;
+    let db = db.transaction()?;
+    let page = Page::start(
+        root,
+        &db,
+        "library audit",
+        json!({"sourceId":source,"rootId":root_id,"all":all,"live":live}),
+        args,
+    )?;
+    let mut query = db.prepare(&format!(
+        "SELECT r.id,c.source_id,c.id,w.identity_key,r.season_number,r.episode_number,
+                CASE WHEN NOT ({ROOT_ENABLED}) THEN 'disabled' ELSE r.availability END
+         FROM resources r JOIN catalog_roots c ON c.id=r.root_id LEFT JOIN works w ON w.id=r.work_id
+         WHERE r.id>?1 AND (?2 IS NULL OR c.source_id=?2) AND (?3 IS NULL OR c.id=?3)
+           AND (?4 OR r.availability!='present' OR NOT ({ROOT_ENABLED})) ORDER BY r.id LIMIT ?5"
+    ))?;
+    let items = query.query_map(params![page.after_id()?,source,root_id,all || live,page.limit()], |r| Ok(json!({
+        "resourceId":r.get::<_,i64>(0)?,"sourceId":r.get::<_,String>(1)?,"rootId":r.get::<_,i64>(2)?,
+        "workIdentity":r.get::<_,Option<String>>(3)?,"season":r.get::<_,Option<i64>>(4)?,
+        "episode":r.get::<_,Option<i64>>(5)?,"catalogAvailability":r.get::<_,String>(6)?,
+    })))?.collect::<rusqlite::Result<_>>()?;
+    let mut response = page.finish(
+        items,
+        "resourceId",
+        &[
+            ("resourceId", "Resource"),
+            ("sourceId", "Source"),
+            ("workIdentity", "Work"),
+            ("catalogAvailability", "Catalog availability"),
+        ],
+    )?;
+    response.data["liveProbe"] = json!(live);
+    if live {
+        let mut probe = crate::availability::Probe::new(root, timeout)?;
+        let items = response.data["items"]
+            .as_array_mut()
+            .expect("Audit rows are an array");
+        for item in items {
+            let id = item["resourceId"]
+                .as_i64()
+                .expect("Audit rows identify their resource");
+            let observed = probe.resource(&db, id)?;
+            item["liveStatus"] = observed["status"].clone();
+            item["liveAvailability"] = observed;
+        }
+        response.columns = &[
+            ("resourceId", "Resource"),
+            ("sourceId", "Source"),
+            ("catalogAvailability", "Catalog availability"),
+            ("liveStatus", "Live availability"),
+        ];
+    }
+    Ok(response)
+}
+
+pub fn export(
+    root: &Root,
+    timeout: Duration,
+    source: Option<&str>,
+    root_id: Option<i64>,
+    file: &Path,
+) -> Result<Response> {
+    let mut db = root.catalog(timeout)?;
+    let db = db.transaction()?;
+    let head = revision(&db)?;
+    let items = {
+        let mut query = db.prepare(&format!(
+            "SELECT w.id,w.identity_key,w.media_type,w.title,w.original_title,w.year,w.metadata_origin,
+                    json_group_array(DISTINCT c.source_id) AS sources
+             FROM works w JOIN resources r ON r.work_id=w.id JOIN catalog_roots c ON c.id=r.root_id
+             WHERE r.availability='present' AND {ROOT_ENABLED} AND (?1 IS NULL OR c.source_id=?1)
+               AND (?2 IS NULL OR c.id=?2) GROUP BY w.id ORDER BY w.id"
+        ))?;
+        query
+            .query_map(params![source, root_id], |r| {
+                Ok((work_record(r)?, r.get::<_, String>(7)?))
+            })?
+            .map(|row| {
+                let (mut item, sources) = row?;
+                item["sourceIds"] = serde_json::from_str(&sources)
+                    .map_err(|_| Error::integrity("The inventory has invalid source IDs."))?;
+                Ok(item)
+            })
+            .collect::<Result<Vec<_>>>()?
+    };
+    db.commit()?;
+    let count = items.len();
+    let mut bytes = serde_json::to_vec(&json!({"schemaVersion":1,"revision":head,"sourceId":source,"rootId":root_id,"items":items}))
+        .map_err(|_| Error::integrity("The catalog inventory could not be encoded."))?;
+    bytes.push(b'\n');
+    create_file(file, &bytes)?;
+    Ok(Response {
+        revision: head,
+        ..Response::item(json!({"file":shown_path(file),"itemCount":count}))
     })
 }
 

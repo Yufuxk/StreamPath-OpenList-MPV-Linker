@@ -13,8 +13,10 @@ use url::Url;
 
 use crate::{
     config_tx::{self, Edit},
+    media_server::{Account, StateField},
+    media_sources,
     protocol::{Error, Response, Result, request_id},
-    store::{Root, revision, shown_path},
+    store::{LIBRARY_MEMBERSHIP_ENABLED, ROOT_ENABLED, Root, revision, shown_path},
     webdav::Webdav,
 };
 
@@ -69,19 +71,186 @@ pub struct Spec {
 }
 
 pub fn list(root: &Root) -> Result<Response> {
-    Ok(Response::rows(
-        json!({"items":entries(&root.read_config()?)?}),
-        SOURCE_COLUMNS,
-    ))
+    let mut sources = entries(&root.read_config()?)?;
+    sources.extend(media_sources::entries(root)?);
+    Ok(Response::rows(json!({"items":sources}), SOURCE_COLUMNS))
 }
 
 pub fn get(root: &Root, id: &str) -> Result<Response> {
-    Ok(Response::item(find(&root.read_config()?, id)?))
+    Ok(Response::item(find_configured(
+        root,
+        &root.read_config()?,
+        id,
+    )?))
+}
+
+pub fn capabilities(root: &Root, id: &str) -> Result<Response> {
+    let source = find_configured(root, &root.read_config()?, id)?;
+    let kind = source["kind"]
+        .as_str()
+        .ok_or_else(|| Error::integrity("The source has no kind."))?;
+    let server = media_sources::server_kind(kind);
+    Ok(Response::item(json!({
+        "sourceId":id,"kind":kind,"enabled":source["enabled"],"test":true,
+        "editConnection":true,"listServerLibraries":server,
+        "accountState":server, "syncServerCatalog":server,
+        "addScanRoot":!server,"scan":!server,"scrape":!server,"editResourceBinding":!server,
+    })))
+}
+
+pub fn libraries(root: &Root, timeout: Duration, id: &str) -> Result<Response> {
+    let source = find_configured(root, &root.read_config()?, id)?;
+    if !source["kind"]
+        .as_str()
+        .is_some_and(media_sources::server_kind)
+    {
+        return Err(Error::new(
+            "UNSUPPORTED",
+            2,
+            "Select a Jellyfin or Emby source.",
+        ));
+    }
+    let items = crate::media_server::views(&source, timeout)?;
+    Ok(Response::rows(
+        json!({"items":items}),
+        &[("id", "ID"), ("name", "Name"), ("collectionType", "Type")],
+    ))
+}
+
+pub fn account_state(
+    root: &Root,
+    timeout: Duration,
+    id: &str,
+    resource: i64,
+    update: Option<(StateField, bool, bool)>,
+) -> Result<Response> {
+    let source = find_configured(root, &root.read_config()?, id)?;
+    if !source["kind"]
+        .as_str()
+        .is_some_and(media_sources::server_kind)
+    {
+        return Err(Error::new(
+            "UNSUPPORTED",
+            2,
+            "Select a Jellyfin or Emby source.",
+        ));
+    }
+    if source["enabled"] == false {
+        return Err(Error::new(
+            "SOURCE_DISABLED",
+            4,
+            "The media server source is disabled.",
+        ));
+    }
+    let account = Account::connect(&source, timeout)?;
+    let item = {
+        let mut db = root.catalog(timeout)?;
+        let db = db.transaction()?;
+        let identity = db
+            .query_row(
+                "SELECT json_extract(value_json,'$') FROM catalog_preferences WHERE key=?",
+                [format!("server_identity:{id}")],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        if identity.is_none() || identity != account.identity() {
+            return Err(Error::new(
+                "CONFLICT",
+                4,
+                "The current account does not match the synced media server catalog.",
+            ));
+        }
+        let mut query = db.prepare(&format!(
+            "SELECT DISTINCT si.item_id FROM server_items si
+             JOIN resources r ON r.id=si.resource_id JOIN catalog_roots c ON c.id=r.root_id
+             WHERE r.id=? AND c.source_id=? AND si.source_id=c.source_id
+             AND r.availability='present' AND {ROOT_ENABLED}
+             AND {LIBRARY_MEMBERSHIP_ENABLED}
+             ORDER BY si.item_id LIMIT 2",
+        ))?;
+        let items = query
+            .query_map(params![resource, id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let item = match items.as_slice() {
+            [item] => item.clone(),
+            [] => {
+                return Err(Error::not_found(
+                    "The resource is unavailable in this media server catalog.",
+                ));
+            }
+            _ => {
+                return Err(Error::new(
+                    "CONFLICT",
+                    4,
+                    "The resource resolves to multiple server items.",
+                ));
+            }
+        };
+        if let Some((field, _, false)) = update {
+            let path = match field {
+                StateField::Watched => "$.watched",
+                StateField::Favorite => "$.favorite",
+            };
+            let pending: bool = db.query_row(
+                "SELECT EXISTS (SELECT 1 FROM server_sync_pending
+                 WHERE source_id=? AND account=? AND item_id=?
+                 AND json_type(state_json, ?) IS NOT NULL)",
+                params![id, identity, item, path],
+                |row| row.get(0),
+            )?;
+            if pending {
+                return Err(Error::busy(
+                    "The desktop has a queued update for this account item.",
+                ));
+            }
+        }
+        item
+    };
+    let before = account.state(&item)?;
+    let mut report = json!({
+        "sourceId":id, "resourceId":resource, "state":before.report()
+    });
+    if let Some((field, value, dry_run)) = update {
+        let changed = before.get(field) != value;
+        report["wouldChange"] = json!(changed);
+        report["dryRun"] = json!(dry_run);
+        if changed && !dry_run {
+            let unknown = |error: Error| {
+                Error::new(
+                    "REMOTE_STATE_UNKNOWN",
+                    6,
+                    "Read the current account state to verify the outcome of the server write.",
+                )
+                .with_details(json!({"sourceId":id,"resourceId":resource,"cause":error.code}))
+            };
+            account.set_state(&item, field, value).map_err(|error| {
+                if error.code == "NETWORK_ERROR" {
+                    unknown(error)
+                } else {
+                    error
+                }
+            })?;
+            let after = account.state(&item).map_err(unknown)?;
+            if after.get(field) != value {
+                return Err(Error::new(
+                    "CONFLICT",
+                    4,
+                    "The server did not report the requested account state.",
+                )
+                .with_details(
+                    json!({"sourceId":id,"resourceId":resource,"state":after.report()}),
+                ));
+            }
+            report["previous"] = before.report();
+            report["state"] = after.report();
+        }
+    }
+    Ok(Response::item(report))
 }
 
 pub fn check(root: &Root, timeout: Duration, id: &str) -> Result<Response> {
     let config = root.read_config()?;
-    let source = find(&config, id)?;
+    let source = find_configured(root, &config, id)?;
     let kind = source["kind"]
         .as_str()
         .ok_or_else(|| Error::integrity("The source has no kind."))?;
@@ -91,8 +260,25 @@ pub fn check(root: &Root, timeout: Duration, id: &str) -> Result<Response> {
             .ok_or_else(|| Error::integrity("The local source has no path."))?;
         let _ = fs::read_dir(path)?.next().transpose()?;
         None
-    } else {
+    } else if kind == "webdav" {
         Some(webdav(&config, id, timeout)?.list("")?.len())
+    } else if media_sources::server_kind(kind) {
+        Some(crate::media_server::views(&source, timeout)?.len())
+    } else {
+        #[cfg(windows)]
+        {
+            Some(
+                crate::native_storage::Storage::open(&source)?
+                    .list("")?
+                    .len(),
+            )
+        }
+        #[cfg(not(windows))]
+        return Err(Error::new(
+            "UNSUPPORTED",
+            2,
+            "Native storage is available on Windows only.",
+        ));
     };
     Ok(Response::item(
         json!({"id":id,"status":"accessible","kind":kind,"entries":count}),
@@ -262,13 +448,20 @@ pub fn add_root(
     let name = nonempty(name, "name")?;
     let (_owner, mut db) = root.writable_catalog(timeout)?;
     let config = root.read_config()?;
-    let source = find(&config, id)?;
+    let source = find_configured(root, &config, id)?;
     if source["enabled"] != true {
         return Err(Error::new("CONFLICT", 4, "The source is disabled."));
     }
     let source_kind = source["kind"]
         .as_str()
         .ok_or_else(|| Error::integrity("The source has no kind."))?;
+    if media_sources::server_kind(source_kind) {
+        return Err(Error::new(
+            "UNSUPPORTED",
+            2,
+            "Use the media server's library views instead of a file scan root.",
+        ));
+    }
     let path = logical_path(path)?;
     let key = if source_kind == "local" {
         path.to_lowercase()
@@ -477,6 +670,17 @@ pub fn find(config: &Value, id: &str) -> Result<Value> {
         .into_iter()
         .find(|source| source["id"] == id)
         .ok_or_else(|| Error::not_found("The source does not exist."))
+}
+
+pub fn find_configured(root: &Root, config: &Value, id: &str) -> Result<Value> {
+    match find(config, id) {
+        Ok(source) => Ok(source),
+        Err(error) if error.code == "NOT_FOUND" => media_sources::entries(root)?
+            .into_iter()
+            .find(|source| source["id"] == id)
+            .ok_or(error),
+        Err(error) => Err(error),
+    }
 }
 
 pub fn utc_millis() -> Result<i64> {

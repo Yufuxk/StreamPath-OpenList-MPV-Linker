@@ -28,6 +28,18 @@ Set<String>? activeFilmRelationSources(
             connection.id,
       };
 
+Set<String> crossLibraryFilmRelationSources(
+  AppState? app,
+  FilmCatalogController catalog,
+) {
+  final active = activeFilmRelationSources(app);
+  if (active == null) return const {};
+  if (catalog.sourceId case final id?) return active.difference({id});
+  return active.difference(
+    activeFilmRelationSources(app, mainLibrary: catalog.mainLibrary)!,
+  );
+}
+
 class FilmRelationData extends StatelessWidget {
   const FilmRelationData({
     super.key,
@@ -37,6 +49,7 @@ class FilmRelationData extends StatelessWidget {
     this.seriesId,
     this.preview = false,
     this.directOnly = false,
+    this.includeCrossLibraryManual = false,
     this.hold,
   });
 
@@ -44,6 +57,7 @@ class FilmRelationData extends StatelessWidget {
   final String anchor;
   final String? seriesId;
   final bool preview, directOnly;
+  final bool includeCrossLibraryManual;
   final ValueListenable<bool>? hold;
   final Widget Function(FilmRelationSnapshot?, bool, VoidCallback) builder;
 
@@ -52,12 +66,18 @@ class FilmRelationData extends StatelessWidget {
     final sources = context.select<AppState?, Set<String>?>(
       (app) => activeFilmRelationSources(app, mainLibrary: catalog.mainLibrary),
     );
+    final crossLibrarySources = includeCrossLibraryManual
+        ? context.select<AppState?, Set<String>>(
+            (app) => crossLibraryFilmRelationSources(app, catalog),
+          )
+        : const <String>{};
     return _FilmRelationLoader(
       key: ObjectKey(catalog),
       catalog: catalog,
       anchor: anchor,
       seriesId: seriesId,
       sources: sources,
+      crossLibrarySources: crossLibrarySources,
       enabled: !StreamPathTransitionScope.of(context),
       preview: preview,
       directOnly: directOnly,
@@ -74,6 +94,7 @@ class _FilmRelationLoader extends StatefulWidget {
     required this.anchor,
     required this.seriesId,
     required this.sources,
+    required this.crossLibrarySources,
     required this.enabled,
     required this.preview,
     required this.directOnly,
@@ -85,6 +106,7 @@ class _FilmRelationLoader extends StatefulWidget {
   final String anchor;
   final String? seriesId;
   final Set<String>? sources;
+  final Set<String> crossLibrarySources;
   final bool enabled, preview, directOnly;
   final ValueListenable<bool>? hold;
   final Widget Function(FilmRelationSnapshot?, bool, VoidCallback) builder;
@@ -123,6 +145,7 @@ class _FilmRelationLoaderState extends State<_FilmRelationLoader> {
     if (oldWidget.anchor != widget.anchor ||
         oldWidget.seriesId != widget.seriesId ||
         oldWidget.directOnly != widget.directOnly ||
+        !setEquals(oldWidget.crossLibrarySources, widget.crossLibrarySources) ||
         !setEquals(oldWidget.sources, widget.sources)) {
       _snapshot = null;
       _failed = false;
@@ -166,6 +189,7 @@ class _FilmRelationLoaderState extends State<_FilmRelationLoader> {
         seriesId: widget.seriesId,
         preview: widget.preview,
         directOnly: widget.directOnly,
+        crossLibrarySources: widget.crossLibrarySources,
       );
       if (mounted && revision == _revision) {
         setState(() {

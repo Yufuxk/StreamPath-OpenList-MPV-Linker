@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
+    media_sources,
     protocol::{Error, Response, Result, request_id},
     scan_history::{self, BATCH, BATCH_KIND, Batch, Delta, FileState, KIND, Progress, RootState},
     source::{self, direct_commit, direct_replay},
@@ -128,11 +129,12 @@ fn run_batches(
         timeout,
     } = request;
     let mut live = RootState::read(db, id)?;
-    if !matches!(live.kind.as_str(), "local" | "webdav") {
+    if !matches!(live.kind.as_str(), "local" | "webdav") && !media_sources::native_kind(&live.kind)
+    {
         return Err(Error::new(
             "UNSUPPORTED",
             2,
-            "The independent scanner supports local and WebDAV sources.",
+            "Select a file-based catalog root. Media server libraries use their directory sync.",
         ));
     }
     if !live.enabled || live.status == "running" {
@@ -149,7 +151,7 @@ fn run_batches(
         ));
     }
     let config = root.read_config()?;
-    let configured = source::find(&config, &live.source)?;
+    let configured = source::find_configured(root, &config, &live.source)?;
     if configured["enabled"] != true {
         return Err(Error::new("CONFLICT", 4, "The media source is disabled."));
     }
@@ -185,12 +187,27 @@ fn run_batches(
             task.check()?;
             list_local(&configured, child)
         })?
-    } else {
+    } else if live.kind == "webdav" {
         let dav = source::webdav(&config, &live.source, timeout)?;
         discover(&live.path, &live.name, &exclusions, false, |child| {
             task.check()?;
             dav.list(child)
         })?
+    } else {
+        #[cfg(windows)]
+        {
+            let storage = crate::native_storage::Storage::open(&configured)?;
+            discover(&live.path, &live.name, &exclusions, false, |child| {
+                task.check()?;
+                storage.list(child)
+            })?
+        }
+        #[cfg(not(windows))]
+        return Err(Error::new(
+            "UNSUPPORTED",
+            2,
+            "Native storage is available on Windows only.",
+        ));
     };
     let mut inventory = Sha256::new();
     inventory.update(
@@ -220,7 +237,7 @@ fn run_batches(
             .is_gui_owned()
             .then(crate::gui_bridge::config_guard)
             .transpose()?;
-        if source::find(&root.read_config()?, &live.source)? != configured {
+        if source::find_configured(root, &root.read_config()?, &live.source)? != configured {
             return Err(Error::new(
                 "CONFLICT",
                 4,
@@ -528,7 +545,7 @@ fn excludes(name: &str, exclusions: &DirectoryExclusions) -> bool {
     )
 }
 
-fn linked(metadata: &fs::Metadata) -> bool {
+pub(crate) fn linked(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

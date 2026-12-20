@@ -4,6 +4,7 @@ import '../../features/video_cache/video_cache_source.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/errors/app_exception.dart';
+import '../../data/local/film_catalog_store.dart';
 import '../../data/models/media_library_item.dart';
 import '../../data/models/media_source.dart';
 import '../../data/models/film_catalog_item.dart';
@@ -118,6 +119,7 @@ class FilmLibraryShellState extends State<FilmLibraryShell> {
       directorySource: cached ?? native ?? server,
       playbackOnly: true,
       onFilmSourceBoundary: _confirmSourceBoundary,
+      onCrossSourcePlaylistBoundary: _advanceCrossSourcePlaylist,
     );
   }
 
@@ -308,17 +310,25 @@ class FilmLibraryShellState extends State<FilmLibraryShell> {
     int index, {
     bool loop = false,
   }) async {
+    showPlaybackRequestNotice(context);
+    await _playPlaylistEntry(snapshot, index, loop: loop);
+  }
+
+  Future<void> _playPlaylistEntry(
+    FilmPlaylistSnapshot snapshot,
+    int index, {
+    required bool loop,
+  }) async {
     final entry = snapshot.entries[index];
     var resource = entry.resource;
     if (resource == null) return;
-    showPlaybackRequestNotice(context);
+    final sourceId = resource.sourceId;
     final app = context.read<AppState>();
     if (entry.pinnedPath == null) {
       for (final version in entry.queueItem.versions) {
-        if (await app.cachedTarget(snapshot.playlist.sourceId, version.path) !=
-            null) {
+        if (await app.cachedTarget(sourceId, version.path) != null) {
           resource = await (await app.getFilmCatalogStore()).resourceAt(
-            snapshot.playlist.sourceId,
+            sourceId,
             version.path,
           );
           break;
@@ -327,10 +337,40 @@ class FilmLibraryShellState extends State<FilmLibraryShell> {
     }
     if (resource == null || !mounted) return;
     await app.initializeFilmPlayback();
+    if (!mounted) return;
     await _withHost(
       resource.playbackItem,
       (host) => host.playFilmPlaylist(snapshot, index, loop: loop),
     );
+  }
+
+  Future<void> _advanceCrossSourcePlaylist(PlaybackHistory history) async {
+    final store = await context.read<AppState>().getFilmCatalogStore();
+    try {
+      final snapshot = (await store.playlistSnapshot(
+        history.filmPlaylistId!,
+      )).inEntryOrder(history.crossSourcePlaylistOrder);
+      final currentId = history.filmPlaylistEntryIds.single;
+      final current = snapshot.entries.indexWhere(
+        (entry) => entry.id == currentId,
+      );
+      final originalOrder = history.crossSourcePlaylistOrder;
+      final remaining = originalOrder
+          .skip(originalOrder.indexOf(currentId) + 1)
+          .toSet();
+      final next = current >= 0
+          ? snapshot.nextAvailableIndex(current, loop: history.playlistLoop)
+          : snapshot.entries.indexWhere(
+              (entry) =>
+                  entry.available &&
+                  (history.playlistLoop || remaining.contains(entry.id)),
+            );
+      if (mounted && next >= 0) {
+        await _playPlaylistEntry(snapshot, next, loop: history.playlistLoop);
+      }
+    } on FilmCatalogException catch (error) {
+      if (error.code != 'playlistMissing') rethrow;
+    }
   }
 
   Future<void> continuePlaying(MediaLibraryRecord record) {

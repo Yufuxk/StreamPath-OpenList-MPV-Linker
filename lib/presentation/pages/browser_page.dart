@@ -77,6 +77,7 @@ import '../widgets/iso_subtitle_dialog.dart';
 import '../../domain/repositories/media_directory_source.dart';
 import '../controllers/directory_browser_controller.dart';
 import '../controllers/directory_scroll_state.dart';
+import '../controllers/film_catalog_controller.dart' show filmCatalogErrorText;
 import '../presenters/playback_session_presenter.dart';
 import '../state/app_state.dart';
 import '../widgets/clipboard_history_menu.dart';
@@ -111,6 +112,7 @@ class BrowserPage extends StatefulWidget {
     this.webDavSource,
     this.directorySource,
     this.onFilmSourceBoundary,
+    this.onCrossSourcePlaylistBoundary,
   });
 
   final LocalRootConfig? localRoot;
@@ -125,6 +127,7 @@ class BrowserPage extends StatefulWidget {
   final WebDAVService? webDavSource;
   final MediaDirectorySource? directorySource;
   final Future<String?> Function(MediaLibraryItem)? onFilmSourceBoundary;
+  final Future<void> Function(PlaybackHistory)? onCrossSourcePlaylistBoundary;
 
   @override
   BrowserPageState createState() => BrowserPageState();
@@ -997,8 +1000,11 @@ class BrowserPageState extends State<BrowserPage> {
     bool explicit = false,
   }) async {
     final history = session.history;
+    final crossSource = history.crossSourcePlaylistOrder.isNotEmpty;
     if (history.filmNextItem == null ||
-        widget.onFilmSourceBoundary == null ||
+        (crossSource
+            ? widget.onCrossSourcePlaylistBoundary == null
+            : widget.onFilmSourceBoundary == null) ||
         !history.filmBoundaryReady ||
         !explicit && history.filmBoundaryPrompted ||
         !_filmBoundaryTasks.add(history.sessionId)) {
@@ -1019,6 +1025,17 @@ class BrowserPageState extends State<BrowserPage> {
         clearIpcPipeName: true,
       );
       await _historyStore.upsert(session.history);
+      if (crossSource) {
+        final removed = await _removePlaybackSession(
+          session,
+          terminateProcess: false,
+          completed: true,
+        );
+        if (mounted && removed) {
+          await widget.onCrossSourcePlaylistBoundary!(history);
+        }
+        return;
+      }
       final successor = await widget.onFilmSourceBoundary!(
         history.filmNextItem!,
       );
@@ -2151,7 +2168,7 @@ class BrowserPageState extends State<BrowserPage> {
     }
 
     final plan = ImplicitVideoPlan(
-      loop: history.playlistLoop,
+      loop: history.playlistLoop && history.crossSourcePlaylistOrder.isEmpty,
       completed: history.filmNextItem == null
           ? null
           : () async {
@@ -3736,9 +3753,10 @@ class BrowserPageState extends State<BrowserPage> {
     FilmPlaylistSnapshot snapshot,
     int index, {
     bool loop = false,
+    PlaybackHistory? resumeHistory,
   }) async {
     await _sessionsLoaded;
-    if (!mounted || snapshot.playlist.sourceId != _sourceId) return;
+    if (!mounted) return;
     try {
       if (!p
           .basename(
@@ -3755,13 +3773,35 @@ class BrowserPageState extends State<BrowserPage> {
         throw AppException.config('自定义播放列表需要 MPV 播放器');
       }
       if (snapshot.entries.isEmpty) throw AppException.config('播放列表为空');
-      if (!snapshot.entries[index].available) {
+      final entry = snapshot.entries[index];
+      final source = entry.sourceId ?? snapshot.playlist.sourceId;
+      if (source != _sourceId || !entry.available) {
         throw AppException.config('播放列表条目不可用，请检查来源或资源');
       }
-      if (_playbackSessions
-              .where((s) => s.history.sourceId == _sourceId)
-              .length >=
-          _historyStore.maxSessionsPerSource) {
+      final app = context.read<AppState>();
+      final crossSource = snapshot.playlist.crossSource;
+      List<String> crossSourceOrder = const [];
+      MediaLibraryItem? crossSourceNext;
+      if (crossSource) {
+        final store = await app.getFilmCatalogStore();
+        if (entry.sourceServerIdentity !=
+            await store.preference('server_identity:$source')) {
+          throw AppException.config('播放列表条目不可用，请检查来源或资源');
+        }
+        if (!mounted) return;
+        final next = snapshot.nextAvailableIndex(index, loop: loop);
+        if (next >= 0) {
+          crossSourceNext = snapshot.entries[next].resource!.playbackItem;
+        }
+        crossSourceOrder = snapshot.entries.map((item) => item.id).toList();
+        snapshot = FilmPlaylistSnapshot(snapshot.playlist, [entry]);
+        index = 0;
+      }
+      if (resumeHistory == null &&
+          _playbackSessions
+                  .where((s) => s.history.sourceId == _sourceId)
+                  .length >=
+              _historyStore.maxSessionsPerSource) {
         throw AppException.config('播放位置已占满');
       }
       final item = snapshot.queueItems[index];
@@ -3770,18 +3810,20 @@ class BrowserPageState extends State<BrowserPage> {
       final parent = p.posix
           .dirname(version.path)
           .replaceFirst(RegExp(r'^\.$'), '');
-      await context.read<AppState>().withMediaPlaybackPriority(
+      await app.withMediaPlaybackPriority(
         () => _playImplicitVideo(
           [],
           version.path,
           parent,
           [],
-          null,
-          null,
+          resumeHistory?.sessionId,
+          resumeHistory == null ? null : _sessionById(resumeHistory.sessionId),
           VideoPlaybackScope.directory,
           playlistSnapshot: snapshot,
           playlistIndex: index,
           playlistLoop: loop,
+          crossSourcePlaylistOrder: crossSourceOrder,
+          crossSourceNextItem: crossSourceNext,
         ),
       );
     } on AppException catch (error) {
@@ -3795,6 +3837,26 @@ class BrowserPageState extends State<BrowserPage> {
   ) async {
     try {
       final store = await context.read<AppState>().getFilmCatalogStore();
+      if (history.crossSourcePlaylistOrder.isNotEmpty) {
+        final snapshot = (await store.playlistSnapshot(
+          history.filmPlaylistId!,
+        )).inEntryOrder(history.crossSourcePlaylistOrder);
+        final entryId = history.filmPlaylistEntryIds[index];
+        final current = snapshot.entries.indexWhere(
+          (entry) => entry.id == entryId,
+        );
+        if (!mounted) return;
+        if (current < 0) {
+          throw AppException.config('播放列表条目不可用，请检查来源或资源');
+        }
+        await playFilmPlaylist(
+          snapshot,
+          current,
+          loop: history.playlistLoop,
+          resumeHistory: history,
+        );
+        return;
+      }
       final resources = await store.resources(
         sourceId: _sourceId,
         enabledOnly: true,
@@ -3862,6 +3924,8 @@ class BrowserPageState extends State<BrowserPage> {
       );
     } on AppException catch (error) {
       if (mounted) _showLibraryError(error.message);
+    } on FilmCatalogException catch (error) {
+      if (mounted) _showLibraryError(filmCatalogErrorText(error.code));
     }
   }
 
@@ -3877,6 +3941,8 @@ class BrowserPageState extends State<BrowserPage> {
     PlaybackHistory? playlistHistory,
     int? playlistIndex,
     bool playlistLoop = false,
+    List<String> crossSourcePlaylistOrder = const [],
+    MediaLibraryItem? crossSourceNextItem,
     FilmPlaybackContext? filmVersionContext,
     FilmResource? mappedEpisode,
     bool movie = false,
@@ -3898,7 +3964,8 @@ class BrowserPageState extends State<BrowserPage> {
     final custom = playlistSnapshot != null || playlistHistory != null;
     final versionContext =
         filmVersionContext ?? playlistHistory?.filmVersionContext;
-    MediaLibraryItem? filmNextItem = playlistHistory?.filmNextItem;
+    MediaLibraryItem? filmNextItem =
+        crossSourceNextItem ?? playlistHistory?.filmNextItem;
     final cachedStart =
         await app.cachedTarget(sourceId, targetPath, notifyInvalid: true) !=
         null;
@@ -4165,6 +4232,7 @@ class BrowserPageState extends State<BrowserPage> {
           playlistSnapshot?.entries.map((e) => e.id).toList() ??
           playlistHistory?.filmPlaylistEntryIds ??
           const [],
+      crossSourcePlaylistOrder: crossSourcePlaylistOrder,
       playlistLoop: playlistLoop,
       videoPlaylistMode: VideoPlaylistMode.implicit,
       playbackScope: scope,
@@ -4225,8 +4293,8 @@ class BrowserPageState extends State<BrowserPage> {
     }
 
     final plan = ImplicitVideoPlan(
-      loop: playlistLoop,
-      completed: versionContext == null || filmNextItem == null
+      loop: playlistLoop && crossSourcePlaylistOrder.isEmpty,
+      completed: filmNextItem == null
           ? null
           : () async {
               await histories.updateSession(

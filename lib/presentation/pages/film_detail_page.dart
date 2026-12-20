@@ -869,6 +869,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
         contentBuilder: (_) => FilmRelationCanvasPage(
           catalog: widget.catalog,
           initialIdentity: work.identity,
+          includeCrossLibraryManual: true,
           sidebarInset: WindowTitleBar.compactSidebarWidth,
           onOpenItem: widget.onOpenItem,
           onContinueSelected: widget.onContinueSelected,

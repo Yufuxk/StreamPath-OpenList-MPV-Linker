@@ -765,12 +765,11 @@ void main() {
     );
     await tester.ensureVisible(find.text('Add to selected scope'));
     await tester.tap(find.text('Add to selected scope'));
+    final saved = AppLocalizations(AppLanguage.english).text('已保存，重新启动播放器后生效。');
     await pumpUntil(
       tester,
-      () => File(
-        p.join(temp.path, 'mpv.conf'),
-      ).readAsStringSync().contains('glsl-shader='),
-      reason: 'Shader reference should save.',
+      () => find.text(saved).evaluate().isNotEmpty,
+      reason: 'Shader save and history reload should complete.',
     );
     expect(
       File(p.join(temp.path, 'mpv.conf')).readAsStringSync(),

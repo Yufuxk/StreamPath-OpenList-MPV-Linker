@@ -91,6 +91,43 @@ void main() {
     return (await store.works(type: type, rootId: rootId)).single;
   }
 
+  test('详情跨库范围只读取人工关系和系列里的可用作品', () async {
+    final anchor = await add('Anchor', 101);
+    final related = await add('Related', 102, source: 'local:b');
+    final grouped = await add('Grouped', 103, source: 'local:b');
+    await add('Unrelated', 104, source: 'local:b');
+    await store.saveFilmRelations(
+      anchor.identity,
+      edges: [
+        _edge(related, FilmRelationType.prequel, newSeries: 'Series'),
+        _edge(grouped, FilmRelationType.sideStory),
+      ],
+      members: [],
+    );
+    expect(
+      await store.crossLibraryManualRelationSources(anchor.identity, {
+        'local:b',
+      }),
+      {related.id: 'local:b', grouped.id: 'local:b'},
+    );
+    expect(
+      await store.crossLibraryManualRelationSources(anchor.identity, {
+        'local:a',
+      }),
+      isEmpty,
+    );
+    final relatedRoot = (await store.resources(
+      workId: related.id,
+    )).single.rootId;
+    await store.setRootEnabled(relatedRoot, false);
+    expect(
+      await store.crossLibraryManualRelationSources(anchor.identity, {
+        'local:b',
+      }),
+      {grouped.id: 'local:b'},
+    );
+  });
+
   test('只信任明确的电影合集与已确认绑定，按来源解析和稳定排序', () async {
     final dated = await add(
       'Dated',

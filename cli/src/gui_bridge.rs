@@ -29,6 +29,7 @@ static GUI_ROOT: OnceLock<Root> = OnceLock::new();
 static STARTED: AtomicBool = AtomicBool::new(false);
 static REVISION: AtomicI64 = AtomicI64::new(0);
 static CONFIG_REVISION: AtomicI64 = AtomicI64::new(0);
+static RELATION_REVISION: AtomicI64 = AtomicI64::new(0);
 static CONFIG_BUSY: AtomicBool = AtomicBool::new(false);
 static TASK_BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -70,6 +71,15 @@ pub enum Action {
         draft: String,
     },
     MetadataPlan {
+        draft: String,
+    },
+    RelationPlan {
+        draft: String,
+    },
+    FavoritePlan {
+        draft: String,
+    },
+    CollectionPlan {
         draft: String,
     },
     Backup {
@@ -277,7 +287,7 @@ fn handle(root: &Root, request: Request) -> Reply {
             Action::Apply { plan, .. } => {
                 matches!(
                     edit_kind.as_deref(),
-                    Some("source.update" | "source.revert")
+                    Some("source.create" | "source.update" | "source.revert")
                 ) || settings::get(root, timeout, &request_id(Some(plan))?)?.is_some()
             }
             _ => false,
@@ -308,6 +318,15 @@ fn handle(root: &Root, request: Request) -> Reply {
             }
             Action::MetadataPlan { draft } => {
                 history::make(root, timeout, draft.as_bytes(), false, "metadata")?
+            }
+            Action::RelationPlan { draft } => {
+                history::make(root, timeout, draft.as_bytes(), false, "relation")?
+            }
+            Action::FavoritePlan { draft } => {
+                history::make(root, timeout, draft.as_bytes(), false, "favorite")?
+            }
+            Action::CollectionPlan { draft } => {
+                history::make(root, timeout, draft.as_bytes(), false, "collection")?
             }
             Action::ConfigPlan { draft } => settings::make(root, timeout, draft.as_bytes(), false)?,
             Action::Backup { file } => {
@@ -345,6 +364,9 @@ fn handle(root: &Root, request: Request) -> Reply {
         {
             if config_change {
                 CONFIG_REVISION.fetch_max(revision, Ordering::Release);
+            }
+            if response.data["relationChanged"] == true {
+                RELATION_REVISION.fetch_max(revision, Ordering::Release);
             }
             REVISION.fetch_max(revision, Ordering::Release);
         }
@@ -471,6 +493,11 @@ pub extern "C" fn streampath_cli_revision() -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn streampath_cli_config_revision() -> i64 {
     CONFIG_REVISION.load(Ordering::Acquire)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn streampath_cli_relation_revision() -> i64 {
+    RELATION_REVISION.load(Ordering::Acquire)
 }
 
 #[unsafe(no_mangle)]

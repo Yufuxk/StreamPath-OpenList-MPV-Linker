@@ -3,6 +3,8 @@ import 'film_catalog_item.dart';
 import 'media_source.dart';
 import 'video_queue.dart';
 
+const crossSourcePlaylistId = 'streampath:cross-source';
+
 class FilmPlaylist {
   FilmPlaylist.fromRow(Map<String, Object?> row)
     : id = row['id'] as String,
@@ -17,6 +19,7 @@ class FilmPlaylist {
       artworkTarget = row['artwork_target'] as String? ?? 'w342',
       artworkSensitive = row['artwork_sensitive'] == 1,
       artworkPath = row['artwork_path'] as String?,
+      artworkSourceId = row['artwork_source_id'] as String?,
       artworkWorkId = row['artwork_work_id'] as int?,
       count = row['member_count'] as int? ?? 0;
   final String id, name, sourceId, sourceName;
@@ -28,8 +31,10 @@ class FilmPlaylist {
   final String artworkTarget;
   final bool artworkSensitive;
   final String? artworkPath;
+  final String? artworkSourceId;
   final int? artworkWorkId;
   final int count;
+  bool get crossSource => sourceId == crossSourcePlaylistId;
 }
 
 /// 作品范围跟随新集；资源与已有列表只加入当前所选内容。
@@ -78,6 +83,14 @@ class FilmPlaylistEntry {
   final String? pinnedPath, serverItemId;
   final List<VideoQueueVersion> versions;
   final Map<String, dynamic> display;
+  Map<String, dynamic>? get _crossSource =>
+      display['crossSource'] as Map<String, dynamic>?;
+  String? get sourceId => _crossSource?['id'] as String?;
+  String? get sourceName => _crossSource?['name'] as String?;
+  String? get sourceServerIdentity =>
+      _crossSource?['serverIdentity'] as String?;
+  int? get pinnedResourceId => _crossSource?['pinnedResourceId'] as int?;
+  int? get pinnedRootId => _crossSource?['pinnedRootId'] as int?;
   bool available = false;
   FilmResource? resource;
   List<VideoQueueVersion>? currentVersions;
@@ -98,4 +111,19 @@ class FilmPlaylistSnapshot {
   final List<FilmPlaylistEntry> entries;
   List<VideoQueueItem> get queueItems =>
       entries.map((e) => e.queueItem).toList();
+
+  FilmPlaylistSnapshot inEntryOrder(List<String> ids) {
+    final byId = {for (final entry in entries) entry.id: entry};
+    return FilmPlaylistSnapshot(playlist, [for (final id in ids) ?byId[id]]);
+  }
+
+  int nextAvailableIndex(int current, {required bool loop}) {
+    for (var step = 1; step <= entries.length; step++) {
+      final next = current + step;
+      if (next >= entries.length && !loop) break;
+      final index = next % entries.length;
+      if (entries[index].available) return index;
+    }
+    return -1;
+  }
 }

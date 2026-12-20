@@ -376,7 +376,7 @@ class StreamPathConfigStore {
     }
   }
 
-  Future<T> _coordinateConfig<T>(Future<T> Function() operation) async {
+  Future<T> coordinateCliConfig<T>(Future<T> Function() operation) async {
     final bridge = CliDataLease.bridge;
     if (bridge == null) return operation();
     final wait = Stopwatch()..start();
@@ -403,7 +403,7 @@ class StreamPathConfigStore {
     if (bridge == null || bridge.configRevision <= _cliConfigRevision) {
       return null;
     }
-    return _coordinateConfig(() async {
+    return coordinateCliConfig(() async {
       final revision = bridge.configRevision;
       if (revision <= _cliConfigRevision) return null;
       final config = await _readConfigFile(_configFile, migrate: false);
@@ -424,7 +424,7 @@ class StreamPathConfigStore {
 
   Future<void> save(StreamPathConfig config, {StreamPathConfig? base}) {
     final expected = base ?? _cached;
-    return _coordinateConfig(() async {
+    return coordinateCliConfig(() async {
       _checkConfigRevision(expected);
       await _save(config);
     });
@@ -581,7 +581,7 @@ class StreamPathConfigStore {
 
   Future<void> resetToDefaults() {
     final expected = _cached;
-    return _coordinateConfig(() async {
+    return coordinateCliConfig(() async {
       _checkConfigRevision(expected);
       await _resetToDefaults();
     });

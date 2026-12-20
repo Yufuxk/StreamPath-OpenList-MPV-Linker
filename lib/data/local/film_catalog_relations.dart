@@ -25,6 +25,35 @@ const _relationSchema = [
 ];
 
 extension FilmCatalogRelations on FilmCatalogStore {
+  Future<Map<int, String>> crossLibraryManualRelationSources(
+    String anchor,
+    Set<String> sourceIds,
+  ) async {
+    if (sourceIds.isEmpty) return const {};
+    final rows = await _readDb.rawQuery(
+      '''WITH related(identity) AS (
+      SELECT second_identity FROM film_relation_edges WHERE first_identity=?1
+      UNION SELECT first_identity FROM film_relation_edges WHERE second_identity=?1
+      UNION SELECT peer.work_identity FROM film_series_members member
+      JOIN film_series series ON series.id=member.series_id
+      JOIN film_series_members peer ON peer.series_id=series.id AND peer.excluded=0
+      WHERE member.work_identity=?1 AND member.excluded=0 AND peer.work_identity<>?1
+    )
+    SELECT w.id,MIN(c.source_id) AS source_id FROM related
+    JOIN works w ON w.identity_key=related.identity
+    JOIN resources r ON r.work_id=w.id AND r.availability='present'
+    JOIN catalog_roots c ON c.id=r.root_id
+    WHERE c.source_id IN (SELECT value FROM json_each(?2))
+      AND ${FilmCatalogStore._rootEnabledSql}
+      AND ${FilmCatalogStore._libraryMembershipEnabledSql}
+    GROUP BY w.id''',
+      [anchor, jsonEncode(sourceIds.toList())],
+    );
+    return {
+      for (final row in rows) row['id'] as int: row['source_id'] as String,
+    };
+  }
+
   /// 读取人工边与通过审核口径的自动边，供画布按 identity 匹配可见作品。
   Future<List<({String first, String second, String type})>>
   allFilmRelationEdges({Set<String>? sourceIds}) async {
@@ -101,6 +130,7 @@ extension FilmCatalogRelations on FilmCatalogStore {
     bool forManagement = false,
     bool preview = false,
     bool directOnly = false,
+    Set<String> crossLibrarySources = const {},
   }) async {
     final series = directOnly
         ? const <FilmSeries>[]
@@ -284,6 +314,12 @@ extension FilmCatalogRelations on FilmCatalogStore {
       savedOrder: selected == null || preview
           ? const []
           : await _guideOrder(_db, selected.id),
+      hasCrossLibraryManual:
+          crossLibrarySources.isNotEmpty &&
+          (await crossLibraryManualRelationSources(
+            anchor,
+            crossLibrarySources,
+          )).isNotEmpty,
     );
   }
 

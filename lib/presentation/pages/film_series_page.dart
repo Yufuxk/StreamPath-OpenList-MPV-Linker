@@ -14,6 +14,7 @@ import '../widgets/adaptive_film_backdrop.dart';
 import '../widgets/cinematic_states.dart';
 import '../widgets/film_artwork.dart';
 import '../widgets/film_featured_showcase.dart';
+import '../widgets/film_navigation_button.dart';
 import '../widgets/film_poster_wall.dart';
 import '../widgets/film_relation_data.dart';
 import '../widgets/film_shelf.dart';
@@ -46,6 +47,7 @@ class FilmRelationShelf extends StatelessWidget {
       catalog: catalog,
       anchor: work.identity,
       preview: true,
+      includeCrossLibraryManual: true,
       builder: (snapshot, failed, _) => SkeletonScope(
         ready: !detailShowingSkeleton && (snapshot != null || failed),
         minimumDuration: const Duration(milliseconds: 120),
@@ -68,6 +70,20 @@ class FilmRelationShelf extends StatelessWidget {
             snapshot.automaticRelations.contains(edge.target.identity),
           ),
     ];
+    if (snapshot.hasCrossLibraryManual && related.isEmpty) {
+      return Column(
+        children: [
+          if (series.isNotEmpty) _shelfGroup(series, group),
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: FilmShowAllButton(
+              onPressed: () => onShowAll(null),
+              label: '查看关联',
+            ),
+          ),
+        ],
+      );
+    }
     if (series.isEmpty && related.isEmpty) return const SizedBox.shrink();
     if (series.isEmpty) return _shelfGroup(related, null);
     if (related.isEmpty) return _shelfGroup(series, group);

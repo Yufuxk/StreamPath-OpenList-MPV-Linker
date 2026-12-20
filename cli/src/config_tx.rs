@@ -14,8 +14,40 @@ use crate::{
     store::{CONFIG_LIMIT, Root, config_version, create_file, read_bounded, revision},
 };
 
-const JOURNAL_LIMIT: u64 = CONFIG_LIMIT * 3;
-const CONFIG_RELATIVE: &str = "config/stream_path_config.json";
+const JOURNAL_LIMIT: u64 = CONFIG_LIMIT * 9;
+
+#[derive(Clone, Copy)]
+pub enum Document {
+    Main,
+    MediaSources,
+}
+
+impl Document {
+    fn path(self, root: &Root) -> PathBuf {
+        match self {
+            Self::Main => root.config_path(),
+            Self::MediaSources => root.config_path().with_file_name("media_sources.json"),
+        }
+    }
+
+    pub fn read(self, root: &Root) -> Result<Option<String>> {
+        let path = self.path(root);
+        if matches!(self, Self::MediaSources) && !path.try_exists()? {
+            return Ok(None);
+        }
+        let bytes = read_bounded(&path, CONFIG_LIMIT)?;
+        String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| Error::integrity("The configuration is not UTF-8."))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Swap {
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
 
 pub struct Edit {
     pub before: Value,
@@ -36,8 +68,12 @@ struct Intent {
     commit_id: String,
     request_id: String,
     input_hash: String,
-    before: String,
-    after: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    before: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    media_sources: Option<Swap>,
 }
 
 pub fn edit(
@@ -48,16 +84,22 @@ pub fn edit(
     input: &Value,
     transform: impl FnOnce(&mut Value) -> Result<Edit>,
 ) -> Result<Response> {
-    edit_with_plan(root, timeout, request, kind, input, None, |_, config| {
-        transform(config)
-    })
+    edit_with_plan(
+        root,
+        timeout,
+        request,
+        (Document::Main, kind),
+        input,
+        None,
+        |_, config| transform(config),
+    )
 }
 
 pub fn edit_with_plan(
     root: &Root,
     timeout: Duration,
     request: &str,
-    kind: &str,
+    (file, kind): (Document, &str),
     input: &Value,
     approval: Option<Approval<'_>>,
     transform: impl FnOnce(&Connection, &mut Value) -> Result<Edit>,
@@ -111,25 +153,31 @@ pub fn edit_with_plan(
             ));
         }
     }
-    let mut raw = document(root)?;
-    let before = raw.clone();
-    let mut config = parse(&raw)?;
-    if config_version(&config)? != 6 {
-        return Err(Error::new(
-            "INCOMPATIBLE_SCHEMA",
-            8,
-            "This configuration schema is not writable.",
-        ));
-    }
-    if config["credentialStorageMode"] != "windowsCredential" || has_legacy_secrets(&config) {
-        return Err(Error::new(
-            "READ_ONLY",
-            7,
-            "Move the legacy plaintext credentials to Windows Credential Manager first.",
-        ));
-    }
+    let before = file.read(root)?;
+    let mut config = match file {
+        Document::Main => {
+            let config = parse(before.as_deref().expect("The main configuration exists"))?;
+            if config_version(&config)? != 6 {
+                return Err(Error::new(
+                    "INCOMPATIBLE_SCHEMA",
+                    8,
+                    "This configuration schema is not writable.",
+                ));
+            }
+            if config["credentialStorageMode"] != "windowsCredential" || has_legacy_secrets(&config)
+            {
+                return Err(Error::new(
+                    "READ_ONLY",
+                    7,
+                    "Move the legacy plaintext credentials to Windows Credential Manager first.",
+                ));
+            }
+            config
+        }
+        Document::MediaSources => crate::media_sources::decode_document(before.as_deref())?,
+    };
     let change = transform(&tx, &mut config)?;
-    raw = serde_json::to_string_pretty(&config)
+    let mut raw = serde_json::to_string_pretty(&config)
         .map_err(|_| Error::integrity("Could not encode the configuration."))?;
     raw.push('\n');
     if raw.len() as u64 > CONFIG_LIMIT {
@@ -142,7 +190,15 @@ pub fn edit_with_plan(
         .checked_add(1)
         .ok_or_else(|| Error::integrity("The catalog revision is exhausted."))?;
     let commit = request_id(None)?;
-    let journal = prepare_swap(root, &commit, request, &input_hash, before, raw)?;
+    let swap = Swap {
+        before,
+        after: Some(raw),
+    };
+    let (main, media) = match file {
+        Document::Main => (Some(swap), None),
+        Document::MediaSources => (None, Some(swap)),
+    };
+    let journal = prepare_swap(root, &commit, request, &input_hash, main, media)?;
     tx.execute("UPDATE cli_state SET revision=? WHERE id=1", [next])?;
     tx.execute(
         "INSERT INTO cli_commits
@@ -180,17 +236,21 @@ pub fn prepare_swap(
     commit: &str,
     request: &str,
     input_hash: &str,
-    before: String,
-    after: String,
+    main: Option<Swap>,
+    media_sources: Option<Swap>,
 ) -> Result<PathBuf> {
+    let (before, after) = main
+        .map(|swap| (swap.before, swap.after))
+        .unwrap_or_default();
     let intent = Intent {
-        version: 1,
+        version: if media_sources.is_some() { 2 } else { 1 },
         root_id: root_id(root)?,
         commit_id: commit.to_owned(),
         request_id: request.to_owned(),
         input_hash: input_hash.to_owned(),
         before,
         after,
+        media_sources,
     };
     let journal = root.control().join("recovery.json");
     let temporary = root.control().join(format!("intent-{commit}.tmp"));
@@ -204,7 +264,12 @@ pub fn prepare_swap(
     }
     create_file(&temporary, &encoded)?;
     durable_move(&temporary, &journal)?;
-    install_config(root, commit, &intent.after)?;
+    if let Some(main) = &intent.after {
+        install_config(root, commit, Document::Main, Some(main))?;
+    }
+    if let Some(media) = &intent.media_sources {
+        install_config(root, commit, Document::MediaSources, media.after.as_deref())?;
+    }
     Ok(journal)
 }
 
@@ -223,12 +288,6 @@ fn root_id(root: &Root) -> Result<String> {
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| Error::integrity("The root does not have an instance ID."))
-}
-
-fn document(root: &Root) -> Result<String> {
-    let path = root.path.join(CONFIG_RELATIVE);
-    let bytes = read_bounded(&path, CONFIG_LIMIT)?;
-    String::from_utf8(bytes).map_err(|_| Error::integrity("The configuration is not UTF-8."))
 }
 
 fn parse(text: &str) -> Result<Value> {
@@ -260,16 +319,21 @@ pub fn has_legacy_secrets(value: &Value) -> bool {
     }
 }
 
-fn install_config(root: &Root, id: &str, configuration: &str) -> Result<()> {
-    let scratch = root
-        .path
-        .join("config")
-        .join(format!(".stream-path-{id}.tmp"));
+fn install_config(root: &Root, id: &str, file: Document, content: Option<&str>) -> Result<()> {
+    let target = file.path(root);
+    let Some(content) = content else {
+        return match fs::remove_file(&target) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        };
+    };
+    let scratch = target.with_extension(format!("{id}.tmp"));
     if scratch.exists() {
         fs::remove_file(&scratch)?;
     }
-    create_file(&scratch, configuration.as_bytes())?;
-    durable_move(&scratch, &root.path.join(CONFIG_RELATIVE))
+    create_file(&scratch, content.as_bytes())?;
+    durable_move(&scratch, &target)
 }
 
 pub fn durable_move(from: &Path, to: &Path) -> Result<()> {
@@ -330,18 +394,38 @@ fn complete_recovery(root: &Root, db: &Connection, path: &Path, run: bool) -> Re
     let intent: Intent = serde_json::from_slice(&read_bounded(path, JOURNAL_LIMIT)?)
         .map_err(|_| Error::integrity("The configuration recovery journal is invalid."))?;
     let valid_id = request_id(Some(&intent.commit_id))?;
-    if intent.version != 1 || intent.root_id != root_id(root)? || valid_id != intent.commit_id {
+    if !matches!(intent.version, 1 | 2)
+        || (intent.version == 1) != intent.media_sources.is_none()
+        || intent.before.is_some() != intent.after.is_some()
+        || (intent.before.is_none() && intent.media_sources.is_none())
+        || intent.root_id != root_id(root)?
+        || valid_id != intent.commit_id
+    {
         return Err(Error::integrity(
             "The recovery record belongs to a different protocol or data root.",
         ));
     }
-    let current = document(root)?;
-    if current != intent.before && current != intent.after {
-        return Err(Error::new(
-            "RECOVERY_REQUIRED",
-            9,
-            "The configuration was modified outside this interrupted transaction.",
-        ));
+    let main = intent.before.map(|before| Swap {
+        before: Some(before),
+        after: intent.after,
+    });
+    let documents = [
+        (Document::Main, main),
+        (Document::MediaSources, intent.media_sources),
+    ];
+    let mut pending = Vec::new();
+    for (file, swap) in documents {
+        if let Some(swap) = swap {
+            let current = file.read(root)?;
+            if current != swap.before && current != swap.after {
+                return Err(Error::new(
+                    "RECOVERY_REQUIRED",
+                    9,
+                    "The configuration was modified outside this interrupted transaction.",
+                ));
+            }
+            pending.push((file, current, swap));
+        }
     }
     let record: Option<(String, String)> = db
         .query_row(
@@ -350,24 +434,23 @@ fn complete_recovery(root: &Root, db: &Connection, path: &Path, run: bool) -> Re
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    let wanted = if let Some((id, input_hash)) = record {
+    let committed = if let Some((id, input_hash)) = record {
         if id != intent.commit_id || input_hash != intent.input_hash {
             return Err(Error::integrity(
                 "The recovery record does not match the recorded commit.",
             ));
         }
-        &intent.after
+        true
     } else {
-        &intent.before
+        false
     };
-    let outcome = if wanted == &intent.after {
-        "commit"
-    } else {
-        "rollback"
-    };
+    let outcome = if committed { "commit" } else { "rollback" };
     if run {
-        if &current != wanted {
-            install_config(root, &intent.commit_id, wanted)?;
+        for (file, current, swap) in pending {
+            let wanted = if committed { swap.after } else { swap.before };
+            if current != wanted {
+                install_config(root, &intent.commit_id, file, wanted.as_deref())?;
+            }
         }
         fs::remove_file(path)?;
     }

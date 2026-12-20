@@ -237,7 +237,10 @@ pub fn scrape(
         &format!("SELECT c.source_kind,c.media_type,({ROOT_ENABLED}),c.scan_generation FROM catalog_roots c WHERE c.id=?"),
         [id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
     ).optional()?.ok_or_else(||Error::not_found("The catalog root does not exist."))?;
-        if !matches!(kind.as_str(), "local" | "webdav") || !enabled {
+        if !(matches!(kind.as_str(), "local" | "webdav")
+            || crate::media_sources::native_kind(&kind))
+            || !enabled
+        {
             return Err(Error::new(
                 "READ_ONLY",
                 7,

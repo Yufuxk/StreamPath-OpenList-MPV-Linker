@@ -106,6 +106,229 @@ fn create_plan(revision: i64) -> Value {
     })
 }
 
+#[test]
+fn favorite_collection_and_inventory_use_the_catalog_identity() {
+    let fixture = Fixture::new();
+    fixture.init();
+    fixture.seed();
+    let identity = "tmdb:tv:123";
+    let file = fixture.document(
+        "favorites.json",
+        json!({
+            "schemaVersion":1,"kind":"favorite.update","baseRevision":0,
+            "payload":{"works":[{"workIdentity":identity,"favorite":true}]}
+        }),
+    );
+    let plan = fixture.json(&["favorite", "plan", "--file", file.to_str().unwrap()], 0);
+    let added = fixture.json(
+        &["plan", "apply", plan["data"]["planId"].as_str().unwrap()],
+        0,
+    );
+    assert_eq!(
+        fixture.json(&["favorite", "list"], 0)["data"]["items"][0]["identity"],
+        identity
+    );
+    let file = fixture.document(
+        "collection.json",
+        json!({
+            "schemaVersion":1,"kind":"collection.update","baseRevision":added["revision"],
+            "payload":{"operation":"put","name":"自定义","members":[identity]}
+        }),
+    );
+    let plan = fixture.json(&["collection", "plan", "--file", file.to_str().unwrap()], 0);
+    let created = fixture.json(
+        &["plan", "apply", plan["data"]["planId"].as_str().unwrap()],
+        0,
+    );
+    let id = created["data"]["targets"][0]["id"].as_str().unwrap();
+    assert_eq!(
+        fixture.json(&["collection", "get", id], 0)["data"]["members"],
+        json!([identity])
+    );
+    let inverse = fixture.json(
+        &["history", "revert", created["commitId"].as_str().unwrap()],
+        0,
+    );
+    let inverse = &inverse["data"];
+    fixture.json(
+        &[
+            "plan",
+            "apply",
+            inverse["planId"].as_str().unwrap(),
+            "--confirm",
+            inverse["confirmationDigest"].as_str().unwrap(),
+        ],
+        0,
+    );
+    assert_eq!(
+        fixture.json(&["collection", "list"], 0)["data"]["items"],
+        json!([])
+    );
+    let inventory = fixture.base.join("inventory.json");
+    fixture.json(
+        &[
+            "library",
+            "export",
+            "--source",
+            "webdav:test",
+            "--file",
+            inventory.to_str().unwrap(),
+        ],
+        0,
+    );
+    let inventory: Value = serde_json::from_slice(&fs::read(inventory).unwrap()).unwrap();
+    assert_eq!(inventory["items"][0]["identity"], identity);
+    assert_eq!(inventory["items"][0]["sourceIds"], json!(["webdav:test"]));
+    fixture
+        .db()
+        .execute("UPDATE resources SET availability='missing' WHERE id=3", [])
+        .unwrap();
+    let audit = fixture.json(&["library", "audit", "--source", "webdav:test"], 0);
+    assert_eq!(audit["data"]["liveProbe"], false);
+    assert_eq!(audit["data"]["items"][0]["catalogAvailability"], "missing");
+}
+
+#[test]
+fn source_queries_read_gui_media_connections_without_reading_credentials() {
+    let fixture = Fixture::new();
+    fixture.init();
+    let config = json!({"version":1,"sources":[
+        {"id":"smb:fixture","kind":"smb","name":"共享库","url":"smb://example.test/share"},
+        {"id":"nfs:fixture","kind":"nfs","name":"NFS","url":"nfs://example.test/export"},
+        {"id":"ftp:fixture","kind":"ftp","name":"FTP","url":"ftps://example.test/catalog"},
+        {"id":"jellyfin:fixture","kind":"jellyfin","name":"Jellyfin","url":"https://example.test/jellyfin"},
+        {"id":"emby:fixture","kind":"emby","name":"Emby","url":"https://example.test/emby","enabled":false}
+    ]});
+    fs::write(
+        fixture.root.join("config/media_sources.json"),
+        config.to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        fixture.json(&["source", "list"], 0)["data"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    let nfs = fixture.json(&["source", "capabilities", "nfs:fixture"], 0);
+    assert_eq!(nfs["data"]["scan"], true);
+    let emby = fixture.json(&["source", "capabilities", "emby:fixture"], 0);
+    assert_eq!(emby["data"]["scan"], false);
+    assert_eq!(emby["data"]["enabled"], false);
+    fixture.json(
+        &[
+            "root",
+            "add",
+            "--source",
+            "smb:fixture",
+            "--path",
+            "/",
+            "--name",
+            "Films",
+        ],
+        0,
+    );
+    let server_root = fixture.json(
+        &[
+            "root",
+            "add",
+            "--source",
+            "jellyfin:fixture",
+            "--path",
+            "/",
+            "--name",
+            "Films",
+        ],
+        2,
+    );
+    assert_eq!(server_root["error"]["code"], "UNSUPPORTED");
+}
+
+#[test]
+fn manual_relationships_and_series_commit_together_and_revert() {
+    let fixture = Fixture::new();
+    fixture.init();
+    fixture.seed();
+    let file = fixture.document(
+        "relationships.json",
+        json!({
+            "schemaVersion":1,"kind":"relation.update","baseRevision":0,
+            "payload":{"operations":[
+                {"op":"edge.set","first":"tmdb:tv:123","second":"tmdb:movie:999","kind":"prequel"},
+                {"op":"series.put","name":"剧情系列","members":["tmdb:tv:123","tmdb:movie:999"],
+                 "order":["tmdb:tv:123","tmdb:movie:999"]}
+            ]}
+        }),
+    );
+    let file = file.to_str().unwrap();
+    let preview = fixture.json(&["relation", "plan", "--file", file, "--dry-run"], 0);
+    assert_eq!(preview["data"]["impact"]["operationCount"], 2);
+    assert_eq!(preview["data"]["planId"], Value::Null);
+    let plan = fixture.json(&["relation", "plan", "--file", file], 0);
+    let plan_id = plan["data"]["planId"].as_str().unwrap();
+    let applied = fixture.json(&["plan", "apply", plan_id], 0);
+    assert_eq!(applied["data"]["operationCount"], 2);
+    let relations = fixture.json(&["relation", "list", "tmdb:movie:999"], 0);
+    assert_eq!(relations["data"]["items"][0]["kind"], "sequel");
+    let list = fixture.json(&["relation", "series-list"], 0);
+    let id = list["data"]["items"][0]["id"].as_str().unwrap();
+    let series = fixture.json(&["relation", "series-get", id], 0);
+    assert_eq!(
+        series["data"]["order"],
+        json!(["tmdb:tv:123", "tmdb:movie:999"])
+    );
+
+    let reverse = fixture.json(
+        &["history", "revert", applied["commitId"].as_str().unwrap()],
+        0,
+    );
+    fixture.json(
+        &["plan", "apply", reverse["data"]["planId"].as_str().unwrap()],
+        0,
+    );
+    assert_eq!(
+        fixture.json(&["relation", "series-list"], 0)["data"]["items"],
+        json!([])
+    );
+    assert_eq!(
+        fixture.json(&["relation", "list", "tmdb:movie:999"], 0)["data"]["items"],
+        json!([])
+    );
+}
+
+#[test]
+fn relationship_plan_does_not_overwrite_a_gui_edit_of_the_same_pair() {
+    let fixture = Fixture::new();
+    fixture.init();
+    fixture.seed();
+    let file = fixture.document(
+        "one-relation.json",
+        json!({
+            "schemaVersion":1,"kind":"relation.update","baseRevision":0,
+            "payload":{"operations":[{"op":"edge.set","first":"tmdb:movie:999",
+                "second":"tmdb:tv:123","kind":"sequel"}]}
+        }),
+    );
+    let plan = fixture.json(&["relation", "plan", "--file", file.to_str().unwrap()], 0);
+    fixture
+        .db()
+        .execute(
+            "INSERT INTO film_relation_edges (first_identity,second_identity,type) VALUES (?,?,?)",
+            ["tmdb:movie:999", "tmdb:tv:123", "sideStory"],
+        )
+        .unwrap();
+    let rejected = fixture.json(
+        &["plan", "apply", plan["data"]["planId"].as_str().unwrap()],
+        4,
+    );
+    assert_eq!(rejected["error"]["code"], "CONFLICT");
+    assert_eq!(
+        fixture.json(&["relation", "list", "tmdb:movie:999"], 0)["data"]["items"][0]["kind"],
+        "sideStory"
+    );
+}
+
 fn scan_fixture() -> (Fixture, PathBuf, String) {
     let fixture = Fixture::new();
     fixture.init();
@@ -944,6 +1167,14 @@ fn windows_pipe_test_host() {
             )
             .unwrap();
         }
+        let relation_revision = streampath_cli::streampath_cli_relation_revision();
+        if relation_revision > 0 {
+            fs::write(
+                dir.join(format!("bridge-relation-revision-{relation_revision}")),
+                b"ready",
+            )
+            .unwrap();
+        }
         let hold = dir.join("bridge-hold-config").is_file();
         if hold && !config_locked && streampath_cli::streampath_cli_begin_config() == 1 {
             config_locked = true;
@@ -1050,6 +1281,8 @@ fn gui_owned_writes_share_history_signal_revisions_and_respect_the_config_gate()
     );
     fs::remove_file(dir.join("bridge-hold-config")).unwrap();
     wait_for(&dir.join("bridge-released-config"), &mut host.0);
+    fs::remove_file(dir.join("bridge-has-config")).unwrap();
+    fs::remove_file(dir.join("bridge-released-config")).unwrap();
     assert_eq!(fixture.json(&["plan", "apply", plan_id], 0)["revision"], 3);
     wait_for(&dir.join("bridge-config-revision-3"), &mut host.0);
     assert_eq!(
@@ -1219,6 +1452,7 @@ fn gui_owned_writes_share_history_signal_revisions_and_respect_the_config_gate()
     );
     assert!(!Path::new(archive).exists());
     fs::remove_file(dir.join("bridge-hold-config")).unwrap();
+    wait_for(&dir.join("bridge-released-config"), &mut host.0);
     let db = fixture.db();
     db.execute_batch("BEGIN IMMEDIATE; UPDATE catalog_roots SET display_name='Uncommitted'")
         .unwrap();
@@ -1265,6 +1499,28 @@ fn gui_owned_writes_share_history_signal_revisions_and_respect_the_config_gate()
     assert_eq!(result["guiSync"]["state"], "pending");
     wait_for(&dir.join("bridge-revision-11"), &mut host.0);
     assert_eq!(result["data"]["resources"][0]["bindingOrigin"], "manual");
+
+    assert!(!dir.join("bridge-relation-revision-11").exists());
+    let draft = fixture.document(
+        "online-relation.json",
+        json!({
+            "schemaVersion":1,"kind":"relation.update","baseRevision":11,
+            "payload":{"operations":[{"op":"edge.set","first":"tmdb:movie:999",
+                "second":"tmdb:tv:123","kind":"sideStory"}]}
+        }),
+    );
+    let plan = fixture.json(&["relation", "plan", "--file", draft.to_str().unwrap()], 0);
+    let result = fixture.json(
+        &["plan", "apply", plan["data"]["planId"].as_str().unwrap()],
+        0,
+    );
+    assert_eq!(result["guiSync"]["state"], "pending");
+    assert_eq!(result["revision"], 12);
+    wait_for(&dir.join("bridge-relation-revision-12"), &mut host.0);
+    assert_eq!(
+        fixture.json(&["relation", "list", "tmdb:tv:123"], 0)["data"]["items"][0]["kind"],
+        "mainStory"
+    );
 
     fs::write(dir.join("bridge-stop"), b"stop").unwrap();
     assert!(host.0.wait().unwrap().success());
@@ -1437,6 +1693,270 @@ fn cross_source_and_stale_plans_fail_without_side_effects() {
             .len(),
         1
     );
+}
+
+#[test]
+#[cfg(windows)]
+fn server_account_commands_read_back_only_the_connected_accounts_state() {
+    use rusqlite::params;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        ptr, thread,
+        time::{Duration, Instant},
+    };
+    use windows_sys::Win32::Security::Credentials::{
+        CRED_PERSIST_SESSION, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredWriteW,
+    };
+
+    struct TestCredential(Vec<u16>);
+    impl Drop for TestCredential {
+        fn drop(&mut self) {
+            unsafe { CredDeleteW(self.0.as_ptr(), CRED_TYPE_GENERIC, 0) };
+        }
+    }
+
+    for (kind, field, endpoint) in [
+        ("jellyfin", "watched", "PlayedItems"),
+        ("jellyfin", "favorite", "FavoriteItems"),
+        ("emby", "watched", "PlayedItems"),
+        ("emby", "favorite", "FavoriteItems"),
+    ] {
+        let fixture = Fixture::new();
+        fixture.init();
+        let nonce = fixture.base.file_name().unwrap().to_str().unwrap();
+        let source = format!("{kind}:{nonce}");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        fs::write(
+            fixture.root.join("config/media_sources.json"),
+            json!({"version":1,"sources":[{"id":source,"name":"Fixture","kind":kind,
+                "url":format!("http://{address}/media")}]})
+            .to_string(),
+        )
+        .unwrap();
+        let mut target: Vec<u16> = format!("StreamPath/media-source/{source}")
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let mut secret = br#"{"serverId":"home","userId":"viewer","token":"fixture"}"#.to_vec();
+        let credential = CREDENTIALW {
+            Type: CRED_TYPE_GENERIC,
+            TargetName: target.as_mut_ptr(),
+            CredentialBlobSize: secret.len() as u32,
+            CredentialBlob: secret.as_mut_ptr(),
+            Persist: CRED_PERSIST_SESSION,
+            UserName: ptr::null_mut(),
+            ..Default::default()
+        };
+        assert_ne!(unsafe { CredWriteW(&credential, 0) }, 0);
+        let _credential = TestCredential(target);
+        let db = fixture.db();
+        db.execute(
+            "INSERT INTO catalog_roots (id,source_id,source_kind,root_path,root_path_key,media_type,display_name,created_at)
+             VALUES(8,?1,?2,'items','items','mixed','Fixture',0)",
+            params![source, kind],
+        ).unwrap();
+        db.execute(
+            "INSERT INTO resources (id,root_id,relative_path,path_key,parent_path,name,media_kind,last_seen_generation,created_at)
+             VALUES(14,8,'items/movie.mkv','items/movie.mkv','items','movie.mkv','video',1,0)",
+            [],
+        ).unwrap();
+        db.execute(
+            "INSERT INTO server_items(source_id,item_id,resource_id,media_source_id) VALUES(?,'media-1',14,'version-1')",
+            [&source],
+        ).unwrap();
+        let account_key = format!("server_identity:{source}");
+        db.execute(
+            "INSERT INTO catalog_preferences (key,value_json) VALUES(?,'\"home:someone-else\"')",
+            [&account_key],
+        )
+        .unwrap();
+        let get = ["source", "account-get", &source, "--resource", "14"];
+        assert_eq!(fixture.json(&get, 4)["error"]["code"], "CONFLICT");
+        db.execute(
+            "UPDATE catalog_preferences SET value_json='\"home:viewer\"' WHERE key=?",
+            [&account_key],
+        )
+        .unwrap();
+        let set = [
+            "source",
+            "account-set",
+            &source,
+            "--resource",
+            "14",
+            "--field",
+            field,
+            "--value",
+        ];
+        db.execute(
+            "INSERT INTO server_sync_pending(source_id,account,item_id,state_json)
+             VALUES(?,'home:viewer','media-1',?)",
+            params![source, format!(r#"{{"{field}":true}}"#)],
+        )
+        .unwrap();
+        assert_eq!(
+            fixture.json(&[set.as_slice(), &["true"]].concat(), 5)["error"]["code"],
+            "DATA_BUSY"
+        );
+        db.execute("DELETE FROM server_sync_pending", []).unwrap();
+        drop(db);
+        let worker = thread::spawn(move || {
+            let mut value = false;
+            for (index, expected) in [
+                "GET", "GET", "POST", "GET", "GET", "GET", "DELETE", "GET", "GET", "GET",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let deadline = Instant::now() + Duration::from_secs(60);
+                let mut socket = loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                && Instant::now() < deadline =>
+                        {
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(error) => panic!("Media server fixture timed out: {error}"),
+                    }
+                };
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let operation = if expected == "GET" { "Items" } else { endpoint };
+                assert_eq!(
+                    first.trim_end(),
+                    format!("{expected} /media/Users/viewer/{operation}/media-1 HTTP/1.1")
+                );
+                let mut headers = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    headers.push_str(&line);
+                }
+                let headers = headers.to_ascii_lowercase();
+                if kind == "jellyfin" {
+                    assert!(headers.contains("authorization: mediabrowser"));
+                    assert!(headers.contains("token=\"fixture\""));
+                } else {
+                    assert!(headers.contains("x-emby-token: fixture"));
+                }
+                if index == 9 {
+                    write!(
+                        socket,
+                        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                    continue;
+                }
+                match expected {
+                    "POST" => value = true,
+                    "DELETE" => value = false,
+                    _ => (),
+                }
+                let body = json!({"UserData":{"Played":field == "watched" && value,
+                    "IsFavorite":field == "favorite" && value}})
+                .to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let preview = fixture.json(&[set.as_slice(), &["true", "--dry-run"]].concat(), 0);
+        assert_eq!(preview["data"]["wouldChange"], true);
+        assert_eq!(preview["data"]["state"][field], false);
+        let changed = fixture.json(&[set.as_slice(), &["true"]].concat(), 0);
+        assert_eq!(changed["data"]["previous"][field], false);
+        assert_eq!(changed["data"]["state"][field], true);
+        let repeated = fixture.json(&[set.as_slice(), &["true"]].concat(), 0);
+        assert_eq!(repeated["data"]["wouldChange"], false);
+        assert_eq!(
+            fixture.json(&[set.as_slice(), &["false"]].concat(), 0)["data"]["state"][field],
+            false
+        );
+        assert_eq!(fixture.json(&get, 0)["data"]["state"][field], false);
+        assert_eq!(fixture.json(&get, 7)["error"]["code"], "PERMISSION_DENIED");
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn cross_source_playlist_keeps_entry_sources_and_fixed_resources_on_export() {
+    let fixture = Fixture::new();
+    fixture.init();
+    fixture.seed();
+    fixture.db().execute_batch(
+        "UPDATE cli_state SET observe_external=0 WHERE id=1;
+         INSERT INTO catalog_roots (id,source_id,source_kind,root_path,root_path_key,media_type,display_name,created_at)
+           VALUES (3,'jellyfin:test','jellyfin','items','items','mixed','Jellyfin',0);
+         INSERT INTO resources (id,root_id,relative_path,path_key,parent_path,name,media_kind,last_seen_generation,
+              work_id,binding_origin,created_at)
+           VALUES (5,3,'items/movie.mkv','items/movie.mkv','items','movie.mkv','video',1,2,'server',0);
+         INSERT INTO catalog_preferences (key,value_json) VALUES ('server_identity:jellyfin:test','\"remote-account\"');
+         UPDATE cli_state SET observe_external=1 WHERE id=1;",
+    ).unwrap();
+    let draft = fixture.document(
+        "mixed.json",
+        json!({
+            "schemaVersion":1,"kind":"playlist.create","baseRevision":0,
+            "payload":{"name":"剧情顺序","items":[
+                {"kind":"movie","sourceId":"jellyfin:test","workIdentity":"tmdb:movie:999"},
+                {"kind":"episode","sourceId":"webdav:test","workIdentity":"tmdb:tv:123",
+                    "season":1,"episode":1,"versionResourceId":3},
+                {"kind":"resource","sourceId":"local:sample","rootId":1,"resourceId":2}
+            ]}
+        }),
+    );
+    let plan = fixture.plan(&draft);
+    let applied = fixture.json(&["plan", "apply", plan["planId"].as_str().unwrap()], 0);
+    let id = applied["data"]["playlistId"].as_str().unwrap();
+    let saved = fixture.json(&["playlist", "get", id], 0);
+    assert_eq!(saved["data"]["playlist"]["crossSource"], true);
+    assert_eq!(saved["data"]["items"][0]["sourceId"], "jellyfin:test");
+    assert_eq!(saved["data"]["items"][1]["sourceId"], "webdav:test");
+    assert_eq!(saved["data"]["items"][1]["pinnedResourceId"], 3);
+    assert_eq!(saved["data"]["items"][2]["pinnedRootId"], 1);
+    let filtered = fixture.json(&["playlist", "list", "--source", "webdav:test"], 0);
+    assert_eq!(filtered["data"]["items"][0]["id"], id);
+
+    fixture
+        .db()
+        .execute("UPDATE resources SET availability='missing' WHERE id=3", [])
+        .unwrap();
+    let unavailable = fixture.json(&["playlist", "get", id], 0);
+    assert_eq!(unavailable["data"]["items"][1]["pinnedResourceId"], 3);
+    let exported = fixture.base.join("mixed-export.json");
+    fixture.json(
+        &[
+            "playlist",
+            "export",
+            id,
+            "--file",
+            exported.to_str().unwrap(),
+        ],
+        0,
+    );
+    let document: Value = serde_json::from_slice(&fs::read(&exported).unwrap()).unwrap();
+    assert!(document["payload"].get("sourceId").is_none());
+    assert_eq!(
+        document["payload"]["items"][1],
+        json!({
+            "kind":"resource","sourceId":"webdav:test","resourceId":3,"rootId":2,
+        "evidence":[]
+        })
+    );
+    assert!(!document.to_string().contains("remote-account"));
 }
 
 #[test]
@@ -2022,4 +2542,481 @@ fn disaster_restore_preserves_history_and_restores_catalog_and_configuration() {
         fixture.json(&["plan", "apply", id, "--confirm", confirmation], 0)["commitId"],
         restored["commitId"]
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn media_source_plans_restore_gui_document_and_preserve_credential_storage() {
+    let fixture = Fixture::new();
+    fixture.init();
+    let apply = |plan: &Value| {
+        fixture.json(
+            &["plan", "apply", plan["data"]["planId"].as_str().unwrap()],
+            0,
+        )
+    };
+    let plan = |kind: &str, id: &str, changes: Value, code: i32| {
+        let revision = fixture.json(&["history", "status"], 0)["revision"].clone();
+        let file = fixture.document(
+            "media-edit.json",
+            json!({"schemaVersion":1,"kind":kind,
+            "baseRevision":revision,"payload":{"id":id,"changes":changes}}),
+        );
+        fixture.json(&["source", "plan", "--file", file.to_str().unwrap()], code)
+    };
+    let config = fixture.root.join("config/media_sources.json");
+    let legacy = json!({"version":1,"sources":[{"id":"ftp:legacy","kind":"ftp","name":"Legacy",
+        "url":"ftps://fixture.test/Old","passive":false}]});
+    fs::write(&config, legacy.to_string()).unwrap();
+    for (kind, url) in [
+        ("smb", "smb://fixture.test/share"),
+        ("ftp", "ftp://fixture.test/"),
+        ("nfs", "nfs://fixture.test/export"),
+        ("jellyfin", "https://fixture.test/jellyfin"),
+        ("emby", "http://fixture.test/emby"),
+    ] {
+        let id = format!(
+            "{kind}:round3-{}",
+            fixture.base.file_name().unwrap().to_str().unwrap()
+        );
+        let created = plan(
+            "source.create",
+            &id,
+            json!({"kind":kind,"name":kind,"url":url}),
+            0,
+        );
+        apply(&created);
+        let edited = plan(
+            "source.update",
+            &id,
+            json!({"name":"Updated","enabled":false}),
+            0,
+        );
+        let saved = apply(&edited);
+        let get = ["source", "get", &id];
+        assert_eq!(fixture.json(&get, 0)["data"]["enabled"], false);
+        let reverse = fixture.json(
+            &["history", "revert", saved["commitId"].as_str().unwrap()],
+            0,
+        );
+        apply(&reverse);
+        assert_eq!(fixture.json(&get, 0)["data"]["name"], kind);
+        assert_eq!(
+            plan("source.update", &id, json!({"password":"not-stored"}), 2)["error"]["code"],
+            "INVALID_ARGUMENT"
+        );
+    }
+    let archived = fs::read(&config).unwrap();
+    let archive = fixture.base.join("media-sources.zip");
+    let file = archive.to_str().unwrap();
+    fixture.json(&["backup", "create", "--file", file], 0);
+    let verified = fixture.json(&["backup", "verify", file], 0);
+    assert!(
+        verified["data"]["included"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("mediaSources"))
+    );
+    let stale = fixture.json(&["backup", "restore", file], 0);
+    fs::write(&config, legacy.to_string()).unwrap();
+    assert_eq!(
+        fixture.json(
+            &[
+                "plan",
+                "apply",
+                stale["data"]["planId"].as_str().unwrap(),
+                "--confirm",
+                stale["data"]["confirmationDigest"].as_str().unwrap()
+            ],
+            4
+        )["error"]["code"],
+        "CONFLICT"
+    );
+    let restore = fixture.json(&["backup", "restore", file], 0);
+    fixture.json(
+        &[
+            "plan",
+            "apply",
+            restore["data"]["planId"].as_str().unwrap(),
+            "--confirm",
+            restore["data"]["confirmationDigest"].as_str().unwrap(),
+        ],
+        0,
+    );
+    assert_eq!(fs::read(&config).unwrap(), archived);
+    assert_eq!(
+        fixture.json(&["source", "get", "ftp:legacy"], 0)["data"]["passive"],
+        false
+    );
+    assert!(!String::from_utf8(archived).unwrap().contains("not-stored"));
+}
+
+#[test]
+fn effective_relationships_exclude_review_rejections_and_direction_conflicts() {
+    let fixture = Fixture::new();
+    fixture.init();
+    fixture.seed();
+    let db = fixture.db();
+    db.execute_batch("
+        INSERT INTO film_discovery_entities(provider,external_id,revision,checked_at) VALUES
+          ('wikidata','Q1',1,0),('wikidata','Q2',1,0);
+        INSERT INTO film_discovery_mappings(provider,external_id,identity,verified) VALUES
+          ('wikidata','Q1','tmdb:tv:123',1),('wikidata','Q2','tmdb:movie:999',1);
+        INSERT INTO film_discovery_claims(provider,owner,statement,target,property,fact,rank,qualified)
+          VALUES('wikidata','Q1','s1','Q2','P156','sequel','normal',0);
+    ").unwrap();
+    let query = |id| fixture.json(&["relation", "list", id], 0)["data"]["items"].clone();
+    assert_eq!(query("tmdb:tv:123")[0]["kind"], "sequel");
+    assert_eq!(query("tmdb:movie:999")[0]["kind"], "prequel");
+    assert_eq!(query("tmdb:tv:123")[0]["automatic"], true);
+    db.execute_batch("
+        INSERT INTO film_discovery_claims(provider,owner,statement,target,property,fact,rank,qualified)
+          VALUES('wikidata','Q1','s2','Q2','P144','adaptation','normal',0);
+    ").unwrap();
+    assert_eq!(query("tmdb:tv:123"), json!([]));
+    db.execute_batch(
+        "
+        UPDATE film_discovery_claims SET qualified=1 WHERE statement='s2';
+        UPDATE resources SET review_required=1 WHERE work_id=2;
+    ",
+    )
+    .unwrap();
+    assert_eq!(query("tmdb:tv:123"), json!([]));
+    db.execute_batch(
+        "
+        UPDATE resources SET review_required=0 WHERE work_id=2;
+        INSERT INTO film_relation_rejections VALUES('tmdb:movie:999','tmdb:tv:123');
+    ",
+    )
+    .unwrap();
+    assert_eq!(query("tmdb:tv:123"), json!([]));
+    db.execute_batch(
+        "
+        DELETE FROM film_relation_rejections;
+        INSERT INTO film_discovery_choices(provider,identity,external_id,scope_key,accepted)
+          VALUES('wikidata','tmdb:movie:999','Q2','wholeWork',0);
+    ",
+    )
+    .unwrap();
+    assert_eq!(query("tmdb:tv:123"), json!([]));
+    db.execute(
+        "INSERT INTO film_relation_edges VALUES('tmdb:movie:999','tmdb:tv:123','other',1)",
+        [],
+    )
+    .unwrap();
+    assert_eq!(query("tmdb:tv:123")[0]["automatic"], false);
+}
+
+#[test]
+fn live_playlist_preserves_fixed_resource_and_recovers_after_a_file_moves_back() {
+    let fixture = Fixture::new();
+    fixture.init();
+    fixture.seed();
+    let folder = fixture.base.join("media");
+    fs::create_dir_all(folder.join("Shows")).unwrap();
+    let config = fixture.root.join("config/stream_path_config.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    data["localRoots"] =
+        json!([{"rootId":"sample","displayName":"Sample","path":folder,"enabled":true}]);
+    fs::write(config, data.to_string()).unwrap();
+    let head = fixture.json(&["history", "status"], 0)["revision"].clone();
+    let plan = fixture.plan(&fixture.document("fixed.json",json!({"schemaVersion":1,"kind":"playlist.create",
+        "baseRevision":head,"payload":{"name":"Fixed","items":[{"kind":"resource","sourceId":"local:sample","rootId":1,"resourceId":1}]}})));
+    let applied = fixture.json(&["plan", "apply", plan["planId"].as_str().unwrap()], 0);
+    let id = applied["data"]["playlistId"].as_str().unwrap();
+    let file = folder.join("Shows/第一话.mkv");
+    let get = || fixture.json(&["playlist", "get", id, "--live"], 0);
+    fs::write(&file, b"isolated fixture").unwrap();
+    let available = get();
+    assert_eq!(available["data"]["items"][0]["liveStatus"], "available");
+    fs::rename(&file, folder.join("elsewhere.mkv")).unwrap();
+    let missing = get();
+    let row = &missing["data"]["items"][0];
+    assert_eq!(row["liveStatus"], "missing");
+    assert_eq!(row["pinnedResourceId"], 1);
+    assert_eq!(row["entryId"], available["data"]["items"][0]["entryId"]);
+    assert_eq!(missing["revision"], available["revision"]);
+    let audit = fixture.json(
+        &["library", "audit", "--source", "local:sample", "--live"],
+        0,
+    );
+    assert_eq!(audit["data"]["items"][0]["catalogAvailability"], "present");
+    assert_eq!(audit["data"]["items"][0]["liveStatus"], "missing");
+    fs::rename(folder.join("elsewhere.mkv"), file).unwrap();
+    assert_eq!(
+        get()["data"]["items"][0]["liveAvailability"],
+        json!({"status":"available","resourceId":1})
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn sync_jellyfin_and_emby_publish_complete_account_snapshots_only() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        ptr,
+        sync::Arc,
+        thread,
+        time::Duration,
+    };
+    use windows_sys::Win32::Security::Credentials::{
+        CRED_PERSIST_SESSION, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredWriteW,
+    };
+
+    struct Credential(Vec<u16>);
+    impl Drop for Credential {
+        fn drop(&mut self) {
+            unsafe { CredDeleteW(self.0.as_ptr(), CRED_TYPE_GENERIC, 0) };
+        }
+    }
+
+    for kind in ["jellyfin", "emby"] {
+        let fixture = Fixture::new();
+        fixture.init();
+        let id = format!(
+            "{kind}:{}",
+            fixture.base.file_name().unwrap().to_str().unwrap()
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let mode = Arc::new(AtomicUsize::new(0));
+        fs::write(
+            fixture.root.join("config/media_sources.json"),
+            json!({"version":1,"sources":[
+                {"id":id,"kind":kind,"name":"Fixture","url":format!("http://{address}/base")}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let mut target: Vec<_> = format!("StreamPath/media-source/{id}")
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let mut bytes =
+            br#"{"serverId":"home","userId":"viewer","token":"isolated-token"}"#.to_vec();
+        let input = CREDENTIALW {
+            Type: CRED_TYPE_GENERIC,
+            Persist: CRED_PERSIST_SESSION,
+            TargetName: target.as_mut_ptr(),
+            CredentialBlobSize: bytes.len() as u32,
+            CredentialBlob: bytes.as_mut_ptr(),
+            UserName: ptr::null_mut(),
+            ..Default::default()
+        };
+        assert_ne!(unsafe { CredWriteW(&input, 0) }, 0);
+        let _credential = Credential(target);
+        let state = Arc::clone(&mode);
+        let server = thread::spawn(move || {
+            for socket in listener.incoming() {
+                let mut socket = socket.unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut request = BufReader::new(&socket);
+                let mut line = String::new();
+                if request.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                let path = line.split_whitespace().nth(1).unwrap().to_owned();
+                assert!(line.starts_with("GET "));
+                let mut headers = String::new();
+                loop {
+                    line.clear();
+                    request.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    headers.push_str(&line.to_ascii_lowercase());
+                }
+                if kind == "emby" {
+                    assert!(headers.contains("x-emby-token: isolated-token"));
+                } else {
+                    assert!(headers.contains("token=\"isolated-token\""));
+                }
+                let url = url::Url::parse(&format!("http://fixture{path}")).unwrap();
+                let query: std::collections::HashMap<_, _> = url.query_pairs().collect();
+                let current = state.load(Ordering::SeqCst);
+                let movie = json!({"Id":"movie","Type":"Movie","Name":if current==0 {"Initial"} else {"Changed"},
+                    "MediaSources":[{"Id":"v1","Container":"mkv"},{"Id":"v2","Container":"mp4"}],
+                    "UserData":{"Played":true,"IsFavorite":false}});
+                let series = json!({"Id":"series","Type":"Series","Name":"Show"});
+                let episode = json!({"Id":"ep","Type":"Episode","Name":"Special","SeriesId":"series","ParentIndexNumber":0,"IndexNumber":1});
+                let page = |items: Vec<Value>| {
+                    let total = items.len();
+                    json!({"Items":items,"TotalRecordCount":total})
+                };
+                let mut status = "200 OK";
+                let body = match url.path() {
+                    "/base/Users/viewer" => json!({"Id": if current==3 {"someone-else"} else {"viewer"},"ServerId":"home"}),
+                    "/base/Users/viewer/Views" => json!({"Items":[{"Id":"videos","Name":"Private videos","CollectionType":"mixed"}]}),
+                    "/base/Users/viewer/Items/movie" => {
+                        if current==4 { json!({"Id":"movie","MediaSources":[{"Id":"v1"}]}) } else { movie }
+                    }
+                    "/base/Users/viewer/Items" => match query.get("IncludeItemTypes").unwrap().as_ref() {
+                        "Movie,Series" if query["StartIndex"]=="0" => json!({"Items":[movie],"TotalRecordCount":2}),
+                        "Movie,Series" => json!({"Items":[series],"TotalRecordCount":2}),
+                        "Season" => page(vec![json!({"Id":"season","SeriesId":"series","Name":"Specials","IndexNumber":0})]),
+                        "Episode" => page(vec![episode]),
+                        "Movie,Episode" => {
+                            assert_eq!(query["ParentId"],"videos");
+                            page(vec![movie,episode])
+                        },
+                        "BoxSet" => page(vec![json!({"Id":"collection","Name":"Server collection"})]),
+                        "Movie,Series,Episode" => {
+                            assert_eq!(query["ParentId"],"collection");
+                            assert_eq!(query["Recursive"],"false");
+                            page(vec![movie,episode])
+                        },
+                        "Playlist" => page(vec![json!({"Id":"list","Name":"Read only","MediaType":"Video"})]),
+                        kind => panic!("Unexpected item type {kind}"),
+                    },
+                    "/base/Playlists/list/Items" => {
+                        assert_eq!(query["UserId"],"viewer");
+                        if current==1 {
+                            status="503 Service Unavailable";
+                            json!({})
+                        } else {
+                            page(vec![movie.clone(),episode,movie])
+                        }
+                    },
+                    route => panic!("Unexpected route {route}"),
+                }.to_string();
+                write!(socket,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            }
+        });
+        let sync = ["source", "sync", &id];
+        let first = fixture.json(&sync, 0);
+        assert_eq!(first["data"]["workCount"], 2);
+        let list_id = format!("server:home:viewer:{id}:list");
+        let rows = fixture.json(&["playlist", "get", &list_id], 0);
+        assert_eq!(rows["data"]["items"].as_array().unwrap().len(), 3);
+        let db = fixture.db();
+        let snapshot = || {
+            let roots: i64 = db
+                .query_row("SELECT count(*) FROM catalog_roots", [], |r| r.get(0))
+                .unwrap();
+            let members: i64 = db
+                .query_row("SELECT count(*) FROM server_library_members", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            let collections: i64 = db
+                .query_row("SELECT count(*) FROM collection_members", [], |r| r.get(0))
+                .unwrap();
+            let resources: String=db.query_row(
+                "SELECT group_concat(id || ':' || availability) FROM (SELECT id,availability FROM resources ORDER BY id)",[],|r|r.get(0)
+            ).unwrap();
+            (roots, members, collections, resources)
+        };
+        let before = snapshot();
+        assert_eq!((before.0, before.1, before.2), (3, 3, 2));
+        mode.store(1, Ordering::SeqCst);
+        assert_eq!(fixture.json(&sync, 6)["error"]["code"], "NETWORK_ERROR");
+        assert_eq!(snapshot(), before);
+        assert_eq!(
+            fixture.json(&["history", "status"], 0)["revision"],
+            first["revision"]
+        );
+        assert_eq!(
+            fixture.json(&["library", "get", "server:home:movie"], 0)["data"]["title"],
+            "Initial"
+        );
+        mode.store(2, Ordering::SeqCst);
+        assert_eq!(fixture.json(&sync, 0)["data"]["playlistCount"], 1);
+        assert_eq!(snapshot(), before);
+        assert_eq!(
+            fixture.json(&["library", "get", "server:home:movie"], 0)["data"]["title"],
+            "Changed"
+        );
+        mode.store(3, Ordering::SeqCst);
+        assert_eq!(fixture.json(&sync, 4)["error"]["code"], "CONFLICT");
+        assert_eq!(snapshot(), before);
+        let version: i64 = db
+            .query_row(
+                "SELECT resource_id FROM server_items WHERE media_source_id='v2'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let plan=fixture.plan(&fixture.document("server-pinned.json",json!({"schemaVersion":1,"kind":"playlist.create",
+            "baseRevision":fixture.json(&["history","status"],0)["revision"],"payload":{"name":"Pinned",
+            "items":[{"kind":"resource","sourceId":id,"rootId":1,"resourceId":version}]}})));
+        let saved = fixture.json(&["plan", "apply", plan["planId"].as_str().unwrap()], 0);
+        let fixed = saved["data"]["playlistId"].as_str().unwrap();
+        mode.store(4, Ordering::SeqCst);
+        let probe = fixture.json(&["playlist", "get", fixed, "--live"], 0);
+        assert_eq!(probe["data"]["items"][0]["pinnedResourceId"], version);
+        assert_eq!(probe["data"]["items"][0]["liveStatus"], "missing");
+        assert_eq!(snapshot(), before);
+        mode.store(2, Ordering::SeqCst);
+        assert_eq!(
+            fixture.json(&["playlist", "get", fixed, "--live"], 0)["data"]["items"][0]["liveStatus"],
+            "available"
+        );
+        db.execute(
+            "UPDATE works SET title='Manual title',metadata_json=json_set(metadata_json,'$._manual',
+              json('{\"patch\":{\"title\":\"Manual title\"}}')) WHERE identity_key='server:home:movie'",
+            [],
+        ).unwrap();
+        db.execute(
+            "UPDATE server_season_metadata SET data_json=json_set(data_json,'$.episodes[0]._manual',
+              json('{\"patch\":{\"title\":\"Manual episode\"}}'))",
+            [],
+        ).unwrap();
+        fixture.json(&sync, 0);
+        assert_eq!(
+            fixture.json(&["library", "get", "server:home:movie"], 0)["data"]["title"],
+            "Manual title"
+        );
+        let season: String = db
+            .query_row("SELECT data_json FROM server_season_metadata", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let season: Value = serde_json::from_str(&season).unwrap();
+        assert_eq!(season["episodes"][0]["name"], "Manual episode");
+        drop(std::net::TcpStream::connect(address).unwrap());
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn recovery_rolls_back_both_configuration_documents_after_an_interrupted_swap() {
+    let fixture = Fixture::new();
+    fixture.init();
+    let main = fixture.root.join("config/stream_path_config.json");
+    let media = fixture.root.join("config/media_sources.json");
+    let original = fs::read_to_string(&main).unwrap();
+    let mut changed: Value = serde_json::from_str(&original).unwrap();
+    changed["language"] = json!("ja");
+    let changed = changed.to_string();
+    let first = json!({"version":1,"sources":[{"id":"nfs:test","kind":"nfs","name":"Fixture","url":"nfs://fixture/x"}]}).to_string();
+    fs::write(&main, &changed).unwrap();
+    fs::write(&media, &first).unwrap();
+    let control = fixture.root.join(".streampath-cli");
+    let marker: Value =
+        serde_json::from_slice(&fs::read(control.join("instance.json")).unwrap()).unwrap();
+    let request = "e001dc95-348b-4f6c-ab65-0a9198762289";
+    let commit = "b3535483-15b9-43fe-9ba5-71108e34331c";
+    fs::write(
+        control.join("recovery.json"),
+        json!({
+            "version":2,"root_id":marker["rootId"],"commit_id":commit,"request_id":request,
+            "input_hash":"fixture","before":original,"after":changed,
+            "media_sources":{"before":null,"after":first}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        fixture.json(&["recover", "status"], 0)["data"]["action"],
+        "rollback"
+    );
+    assert_eq!(
+        fixture.json(&["recover", "run"], 0)["data"]["state"],
+        "clean"
+    );
+    assert_eq!(fs::read_to_string(main).unwrap(), original);
+    assert!(!media.exists());
 }
