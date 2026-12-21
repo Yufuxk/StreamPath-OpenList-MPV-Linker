@@ -85,6 +85,11 @@ abstract final class SPIcons {
     fontFamily: _font,
     fontFamilyFallback: _fallback,
   );
+  static const filter = IconData(
+    0xE71C,
+    fontFamily: _font,
+    fontFamilyFallback: _fallback,
+  );
   static const swapVertical = IconData(
     0xEC8F,
     fontFamily: _font,

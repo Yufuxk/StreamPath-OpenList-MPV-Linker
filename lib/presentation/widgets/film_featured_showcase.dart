@@ -991,25 +991,26 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOut,
           child: FilmPosterHoverSurface(
-            borderRadius: BorderRadius.circular(9),
+            borderRadius: BorderRadius.circular(14),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
               padding: const EdgeInsets.all(2),
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(9),
+                borderRadius: BorderRadius.circular(14),
                 border: Border.all(
                   color: selected ? scheme.primary : Colors.transparent,
                   width: 2,
                 ),
               ),
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(12),
                 child: FilmArtwork(
                   cache: widget.catalog.images,
                   path:
                       work?.posterPath ??
                       widget.catalog.collectionCovers[collection?.id],
                   height: width * 1.5 - 8,
+                  borderRadius: 12,
                 ),
               ),
             ),
@@ -1046,7 +1047,7 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
             'featured-poster',
             entry?.id ?? work?.id ?? collection!.id,
           )),
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.circular(14),
           onTap: () {
             _railFocus.requestFocus();
             _select(index, width);
@@ -1077,7 +1078,11 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
             child: reorderable
                 ? KeyedSubtree(
                     key: _cardKeys.putIfAbsent(entry!.id, GlobalKey.new),
-                    child: FilmPosterHover(freeze: _dragging, child: content),
+                    child: FilmPosterHover(
+                      freeze: _dragging,
+                      borderRadius: BorderRadius.circular(14),
+                      child: content,
+                    ),
                   )
                 : content,
           ),
@@ -1086,7 +1091,12 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
     );
     final card = SizedBox(
       width: width,
-      child: reorderable ? interaction : FilmPosterHover(child: interaction),
+      child: reorderable
+          ? interaction
+          : FilmPosterHover(
+              borderRadius: BorderRadius.circular(14),
+              child: interaction,
+            ),
     );
     final tooltip = entry?.tooltip;
     return tooltip == null ? card : Tooltip(message: tooltip, child: card);

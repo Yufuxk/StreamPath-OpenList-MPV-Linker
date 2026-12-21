@@ -31,13 +31,16 @@ class SPMenuSurface extends StatelessWidget {
     super.key,
     required this.child,
     this.radius = AppTheme.dropdownBorderRadius,
+    this.borderColor,
   });
   final Widget child;
   final BorderRadius radius;
+  final Color? borderColor;
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final glass = theme.glass;
+    final outline = borderColor;
     final surface = Material(
       color: glass.enabled
           ? glass.modalSurface
@@ -47,25 +50,38 @@ class SPMenuSurface extends StatelessWidget {
       shadowColor: glass.modalShadowColor,
       shape: RoundedRectangleBorder(
         borderRadius: radius,
-        side: BorderSide(
-          color: glass.enabled
-              ? glass.modalBorderColor
-              : theme.colorScheme.outlineVariant,
-        ),
+        side: outline != null
+            ? BorderSide.none
+            : BorderSide(
+                color: glass.enabled
+                    ? glass.modalBorderColor
+                    : theme.colorScheme.outlineVariant,
+              ),
       ),
       clipBehavior: Clip.antiAlias,
       child: child,
     );
-    if (!glass.enabled) return surface;
-    return ClipRRect(
-      borderRadius: radius,
-      child: BackdropFilter(
-        filter: ui.ImageFilter.blur(
-          sigmaX: glass.modalBlurSigma,
-          sigmaY: glass.modalBlurSigma,
-        ),
-        child: surface,
+    final material = glass.enabled
+        ? ClipRRect(
+            borderRadius: radius,
+            child: BackdropFilter(
+              filter: ui.ImageFilter.blur(
+                sigmaX: glass.modalBlurSigma,
+                sigmaY: glass.modalBlurSigma,
+              ),
+              child: surface,
+            ),
+          )
+        : surface;
+    if (outline == null) return material;
+    // 焦点描边独立绘制，避免圆角二次裁剪削弱抗锯齿覆盖。
+    return DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        border: Border.all(color: outline, width: 1.25),
       ),
+      child: material,
     );
   }
 }
@@ -78,6 +94,7 @@ Future<T?> showSPMenu<T>({
   required RelativeRect position,
   required List<PopupMenuEntry<T>> items,
   T? initialValue,
+  Set<T> selectedValues = const {},
   bool useRootNavigator = false,
   BoxConstraints? constraints,
   bool? requestFocus,
@@ -113,7 +130,7 @@ Future<T?> showSPMenu<T>({
       items: [
         _SPMenuPanel<T>(
           items,
-          initialValue: initialValue,
+          selectedValues: {?initialValue, ...selectedValues},
           maxHeight: math.min(
             constraints?.maxHeight ?? double.infinity,
             MediaQuery.sizeOf(context).height -
@@ -129,9 +146,13 @@ Future<T?> showSPMenu<T>({
 }
 
 class _SPMenuPanel<T> extends PopupMenuEntry<T> {
-  const _SPMenuPanel(this.items, {this.initialValue, required this.maxHeight});
+  const _SPMenuPanel(
+    this.items, {
+    required this.selectedValues,
+    required this.maxHeight,
+  });
   final List<PopupMenuEntry<T>> items;
-  final T? initialValue;
+  final Set<T> selectedValues;
   final double maxHeight;
   @override
   double get height => items.fold(16, (height, entry) => height + entry.height);
@@ -155,8 +176,7 @@ class _SPMenuPanelState<T> extends State<_SPMenuPanel<T>> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               for (final entry in widget.items)
-                if (widget.initialValue != null &&
-                    entry.represents(widget.initialValue))
+                if (widget.selectedValues.any(entry.represents))
                   ColoredBox(
                     color: Theme.of(context).highlightColor,
                     child: entry,
@@ -178,17 +198,26 @@ class SPPopupMenuButton<T> extends StatelessWidget {
     this.tooltip,
     this.icon,
     this.initialValue,
+    this.selectedValues = const {},
     this.onSelected,
+    this.isSelected,
+    this.onMenuVisibilityChanged,
+    this.offset = Offset.zero,
   });
   final PopupMenuItemBuilder<T> itemBuilder;
   final String? tooltip;
   final Widget? icon;
   final T? initialValue;
+  final Set<T> selectedValues;
   final PopupMenuItemSelected<T>? onSelected;
+  final bool? isSelected;
+  final ValueChanged<bool>? onMenuVisibilityChanged;
+  final Offset offset;
   @override
   Widget build(BuildContext context) => IconButton(
     tooltip: tooltip ?? MaterialLocalizations.of(context).showMenuTooltip,
     icon: icon ?? const Icon(SPIcons.more),
+    isSelected: isSelected,
     onPressed: () async {
       final box = context.findRenderObject()! as RenderBox;
       final overlay =
@@ -201,16 +230,23 @@ class SPPopupMenuButton<T> extends StatelessWidget {
             box.size.bottomRight(Offset.zero),
             ancestor: overlay,
           ),
-        ),
+        ).shift(offset),
         Offset.zero & overlay.size,
       );
-      final value = await showSPMenu<T>(
-        context: context,
-        position: position,
-        items: itemBuilder(context),
-        initialValue: initialValue,
-      );
-      if (value != null) onSelected?.call(value);
+      onMenuVisibilityChanged?.call(true);
+      T? value;
+      try {
+        value = await showSPMenu<T>(
+          context: context,
+          position: position,
+          items: itemBuilder(context),
+          initialValue: initialValue,
+          selectedValues: selectedValues,
+        );
+      } finally {
+        if (context.mounted) onMenuVisibilityChanged?.call(false);
+      }
+      if (context.mounted && value != null) onSelected?.call(value);
     },
   );
 }
@@ -315,6 +351,7 @@ class SPDropdownButtonFormField<T> extends FormField<T> {
     this.icon,
     this.menuIcon,
     this.menuMaxHeight,
+    this.menuMinWidth,
     this.focusNode,
     this.autofocus = false,
     this.onTap,
@@ -337,7 +374,7 @@ class SPDropdownButtonFormField<T> extends FormField<T> {
   final IconData? menuIcon;
   final Widget? hint, disabledHint, icon;
   final TextStyle? style;
-  final double? menuMaxHeight, itemHeight;
+  final double? menuMaxHeight, menuMinWidth, itemHeight;
   final FocusNode? focusNode;
   final VoidCallback? onTap, onMenuClosed;
   final DropdownButtonBuilder? selectedItemBuilder;
@@ -381,7 +418,10 @@ class _SPDropdownFieldState<T> extends State<_SPDropdownField<T>> {
           Navigator.of(context).overlay!.context.findRenderObject()!
               as RenderBox;
       final origin = box.localToGlobal(Offset.zero, ancestor: overlay);
-      final width = math.min(box.size.width, overlay.size.width - 16);
+      final width = math.min(
+        math.max(box.size.width, field.menuMinWidth ?? 0),
+        overlay.size.width - 16,
+      );
       final value = await showSPMenu<T>(
         context: context,
         position: RelativeRect.fromRect(

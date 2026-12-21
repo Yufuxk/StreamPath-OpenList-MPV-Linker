@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:streampath/data/models/accent_color_preset.dart';
 import 'package:streampath/presentation/theme/app_theme.dart';
 import 'package:streampath/presentation/theme/glass_tokens.dart';
 import 'package:streampath/presentation/theme/page_transitions.dart';
 import 'package:streampath/presentation/theme/window_appearance_status.dart';
+import 'package:streampath/presentation/widgets/film_text_styles.dart';
 
 void main() {
   test('缓存面板暗色玻璃使用65%底色和20px模糊，其他主题保持原值', () {
@@ -197,5 +199,39 @@ void main() {
     expect(mica.dialogTheme.backgroundColor, micaTokens.modalSurface);
     expect(acrylic.dialogTheme.elevation, acrylicTokens.modalElevation);
     expect(mica.dialogTheme.elevation, micaTokens.modalElevation);
+  });
+
+  test('按钮光晕与文字阴影保持减弱后的参数', () {
+    final dark = AppTheme.dark();
+    final style = dark.filledButtonTheme.style!;
+    expect(style.elevation!.resolve({}), 1);
+    expect(style.elevation!.resolve({WidgetState.hovered}), 1);
+    expect(style.elevation!.resolve({WidgetState.pressed}), 0);
+    expect(style.elevation!.resolve({WidgetState.disabled}), 0);
+    expect(style.shadowColor!.resolve({})!.a, closeTo(.08, .001));
+
+    final white = AppTheme.dark(accentColor: AccentColorPreset.white.argb);
+    expect(
+      white.filledButtonTheme.style!.shadowColor!.resolve({})!.a,
+      closeTo(.05, .001),
+    );
+
+    final glow = AppTheme.accentGlow(dark.colorScheme.primary).single;
+    expect(glow.color.a, closeTo(.09, .001));
+    expect(glow.blurRadius, 8);
+    expect(glow.spreadRadius, -3);
+    expect(glow.offset, Offset.zero);
+    expect(
+      AppTheme.accentGlow(Colors.white).single.color.a,
+      closeTo(.06, .001),
+    );
+
+    expect(FilmTextStyles.shadows.first.color.a, closeTo(.55, .001));
+    expect(FilmTextStyles.shadows.last.color.a, closeTo(.28, .01));
+
+    final glass = AppTheme.dark(glass: true).extension<GlassTokens>()!;
+    expect(glass.innerHighlight.a, closeTo(.035, .001));
+    final lightGlass = AppTheme.light(glass: true).extension<GlassTokens>()!;
+    expect(lightGlass.innerHighlight.a, closeTo(.10, .001));
   });
 }

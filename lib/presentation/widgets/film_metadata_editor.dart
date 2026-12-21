@@ -729,7 +729,7 @@ class _MetadataEditorState extends State<_MetadataEditor> {
   );
 
   Widget _imageCandidate(Map<String, dynamic> row) {
-    const radius = BorderRadius.all(Radius.circular(8));
+    const radius = BorderRadius.all(Radius.circular(12));
     const transition = Duration(milliseconds: 120);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
@@ -776,7 +776,7 @@ class _MetadataEditorState extends State<_MetadataEditor> {
                           target: 'w300',
                           aspectRatio: _candidateAspect(row),
                           transparent: true,
-                          borderRadius: 8,
+                          borderRadius: 12,
                         ),
                       ),
                     ),

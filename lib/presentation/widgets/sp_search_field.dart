@@ -16,6 +16,8 @@ class SPSearchField extends StatelessWidget {
     this.trailingButton = false,
     this.buttonTooltip,
     this.buttonKey,
+    this.focusNode,
+    this.tapGroup = EditableText,
     this.keyboardType = TextInputType.text,
     this.borderless = false,
   });
@@ -26,6 +28,8 @@ class SPSearchField extends StatelessWidget {
   final bool readOnly, trailingButton;
   final String? buttonTooltip;
   final Key? buttonKey;
+  final FocusNode? focusNode;
+  final Object tapGroup;
   final TextInputType keyboardType;
   final bool borderless;
 
@@ -42,7 +46,13 @@ class SPSearchField extends StatelessWidget {
       onPressed: onSearch == null ? null : () => onSearch!(controller.text),
     );
     return TextField(
-      contextMenuBuilder: buildSPTextSelectionMenu,
+      groupId: tapGroup,
+      contextMenuBuilder: tapGroup == EditableText
+          ? buildSPTextSelectionMenu
+          : (context, state) => TextFieldTapRegion(
+              groupId: tapGroup,
+              child: buildSPTextSelectionMenu(context, state),
+            ),
       style: Theme.of(context).textTheme.bodySmall,
       expands: true,
       maxLines: null,
@@ -51,6 +61,7 @@ class SPSearchField extends StatelessWidget {
       textInputAction: TextInputAction.search,
       inputFormatters: [FilteringTextInputFormatter.singleLineFormatter],
       controller: controller,
+      focusNode: focusNode,
       readOnly: readOnly,
       onChanged: onChanged,
       decoration: InputDecoration(

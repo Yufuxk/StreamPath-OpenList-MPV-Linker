@@ -36,7 +36,6 @@ import 'package:streampath/presentation/widgets/directory_scroll_view.dart';
 import 'package:streampath/presentation/widgets/cinematic_states.dart';
 import 'package:streampath/presentation/state/app_state.dart';
 import 'package:streampath/presentation/theme/app_theme.dart';
-import 'package:streampath/presentation/widgets/sp_menu.dart';
 import 'package:streampath/presentation/widgets/section_switcher.dart';
 
 import 'helpers/shell_test_app_state.dart';
@@ -1155,11 +1154,15 @@ void main() {
         ),
       );
       await _settle(tester);
-      final selector = tester.widget<SPDropdownButtonFormField<int>>(
-        find.byKey(const ValueKey('film-root-filter')),
+      await tester.tap(find.byKey(const ValueKey('film-root-filter')));
+      await tester.pumpAndSettle();
+      final sources = tester.widgetList<PopupMenuItem<int>>(
+        find.byType(PopupMenuItem<int>),
       );
-      expect(selector.items!.map((item) => item.value), [0]);
+      expect(sources.map((item) => item.value), [0]);
       expect(find.text('Library'), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
       await tester.pumpWidget(
         _frame(app, FilmLibraryManagePage(catalog: c, directories: true)),
       );

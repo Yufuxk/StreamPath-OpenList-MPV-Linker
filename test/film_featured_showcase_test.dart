@@ -1179,6 +1179,32 @@ void main() {
         of: selected,
         matching: find.byType(FilmPosterHoverSurface),
       );
+      expect(
+        tester.widget<FilmPosterHoverSurface>(surface).borderRadius,
+        BorderRadius.circular(14),
+      );
+      expect(tester.widget<FilmPosterHoverSurface>(surface).borderWidth, 1.5);
+      expect(tester.widget<FilmPosterHoverSurface>(surface).borderAlpha, .135);
+      expect(
+        tester
+            .widget<FilmArtwork>(
+              find
+                  .descendant(of: selected, matching: find.byType(FilmArtwork))
+                  .first,
+            )
+            .borderRadius,
+        12,
+      );
+      final hovers = tester.widgetList<FilmPosterHover>(
+        find.byType(FilmPosterHover),
+      );
+      expect(hovers, isNotEmpty);
+      expect(
+        hovers.every(
+          (hover) => hover.borderRadius == BorderRadius.circular(14),
+        ),
+        isTrue,
+      );
       expect(find.ancestor(of: surface, matching: slide), findsOneWidget);
       expect(
         find.ancestor(of: slide, matching: find.byType(ClipRRect)),

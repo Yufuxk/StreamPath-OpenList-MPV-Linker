@@ -1,4 +1,3 @@
-import 'package:streampath/presentation/widgets/sp_menu.dart';
 import 'package:streampath/presentation/widgets/film_watch_overlay.dart';
 import 'package:streampath/presentation/widgets/film_artwork.dart';
 import 'package:streampath/presentation/widgets/adaptive_film_backdrop.dart';
@@ -306,8 +305,9 @@ void main() {
     });
   }
 
-  testWidgets('海报墙控制栏按可用宽度展示单行并保留右边距', (tester) async {
+  testWidgets('影视库页头在四语言与窄窗保持操作入口和待整理角标', (tester) async {
     await prepare(tester);
+    await seedContinue(tester);
     await tester.runAsync(() async {
       final font = FontLoader('FilmToolbarTest')
         ..addFont(
@@ -320,30 +320,217 @@ void main() {
     final page = FilmLibraryPage(sidebarInset: 64, onOpenItem: (_) async {});
     await tester.pumpWidget(frame(page, theme: theme));
     await settle(tester);
+    final toolbar = find.byKey(const Key('film-library-toolbar'));
+    final searchButton = find.byKey(const Key('film-library-search-toggle'));
+    final sourceButton = find.byKey(const Key('film-root-filter'));
+    final sortButton = find.byKey(const Key('film-sort-filter'));
+    final playlists = find.byKey(const Key('film-playlists-button'));
+    final relations = find.byKey(const Key('film-relations-button'));
+    final pending = find.byKey(const Key('film-pending-button'));
+    final badge = find.descendant(of: pending, matching: find.byType(Badge));
+    final indicator = find.byKey(const Key('film-toolbar-popup-indicator'));
+    final libraryTitle = find.text('主影视库');
+    final librarySelector = find.byKey(const Key('film-library-selector'));
+    final dailyTitle = find.text('每日精选');
+    final continueTitle = find.text('继续播放');
+    final headingRect = tester.getRect(dailyTitle);
+    final toolbarRect = tester.getRect(toolbar);
+    final dailyShelf = find.ancestor(
+      of: dailyTitle,
+      matching: find.byType(FilmShelf),
+    );
+    final firstPoster = find
+        .descendant(of: dailyShelf, matching: find.byType(FilmWorkCard))
+        .first;
+    final posterRect = tester.getRect(firstPoster);
+    expect(posterRect.top - headingRect.bottom, inInclusiveRange(12, 20));
+    final divider = find.descendant(
+      of: toolbar,
+      matching: find.byType(VerticalDivider),
+    );
+    expect(divider, findsOneWidget);
+    expect(
+      tester.getCenter(divider).dx,
+      greaterThan(tester.getCenter(sortButton).dx),
+    );
+    expect(
+      tester.getCenter(divider).dx,
+      lessThan(tester.getCenter(playlists).dx),
+    );
+
+    IconThemeData glyphTheme(Finder button) => IconTheme.of(
+      tester.element(find.descendant(of: button, matching: find.byType(Icon))),
+    );
+    for (final button in [
+      searchButton,
+      sourceButton,
+      sortButton,
+      playlists,
+      relations,
+      pending,
+    ]) {
+      expect(glyphTheme(button).color, Colors.white);
+      expect(glyphTheme(button).size, 20);
+    }
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(searchButton));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(glyphTheme(searchButton).color, Colors.white);
+    await mouse.removePointer();
+    await tester.pump();
+    expect(
+      tester.renderObject<RenderParagraph>(libraryTitle).text.style!.fontSize,
+      24,
+    );
+    for (final heading in [continueTitle, dailyTitle]) {
+      expect(tester.widget<Text>(heading).style!.fontSize, 18);
+      expect(tester.getTopLeft(heading).dx, tester.getTopLeft(libraryTitle).dx);
+    }
+    final libraryArrow = find.descendant(
+      of: librarySelector,
+      matching: find.byType(Icon),
+    );
+    expect(
+      tester.getRect(libraryTitle).left - tester.getRect(librarySelector).left,
+      10,
+    );
+    expect(
+      tester.getRect(librarySelector).right -
+          tester.getRect(libraryArrow).right,
+      10,
+    );
+
+    void expectPopupIndicator(Finder? button) {
+      expect(indicator, button == null ? findsNothing : findsOneWidget);
+      if (button != null) {
+        expect(
+          find.descendant(of: button, matching: indicator),
+          findsOneWidget,
+        );
+      }
+    }
+
+    expect(tester.widget<Badge>(badge).isLabelVisible, isFalse);
+    expect(find.byType(EditableText), findsNothing);
+    await render(tester, 'library-header');
+    await tester.tap(searchButton);
+    await tester.pumpAndSettle();
     final search = find.descendant(
       of: find.byKey(const Key('film-library-search')),
       matching: find.byType(EditableText),
     );
+    expect(tester.widget<EditableText>(search).focusNode.hasFocus, isTrue);
+    final searchInput = tester.widget<TextField>(
+      find.ancestor(of: search, matching: find.byType(TextField)),
+    );
+    expect(searchInput.decoration!.filled, isFalse);
+    expect(searchInput.decoration!.focusedBorder, InputBorder.none);
+    final focusOutline = find.ancestor(
+      of: search,
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is DecoratedBox &&
+            widget.position == DecorationPosition.foreground &&
+            widget.decoration is BoxDecoration &&
+            (widget.decoration as BoxDecoration).borderRadius ==
+                AppTheme.controlRadius,
+      ),
+    );
+    expect(focusOutline, findsOneWidget);
+    expect(tester.getRect(toolbar), toolbarRect);
+    expect(tester.getRect(dailyTitle), headingRect);
+    expect(tester.getRect(firstPoster), posterRect);
+    expectPopupIndicator(searchButton);
+    await render(tester, 'library-header-search');
+    await tester.tapAt(tester.getCenter(dailyTitle));
+    await tester.pumpAndSettle();
+    expect(search, findsNothing);
+    expectPopupIndicator(null);
+    await tester.tap(searchButton);
+    await tester.pump();
+    await tester.tap(searchButton);
+    await tester.pumpAndSettle();
+    expect(search, findsNothing);
+    expectPopupIndicator(null);
+
+    await tester.tap(searchButton);
+    await tester.pump();
+    await tester.tap(sourceButton);
+    await tester.pumpAndSettle();
+    expect(search, findsNothing);
+    expect(find.byType(PopupMenuItem<int>), findsWidgets);
+    expectPopupIndicator(sourceButton);
+    await tester.tapAt(tester.getCenter(dailyTitle));
+    await tester.pumpAndSettle();
+    expect(find.byType(PopupMenuItem<int>), findsNothing);
+    expectPopupIndicator(null);
+
+    await tester.tap(sortButton);
+    await tester.pumpAndSettle();
+    expectPopupIndicator(sortButton);
+    final selectedSortEntries = find.byWidgetPredicate(
+      (widget) => widget is ColoredBox && widget.color == theme.highlightColor,
+    );
+    void expectSortHighlights(String mode, String direction) {
+      expect(selectedSortEntries, findsNWidgets(2));
+      for (final label in [mode, direction]) {
+        expect(
+          find.descendant(of: selectedSortEntries, matching: find.text(label)),
+          findsOneWidget,
+        );
+      }
+    }
+
+    expectSortHighlights('按标题', '升序');
+    await tester.tap(find.text('按评分'));
+    await settle(tester);
+    expect(c.sortMode, FilmCatalogSortMode.rating);
+    expectPopupIndicator(null);
+    await tester.tap(sortButton);
+    await tester.pumpAndSettle();
+    expectSortHighlights('按评分', '降序');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    await tester.tap(searchButton);
+    await tester.pumpAndSettle();
     await tester.enterText(search, 'Fixture');
     await tester.testTextInput.receiveAction(TextInputAction.search);
     await settle(tester);
 
-    final toolbar = find.byKey(const Key('film-library-toolbar'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(search, findsNothing);
+    expect(c.query, 'Fixture');
+    expectPopupIndicator(null);
+    expect(tester.widget<IconButton>(searchButton).focusNode!.hasFocus, isTrue);
+
+    expect(tester.widget<Material>(toolbar).type, MaterialType.transparency);
     final first = find.byKey(const Key('film-toolbar-library'));
     final back = find.byKey(const Key('film-toolbar-home'));
-    final last = find.byKey(const Key('film-relations-button'));
+    expect(
+      tester.getRect(librarySelector).left - tester.getRect(back).right,
+      8,
+    );
+    expect(tester.getRect(libraryTitle).left - tester.getRect(back).right, 18);
+    final last = pending;
     for (final language in AppLanguage.values) {
       await tester.pumpWidget(frame(page, language: language, theme: theme));
       await settle(tester);
       expect(tester.getCenter(last).dy, closeTo(tester.getCenter(first).dy, 1));
+      expect(
+        tester.getCenter(relations).dx,
+        lessThan(tester.getCenter(last).dx),
+      );
       expect(tester.getCenter(back).dy, closeTo(tester.getCenter(first).dy, 1));
-      expect(tester.getRect(toolbar).right, lessThanOrEqualTo(1920 - 24));
+      expect(tester.getRect(toolbar).right, 1920);
+      expect(tester.getRect(last).right, 1920 - 24);
     }
 
-    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.physicalSize = const Size(480, 900);
     await settle(tester);
     expect(tester.getCenter(last).dy, greaterThan(tester.getCenter(first).dy));
-    expect(tester.getRect(toolbar).right, lessThanOrEqualTo(1000 - 24));
+    expect(tester.getRect(last).right, 480 - 24);
     await tester.tap(back);
     await settle(tester);
     expect(back, findsNothing);
@@ -352,7 +539,7 @@ void main() {
     for (final (pixels, dpiScale, singleLine) in [
       (const Size(1520, 720), 1.0, true),
       (const Size(1900, 900), 1.25, true),
-      (const Size(1920, 1080), 1.5, false),
+      (const Size(1920, 1080), 1.5, true),
       (const Size(3040, 1440), 2.0, true),
     ]) {
       tester.view.devicePixelRatio = dpiScale;
@@ -361,10 +548,20 @@ void main() {
       final offset = tester.getCenter(last).dy - tester.getCenter(first).dy;
       expect(offset, singleLine ? closeTo(0, 1) : greaterThan(0));
       expect(
-        tester.getRect(toolbar).right,
-        lessThanOrEqualTo(pixels.width / dpiScale - 24),
+        tester.getRect(last).right,
+        closeTo(pixels.width / dpiScale - 24, 1),
       );
     }
+    c.pendingCount = 3;
+    await tester.pumpWidget(frame(page, theme: theme, scale: 2));
+    await settle(tester);
+    expect(tester.widget<Badge>(badge).isLabelVisible, isTrue);
+    expect(
+      find.descendant(of: badge, matching: find.text('3')),
+      findsOneWidget,
+    );
+    expect(find.byTooltip('待整理（3）'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('来源筛选标签、选中值与菜单随四语言切换', (tester) async {
@@ -380,14 +577,8 @@ void main() {
       expect(source, findsOneWidget);
       sourceElement ??= tester.element(source);
       expect(tester.element(source), same(sourceElement));
-      expect(
-        find.descendant(of: source, matching: find.text('${l10n.text('来源')}：')),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(of: source, matching: find.text(l10n.text('全部来源'))),
-        findsOneWidget,
-      );
+      final label = "${l10n.text('来源')} · ${l10n.text('全部来源')}";
+      expect(find.byTooltip(label), findsOneWidget);
       await tester.tap(source);
       await tester.pumpAndSettle();
       expect(find.text(l10n.text('全部来源')), findsWidgets);
@@ -635,6 +826,24 @@ void main() {
         find.ancestor(of: overlay, matching: find.byType(FilmPosterHover)),
         findsOneWidget,
       );
+      expect(
+        tester
+            .widget<FilmPosterHover>(
+              find.ancestor(
+                of: overlay,
+                matching: find.byType(FilmPosterHover),
+              ),
+            )
+            .borderRadius,
+        AppTheme.workPosterRadius,
+      );
+      final cardShape = tester.widget<Card>(
+        find.descendant(of: card, matching: find.byType(Card)).first,
+      );
+      expect(
+        (cardShape.shape! as RoundedRectangleBorder).borderRadius,
+        AppTheme.workPosterRadius,
+      );
       final corner = find.descendant(
         of: overlay,
         matching: find.byWidgetPredicate(
@@ -693,7 +902,7 @@ void main() {
           .first;
       expect(
         tester.widget<ClipRRect>(clip).borderRadius,
-        BorderRadius.circular(8),
+        AppTheme.workPosterRadius,
       );
       await mouse.removePointer();
       await render(tester, 'fixed-cover-markers');
@@ -1068,9 +1277,7 @@ void main() {
             ? tester.getTopLeft(find.byType(FilmContinueCard))
             : null;
         Future<void> selectSource() async {
-          await tester.tap(
-            find.byWidgetPredicate((w) => w is SPDropdownButtonFormField<int>),
-          );
+          await tester.tap(find.byKey(const ValueKey('film-root-filter')));
           await tester.pumpAndSettle();
           await tester.tap(find.text('Movies').last);
           await settle(tester);
@@ -1080,63 +1287,12 @@ void main() {
           await selectSource();
           expect(find.byType(FilmContinueCard), findsNothing);
           final back = find.byType(FilmNavigationBackButton);
-          final height = hasContinue ? 40.0 : 60.0;
-          expect(tester.getSize(back), Size.square(height));
-          final search = find.byKey(const ValueKey('film-library-search'));
           final playlist = find.byKey(const ValueKey('film-playlists-button'));
-          final sort = find.byKey(const ValueKey('film-sort-direction'));
-          final sortField = find.byKey(const ValueKey('film-sort-filter'));
-          final sortIcon = find.descendant(
-            of: sort,
-            matching: find.byType(Icon),
-          );
-          expect(tester.getSize(search).height, height);
-          expect(tester.getSize(playlist).height, height);
-          expect(tester.getSize(sort), Size.square(height));
-          expect(tester.getCenter(sort).dy, tester.getCenter(sortField).dy);
-          expect(tester.getCenter(sortIcon), tester.getCenter(sort));
-          ButtonStyle styleOf(Finder container) => tester
-              .widget<OutlinedButton>(
-                find.descendant(
-                  of: container,
-                  matching: find.byType(OutlinedButton),
-                ),
-              )
-              .style!;
-          final backStyle = styleOf(back);
-          final playlistStyle = styleOf(playlist);
-          final sortStyle = tester.widget<OutlinedButton>(sort).style!;
-          for (final states in [
-            <WidgetState>{},
-            {WidgetState.hovered},
-            {WidgetState.pressed},
-            {WidgetState.focused},
-          ]) {
-            expect(
-              backStyle.backgroundColor!.resolve(states),
-              playlistStyle.backgroundColor!.resolve(states),
-            );
-            expect(
-              backStyle.side!.resolve(states),
-              playlistStyle.side!.resolve(states),
-            );
-            expect(
-              backStyle.shape!.resolve(states),
-              playlistStyle.shape!.resolve(states),
-            );
-            expect(
-              sortStyle.backgroundColor!.resolve(states),
-              playlistStyle.backgroundColor!.resolve(states),
-            );
-            expect(
-              sortStyle.side!.resolve(states),
-              playlistStyle.side!.resolve(states),
-            );
-            expect(
-              sortStyle.shape!.resolve(states),
-              playlistStyle.shape!.resolve(states),
-            );
-          }
+          final sort = find.byKey(const ValueKey('film-sort-filter'));
+          expect(tester.getSize(back), const Size.square(40));
+          expect(tester.getSize(playlist), const Size.square(40));
+          expect(tester.getSize(sort), const Size.square(40));
+          expect(tester.getCenter(sort).dy, tester.getCenter(playlist).dy);
           expect(find.text('主页'), findsNothing);
           expect(find.byTooltip('主页'), findsOneWidget);
           final arrow = find.descendant(
@@ -1202,7 +1358,9 @@ void main() {
         ),
       );
       await settle(tester);
-      final libraryHeader = tester.getRect(find.byType(AppBar));
+      final libraryHeader = tester.getRect(
+        find.byKey(const ValueKey('film-library-toolbar')),
+      );
       final homeHeader = Rect.fromLTWH(0, libraryHeader.top, 1280, 48);
       final continueShelf = find.byWidgetPredicate(
         (w) => w is FilmShelf && w.title == '继续播放',
@@ -1215,7 +1373,12 @@ void main() {
       final scheme = Theme.of(tester.element(showAll)).colorScheme;
       Color? labelColor() =>
           DefaultTextStyle.of(tester.element(showAll)).style.color;
-      expect(labelColor(), scheme.onSurfaceVariant);
+      expect(
+        labelColor(),
+        scheme.onSurfaceVariant.withValues(
+          alpha: scheme.onSurfaceVariant.a * .88,
+        ),
+      );
       expect(IconTheme.of(tester.element(showAllArrow)).color, labelColor());
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer(location: tester.getCenter(showAll));

@@ -25,6 +25,8 @@ abstract final class AppTheme {
   static const controlRadius = BorderRadius.all(Radius.circular(10));
   static const panelRadius = BorderRadius.all(Radius.circular(16));
   static const pillRadius = BorderRadius.all(Radius.circular(999));
+  static const workPosterRadius = BorderRadius.all(Radius.circular(17));
+  static const stillRadius = BorderRadius.all(Radius.circular(18));
   static const dropdownBorderRadius = controlRadius;
   static const double controlHeight = 40;
   static const double controlGap = 12;
@@ -51,9 +53,11 @@ abstract final class AppTheme {
 
   static List<BoxShadow> accentGlow(Color accent) => [
     BoxShadow(
-      color: accent.withValues(alpha: 0.25),
-      blurRadius: 12,
-      spreadRadius: -2,
+      color: accent.withValues(
+        alpha: accent.toARGB32() == AccentColorPreset.white.argb ? .06 : .09,
+      ),
+      blurRadius: 8,
+      spreadRadius: -3,
     ),
   ];
 
@@ -483,13 +487,25 @@ abstract final class AppTheme {
             : scheme.primaryContainer,
       ),
       filledButtonTheme: FilledButtonThemeData(
-        style: FilledButton.styleFrom(
-          elevation: 2,
-          shadowColor: scheme.primary.withValues(alpha: 0.25),
-          minimumSize: const Size(0, controlHeight),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          shape: const RoundedRectangleBorder(borderRadius: controlRadius),
-        ),
+        style:
+            FilledButton.styleFrom(
+              shadowColor: scheme.primary.withValues(
+                alpha: accentColor == AccentColorPreset.white.argb
+                    ? 0.05
+                    : 0.08,
+              ),
+              minimumSize: const Size(0, controlHeight),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              shape: const RoundedRectangleBorder(borderRadius: controlRadius),
+            ).copyWith(
+              elevation: WidgetStateProperty.resolveWith(
+                (states) =>
+                    states.contains(WidgetState.disabled) ||
+                        states.contains(WidgetState.pressed)
+                    ? 0
+                    : 1,
+              ),
+            ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(

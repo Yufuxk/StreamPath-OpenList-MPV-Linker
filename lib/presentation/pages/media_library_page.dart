@@ -1354,6 +1354,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage>
     }
     return FilmShelf(
       title: '继续播放',
+      compactHeading: true,
       count: displayed.length,
       height: FilmContinueCard.landscapeHeight,
       itemWidth: FilmContinueCard.landscapeWidth,

@@ -1,6 +1,7 @@
 import 'package:streampath/presentation/widgets/film_extra_controls.dart';
 import 'package:streampath/presentation/widgets/film_detail_backdrop.dart';
 import 'package:streampath/presentation/widgets/sp_menu.dart';
+import 'package:flutter/services.dart';
 import 'package:streampath/data/models/video_queue.dart';
 import 'dart:async';
 import 'dart:ui' as ui;
@@ -695,13 +696,16 @@ void main() {
       await tester.runAsync(() => c.store.isFavorite(workIds.first)),
       isTrue,
     );
-    final filter = tester.widget<SPDropdownButtonFormField<int>>(
-      find.byWidgetPredicate(
-        (widget) => widget is SPDropdownButtonFormField<int>,
-      ),
+    final sourceFilter = find.byKey(const ValueKey('film-root-filter'));
+    await tester.tap(sourceFilter);
+    await tester.pumpAndSettle();
+    final sourceOptions = find.byType(PopupMenuItem<int>);
+    expect(
+      tester.widgetList<PopupMenuItem<int>>(sourceOptions).map((i) => i.value),
+      [0, ...rootIds],
     );
-    final dropdown = filter;
-    expect(dropdown.items!.map((i) => i.value), [0, ...rootIds]);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
     final recentAll = find.descendant(
       of: find.byWidgetPredicate((w) => w is FilmShelf && w.title == '最近添加'),
       matching: find.text('查看全部'),
@@ -719,7 +723,9 @@ void main() {
     expect(find.text('取消收藏'), findsOneWidget);
     await tester.tapAt(const Offset(1100, 700));
     await tester.pumpAndSettle();
-    filter.onChanged!(rootIds.last);
+    await tester.tap(sourceFilter);
+    await tester.pumpAndSettle();
+    await tester.tap(sourceOptions.last);
     await settle();
     expect(c.works.single.title, '剧集作品');
     c.rootId = null;
@@ -1114,17 +1120,11 @@ void main() {
       ),
     );
     await settle();
-    final sortField = find.descendant(
-      of: find.byKey(const ValueKey('film-sort-filter')),
-      matching: find.byType(SPDropdownButtonFormField<FilmCatalogSortMode>),
-    );
-    expect(
-      tester
-          .widget<SPDropdownButtonFormField<FilmCatalogSortMode>>(sortField)
-          .initialValue,
-      FilmCatalogSortMode.title,
-    );
-    await tester.tap(find.byKey(const ValueKey('film-sort-direction')));
+    final sortField = find.byKey(const ValueKey('film-sort-filter'));
+    expect(c.sortMode, FilmCatalogSortMode.title);
+    await tester.tap(sortField);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('降序'));
     await settle();
     expect(c.sortDirection, FilmCatalogSortDirection.descending);
     await tester.tap(sortField);

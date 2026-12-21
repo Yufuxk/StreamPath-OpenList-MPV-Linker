@@ -1364,6 +1364,7 @@ const filmCatalogTranslations = <String, List<String>>{
   '电影': ['電影', '映画', 'Movies'],
   '剧集': ['劇集', 'シリーズ', 'Series'],
   '搜索库内作品': ['搜尋庫內作品', 'ライブラリ内を検索', 'Search library titles'],
+  '关闭搜索': ['關閉搜尋', '検索を閉じる', 'Close search'],
   '待整理': ['待整理', '要整理', 'Needs attention'],
   '待整理（{count}）': ['待整理（{count}）', '要整理（{count}）', 'Needs attention ({count})'],
   '按标题': ['按標題', 'タイトル順', 'By title'],

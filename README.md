@@ -6,22 +6,33 @@
 <p align="center">Windows 10/11 x64 · WebDAV / SMB / FTP / NFS · Jellyfin / Emby · 影视库</p>
 <p align="center"><a href="#快速开始">快速开始</a> · <a href="#影视库入门">影视库入门</a> · <a href="docs/PROJECT.md">技术与兼容说明</a></p>
 
-<p align="center"><img src="docs/images/readme/library-home.png" alt="StreamPath 影视库主页" width="100%"></p>
+<p align="center"><img src="docs/images/readme/library-home.png" alt="影视库主页" width="100%"></p>
 <p align="center"><sub>影视库主页</sub></p>
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/readme/series-detail.png" alt="作品详情页" width="100%"></td>
-    <td width="50%"><img src="docs/images/readme/episode-list.png" alt="剧集列表" width="100%"></td>
+    <td width="50%"><img src="docs/images/readme/movie-showcase.png" alt="每日精选橱窗" width="100%"></td>
+    <td width="50%"><img src="docs/images/readme/series-detail.png" alt="作品详情与演职人员" width="100%"></td>
   </tr>
   <tr>
-    <td align="center"><sub>作品详情、演职人员与关联资源</sub></td>
-    <td align="center"><sub>剧集浏览、简介与观看进度</sub></td>
+    <td align="center"><sub>每日精选橱窗</sub></td>
+    <td align="center"><sub>作品详情与演职人员</sub></td>
   </tr>
 </table>
 
-<p align="center"><img src="docs/images/readme/movie-showcase.png" alt="影片橱窗页" width="100%"></p>
-<p align="center"><sub>影片橱窗页</sub></p>
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/readme/episode-list.png" alt="剧集列表" width="100%"></td>
+    <td width="50%"><img src="docs/images/readme/work-relations.png" alt="作品脉络" width="100%"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>剧集列表</sub></td>
+    <td align="center"><sub>作品脉络</sub></td>
+  </tr>
+</table>
+
+<p align="center"><img src="docs/images/readme/all-titles.png" alt="全部影片" width="100%"></p>
+<p align="center"><sub>全部影片</sub></p>
 
 ## StreamPath 能做什么
 

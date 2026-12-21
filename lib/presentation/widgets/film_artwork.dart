@@ -157,6 +157,8 @@ class FilmPosterHoverSurface extends StatelessWidget {
     this.borderRadius,
     this.blurred = false,
     this.showBorder = true,
+    this.borderWidth = 1.5,
+    this.borderAlpha = .135,
     this.overlay,
     this.clipBehavior = Clip.antiAlias,
   });
@@ -166,6 +168,8 @@ class FilmPosterHoverSurface extends StatelessWidget {
   /// 已模糊内容沿用固定坐标的位图采样。
   final bool blurred;
   final bool showBorder;
+  final double borderWidth;
+  final double borderAlpha;
 
   /// 跟随海报缩放、绘制在描边之上的覆盖层；越界部分不由本组件裁剪。
   final Widget? overlay;
@@ -232,7 +236,9 @@ class FilmPosterHoverSurface extends StatelessWidget {
                           decoration: BoxDecoration(
                             borderRadius: borderRadius ?? scope.borderRadius,
                             border: Border.all(
-                              color: borderColor.withValues(alpha: 0.10),
+                              color: borderColor.withValues(alpha: borderAlpha),
+                              width: borderWidth,
+                              strokeAlign: BorderSide.strokeAlignInside,
                             ),
                           ),
                         ),

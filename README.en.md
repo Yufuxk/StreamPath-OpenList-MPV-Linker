@@ -8,22 +8,33 @@
 
 [StreamPath CLI](docs/cli/README.md) manages local and WebDAV libraries. Use `spc playlist list --output table` to browse playlists in a terminal, or use `--json` in scripts. The guide is in Simplified Chinese.
 
-<p align="center"><img src="docs/images/readme/library-home.png" alt="StreamPath Media Library Home" width="100%"></p>
+<p align="center"><img src="docs/images/readme/library-home.png" alt="Media Library Home" width="100%"></p>
 <p align="center"><sub>Media Library Home</sub></p>
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/readme/series-detail.png" alt="Title Details" width="100%"></td>
-    <td width="50%"><img src="docs/images/readme/episode-list.png" alt="Episode List" width="100%"></td>
+    <td width="50%"><img src="docs/images/readme/movie-showcase.png" alt="Daily Picks Showcase" width="100%"></td>
+    <td width="50%"><img src="docs/images/readme/series-detail.png" alt="Title Details and Cast" width="100%"></td>
   </tr>
   <tr>
-    <td align="center"><sub>Title details, cast and crew, and related resources</sub></td>
-    <td align="center"><sub>Episode browsing, descriptions, and watch progress</sub></td>
+    <td align="center"><sub>Daily Picks Showcase</sub></td>
+    <td align="center"><sub>Title Details and Cast</sub></td>
   </tr>
 </table>
 
-<p align="center"><img src="docs/images/readme/movie-showcase.png" alt="Movie Showcase" width="100%"></p>
-<p align="center"><sub>Movie Showcase</sub></p>
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/readme/episode-list.png" alt="Episode List" width="100%"></td>
+    <td width="50%"><img src="docs/images/readme/work-relations.png" alt="Work Relationships" width="100%"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Episode List</sub></td>
+    <td align="center"><sub>Work Relationships</sub></td>
+  </tr>
+</table>
+
+<p align="center"><img src="docs/images/readme/all-titles.png" alt="All Titles" width="100%"></p>
+<p align="center"><sub>All Titles</sub></p>
 
 ## What Can StreamPath Do?
 

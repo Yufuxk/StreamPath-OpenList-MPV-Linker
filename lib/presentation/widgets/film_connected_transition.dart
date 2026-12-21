@@ -7,6 +7,7 @@ import 'package:flutter/rendering.dart'
         RenderProxySliver,
         SliverHitTestResult;
 
+import '../theme/app_theme.dart';
 import 'transition_content.dart';
 import 'directory_scroll_view.dart';
 
@@ -178,7 +179,7 @@ class _PosterShuttle extends StatelessWidget {
       filterQuality: FilterQuality.medium,
     );
     final child = ClipRRect(
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: AppTheme.workPosterRadius,
       child: poster.decorate?.call(image) ?? image,
     );
     if (poster._flightEdge == null) return child;

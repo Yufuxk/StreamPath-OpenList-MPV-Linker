@@ -501,6 +501,61 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('cover border uses a 1.5px inset line and supports overrides', (
+    tester,
+  ) async {
+    Future<void> pump({double width = 1.5, double alpha = .135}) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 100,
+                height: 150,
+                child: FilmPosterHover(
+                  child: FilmPosterHoverSurface(
+                    borderWidth: width,
+                    borderAlpha: alpha,
+                    child: const ColoredBox(color: Colors.black),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    Border borderOf(WidgetTester tester) {
+      final decorated = tester.widget<DecoratedBox>(
+        find.byWidgetPredicate((widget) {
+          if (widget is! DecoratedBox) return false;
+          final decoration = widget.decoration;
+          if (decoration is! BoxDecoration) return false;
+          final border = decoration.border;
+          return border is Border && border.top.width > 0;
+        }),
+      );
+      return (decorated.decoration as BoxDecoration).border! as Border;
+    }
+
+    await pump();
+    final border = borderOf(tester);
+    expect(border.top.width, 1.5);
+    expect(border.top.strokeAlign, BorderSide.strokeAlignInside);
+    expect(border.top.color.r, Colors.white.r);
+    expect(border.top.color.g, Colors.white.g);
+    expect(border.top.color.b, Colors.white.b);
+    expect(border.top.color.a, closeTo(.135, .0001));
+
+    await pump(width: 1, alpha: .10);
+    final override = borderOf(tester);
+    expect(override.top.width, 1);
+    expect(override.top.color.a, closeTo(.10, .0001));
+    expect(tester.takeException(), isNull);
+  });
 }
 
 class _NoToken extends TmdbCredentialStore {

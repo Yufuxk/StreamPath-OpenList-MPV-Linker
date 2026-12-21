@@ -170,9 +170,9 @@ class FilmDetailActionSurface extends StatelessWidget {
       borderRadius: BorderRadius.circular(radius),
       boxShadow: const [
         BoxShadow(
-          color: Color(0x33000000),
-          blurRadius: 6,
-          offset: Offset(0, 2),
+          color: Color(0x1F000000),
+          blurRadius: 4,
+          offset: Offset(0, 1),
         ),
       ],
     ),

@@ -213,7 +213,7 @@ class _ArtworkPickerState extends State<_ArtworkPicker> {
                           children: [
                             Expanded(
                               child: ClipRRect(
-                                borderRadius: BorderRadius.circular(8),
+                                borderRadius: BorderRadius.circular(12),
                                 child: Image.file(
                                   _cached[i].$1,
                                   key: ValueKey(_cached[i].$1.path),

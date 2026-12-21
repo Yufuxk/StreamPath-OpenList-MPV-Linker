@@ -322,8 +322,8 @@ class _FilmWatchOverlayState extends State<FilmWatchOverlay> {
             letterSpacing: .3,
             shadows: const [
               Shadow(
-                color: Color(0x73000000),
-                blurRadius: 4,
+                color: Color(0x47000000),
+                blurRadius: 3,
                 offset: Offset(0, 1),
               ),
             ],
@@ -339,8 +339,8 @@ class _FilmWatchOverlayState extends State<FilmWatchOverlay> {
               borderRadius: AppTheme.controlRadius,
               boxShadow: [
                 BoxShadow(
-                  color: Color(0x80000000),
-                  blurRadius: 12,
+                  color: Color(0x4D000000),
+                  blurRadius: 8,
                   spreadRadius: -3,
                 ),
               ],

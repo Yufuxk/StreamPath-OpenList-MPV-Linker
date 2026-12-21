@@ -4,8 +4,6 @@ import '../widgets/cinematic_states.dart';
 import 'film_playlist_page.dart';
 import 'film_library_shell.dart';
 import '../widgets/sp_menu.dart';
-import '../widgets/sp_controls.dart';
-import '../widgets/sp_control_bar.dart';
 import '../widgets/sp_search_field.dart';
 import '../widgets/sp_notice.dart';
 import 'film_related_page.dart';
@@ -15,6 +13,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/models/film_catalog_item.dart';
@@ -67,12 +66,20 @@ class FilmLibraryPage extends StatefulWidget {
   State<FilmLibraryPage> createState() => _FilmLibraryPageState();
 }
 
+enum _FilmToolbarPopup { search, source, sort }
+
 class _FilmLibraryPageState extends State<FilmLibraryPage>
     with StreamPathTransitionState {
+  static const _toolbarDividerWidth = 12.0;
+  static const _libraryTitleInset = 10.0;
+
   MaterialPageRoute<void>? _detailRoute;
   MaterialPageRoute<void>? _featuredRoute;
   late Future<FilmCatalogController> _catalog;
   final _search = TextEditingController();
+  final _searchOverlay = OverlayPortalController();
+  final _searchFieldFocus = FocusNode();
+  final _searchButtonFocus = FocusNode();
   final _scroll = SmoothWheelScrollController();
   final _homeScroll = SmoothWheelScrollController();
   FilmCatalogController? _controller;
@@ -83,6 +90,8 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
   final _syncing = <String>{};
   bool _prefetchScheduled = false;
   bool _browse = false;
+  _FilmToolbarPopup? _toolbarPopup;
+  bool get _searchOpen => _toolbarPopup == _FilmToolbarPopup.search;
   bool _startupFrameScheduled = false;
   bool _catalogReady = false;
   bool _continueReady = true;
@@ -201,6 +210,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
   void _selectLibrary(String value, {int? openRoot}) {
     final source = value.isEmpty ? null : value;
     if (source == _sourceId) return;
+    _closeSearch();
     _lastLoadError = null;
     _lastSyncError = source == null
         ? null
@@ -219,7 +229,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
     });
   }
 
-  Widget _librarySelector({bool expands = false}) {
+  Widget _librarySelector({bool header = false}) {
     final app = context.watch<AppState>();
     final servers = app.mediaConnections.where((row) {
       if (!row.enabled || !row.kind.isMediaServer || row.includeInMainLibrary) {
@@ -248,445 +258,458 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
         _selectLibrary('', openRoot: root);
       });
     }
-    return SizedBox(
-      width: 150,
-      child: SPDropdownButtonFormField<String>(
-        menuIcon: SPIcons.library,
-        key: const ValueKey('film-library-selector'),
-        initialValue: servers.any((row) => row.id == _sourceId)
-            ? _sourceId
-            : '',
-        isExpanded: true,
-        expands: expands,
-        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-          fontWeight: AppTheme.fontWeight(context, FontWeight.w600),
+    final theme = Theme.of(context);
+    final selector = SPDropdownButtonFormField<String>(
+      menuIcon: SPIcons.library,
+      key: const ValueKey('film-library-selector'),
+      initialValue: servers.any((row) => row.id == _sourceId) ? _sourceId : '',
+      isExpanded: true,
+      expands: header,
+      style: (header ? theme.textTheme.titleLarge : theme.textTheme.bodySmall)
+          ?.copyWith(fontWeight: AppTheme.fontWeight(context, FontWeight.w600)),
+      dropdownColor: AppTheme.dropdownMenuColor(theme),
+      borderRadius: AppTheme.dropdownBorderRadius,
+      menuMinWidth: header ? 224 : null,
+      icon: header
+          ? Icon(
+              SPIcons.chevronDown,
+              size: 12,
+              color: theme.colorScheme.onSurfaceVariant,
+            )
+          : null,
+      decoration: header
+          ? const InputDecoration(
+              filled: false,
+              contentPadding: EdgeInsets.symmetric(
+                horizontal: _libraryTitleInset,
+              ),
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
+            )
+          : const InputDecoration(isDense: true),
+      items: [
+        const DropdownMenuItem(
+          value: '',
+          child: AppText('主影视库', maxLines: 1, overflow: TextOverflow.ellipsis),
         ),
-        dropdownColor: AppTheme.dropdownMenuColor(Theme.of(context)),
-        borderRadius: AppTheme.dropdownBorderRadius,
-        decoration: const InputDecoration(isDense: true),
-        items: [
-          const DropdownMenuItem(value: '', child: AppText('主影视库')),
-          for (final server in servers)
-            DropdownMenuItem(
-              value: server.id,
-              child: Text(
-                server.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+        for (final server in servers)
+          DropdownMenuItem(
+            value: server.id,
+            child: Text(
+              server.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+      ],
+      onTap: header ? _closeSearch : null,
+      onChanged: (value) => _selectLibrary(value!),
+    );
+    return header
+        ? IntrinsicWidth(child: selector)
+        : SizedBox(width: 150, child: selector);
+  }
+
+  void _toggleSearch() {
+    if (_searchOpen) {
+      _closeSearch();
+      return;
+    }
+    setState(() => _toolbarPopup = _FilmToolbarPopup.search);
+    _searchOverlay.show();
+    _searchFieldFocus.requestFocus();
+  }
+
+  void _closeSearch() {
+    if (!_searchOpen) return;
+    _searchFieldFocus.unfocus();
+    _searchOverlay.hide();
+    setState(() => _toolbarPopup = null);
+  }
+
+  void _menuVisibilityChanged(_FilmToolbarPopup popup, bool open) {
+    if (open) {
+      _closeSearch();
+      setState(() => _toolbarPopup = popup);
+    } else if (_toolbarPopup == popup) {
+      setState(() => _toolbarPopup = null);
+    }
+  }
+
+  Widget _sourceFilter(BuildContext context, FilmCatalogController c) {
+    final root = c.browseRoots.where((root) => root.id == c.rootId).firstOrNull;
+    final l10n = context.l10n;
+    final label = root == null ? l10n.text('全部来源') : _sourceTitle(root);
+    return SPPopupMenuButton<int>(
+      key: const ValueKey('film-root-filter'),
+      tooltip: '${l10n.text('来源')} · $label',
+      icon: const Icon(SPIcons.filter),
+      isSelected: _toolbarPopup == _FilmToolbarPopup.source,
+      onMenuVisibilityChanged: (open) =>
+          _menuVisibilityChanged(_FilmToolbarPopup.source, open),
+      offset: const Offset(0, AppTheme.controlHeight),
+      initialValue: root?.id ?? 0,
+      itemBuilder: (_) => [
+        PopupMenuItem(
+          value: 0,
+          child: SPMenuItemContent(
+            icon: root == null ? SPIcons.checkmark : SPIcons.library,
+            child: const AppText('全部来源'),
+          ),
+        ),
+        for (final source in c.browseRoots)
+          PopupMenuItem(
+            value: source.id,
+            child: SPMenuItemContent(
+              icon: root?.id == source.id ? SPIcons.checkmark : SPIcons.folder,
+              child: Text(_sourceTitle(source)),
+            ),
+          ),
+      ],
+      onSelected: (value) {
+        _showBrowse(true);
+        c.rootId = value == 0 ? null : value;
+        c.sectionId = null;
+        c.refresh(home: false);
+      },
+    );
+  }
+
+  Widget _sortMenu(BuildContext context, FilmCatalogController c) {
+    String modeLabel(FilmCatalogSortMode mode) => switch (mode) {
+      FilmCatalogSortMode.title => '按标题',
+      FilmCatalogSortMode.added => '按收录时间',
+      FilmCatalogSortMode.year => '按年份',
+      FilmCatalogSortMode.rating => '按评分',
+    };
+    String directionLabel(FilmCatalogSortDirection direction) =>
+        direction == FilmCatalogSortDirection.ascending ? '升序' : '降序';
+
+    final l10n = context.l10n;
+    return SPPopupMenuButton<Object>(
+      key: const ValueKey('film-sort-filter'),
+      tooltip:
+          '${l10n.text('排序')} · ${l10n.text(modeLabel(c.sortMode))} · '
+          '${l10n.text(directionLabel(c.sortDirection))}',
+      icon: const Icon(SPIcons.sort),
+      isSelected: _toolbarPopup == _FilmToolbarPopup.sort,
+      selectedValues: {c.sortMode, c.sortDirection},
+      onMenuVisibilityChanged: (open) =>
+          _menuVisibilityChanged(_FilmToolbarPopup.sort, open),
+      offset: const Offset(0, AppTheme.controlHeight),
+      itemBuilder: (_) => [
+        for (final mode in FilmCatalogSortMode.values)
+          PopupMenuItem(
+            value: mode,
+            child: SPMenuItemContent(
+              icon: c.sortMode == mode ? SPIcons.checkmark : SPIcons.sort,
+              child: AppText(modeLabel(mode)),
+            ),
+          ),
+        const PopupMenuDivider(),
+        for (final direction in FilmCatalogSortDirection.values)
+          PopupMenuItem(
+            value: direction,
+            child: SPMenuItemContent(
+              icon: c.sortDirection == direction
+                  ? SPIcons.checkmark
+                  : direction == FilmCatalogSortDirection.ascending
+                  ? SPIcons.up
+                  : SPIcons.down,
+              child: AppText(directionLabel(direction)),
+            ),
+          ),
+      ],
+      onSelected: (value) {
+        if (value is FilmCatalogSortMode) {
+          c.setSort(value);
+        } else if (c.sortDirection != value) {
+          c.toggleSortDirection();
+        }
+        c.refresh(home: false);
+      },
+    );
+  }
+
+  Widget _toolbarActions(BuildContext context, FilmCatalogController c) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final l10n = context.l10n;
+    final iconColor = theme.brightness == Brightness.dark
+        ? Colors.white
+        : scheme.onSurface;
+    final iconStyle = theme.iconButtonTheme.style ?? const ButtonStyle();
+    return IconButtonTheme(
+      data: IconButtonThemeData(
+        style: iconStyle.copyWith(
+          iconColor: WidgetStatePropertyAll(iconColor),
+          iconSize: const WidgetStatePropertyAll(20),
+          backgroundBuilder: (context, states, child) {
+            if (!states.contains(WidgetState.selected)) return child!;
+            return Stack(
+              alignment: Alignment.center,
+              children: [
+                child!,
+                Positioned(
+                  bottom: 3,
+                  child: IgnorePointer(
+                    child: Container(
+                      key: const ValueKey('film-toolbar-popup-indicator'),
+                      width: 16,
+                      height: 2,
+                      decoration: BoxDecoration(
+                        color: scheme.primary,
+                        borderRadius: AppTheme.pillRadius,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+          fixedSize: const WidgetStatePropertyAll(
+            Size.square(AppTheme.controlHeight),
+          ),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+      ),
+      child: Wrap(
+        alignment: WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          TapRegion(
+            groupId: _searchOverlay,
+            child: IconButton(
+              key: const ValueKey('film-library-search-toggle'),
+              focusNode: _searchButtonFocus,
+              tooltip: l10n.text(_searchOpen ? '关闭搜索' : '搜索库内作品'),
+              isSelected: _searchOpen,
+              icon: const Icon(SPIcons.search),
+              onPressed: _toggleSearch,
+            ),
+          ),
+          _sourceFilter(context, c),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _sortMenu(context, c),
+              SizedBox(
+                height: 16,
+                child: VerticalDivider(
+                  width: _toolbarDividerWidth,
+                  thickness: 1,
+                  color: iconColor.withValues(alpha: .18),
+                ),
+              ),
+            ],
+          ),
+          IconButton(
+            key: const ValueKey('film-playlists-button'),
+            tooltip: l10n.text('播放列表'),
+            icon: const Icon(SPIcons.list),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => StreamPathTransitionContent(
+                  shellBuilder: (_) => const StreamPathPageShell(),
+                  contentBuilder: (_) => FilmPlaylistPage(
+                    catalog: c,
+                    sidebarInset: widget.sidebarInset,
+                    onPlay: (snapshot, index, {loop = false}) => context
+                        .findAncestorStateOfType<FilmLibraryShellState>()!
+                        .playPlaylist(snapshot, index, loop: loop),
+                  ),
+                ),
               ),
             ),
+          ),
+          IconButton(
+            key: const ValueKey('film-relations-button'),
+            tooltip: l10n.text('作品脉络'),
+            icon: const Icon(SPIcons.link),
+            onPressed: () => _openRelationCanvas(c),
+          ),
+          IconButton(
+            key: const ValueKey('film-pending-button'),
+            tooltip: l10n.format('待整理（{count}）', {'count': c.pendingCount}),
+            icon: Badge(
+              isLabelVisible: c.pendingCount > 0,
+              label: Text(c.pendingCount > 99 ? '99+' : '${c.pendingCount}'),
+              backgroundColor: scheme.primary,
+              textColor: scheme.onPrimary,
+              child: const Icon(SPIcons.folderOpen),
+            ),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => StreamPathTransitionContent(
+                  shellBuilder: (_) => const StreamPathPageShell(),
+                  contentBuilder: (_) => FilmPendingPage(
+                    catalog: c,
+                    onOpenItem: widget.onOpenItem,
+                    sidebarInset: widget.sidebarInset,
+                  ),
+                ),
+              ),
+            ),
+          ),
         ],
-        onChanged: (value) => _selectLibrary(value!),
       ),
     );
   }
 
-  InputDecoration _filterDecoration(String label) => InputDecoration(
-    prefixIconConstraints: const BoxConstraints(minWidth: 0, minHeight: 0),
-    prefixIcon: Padding(
-      padding: const EdgeInsets.only(left: 12, right: 6),
-      child: Text(
-        '${context.l10n.text(label)}：',
-        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-          color: Theme.of(context).colorScheme.onSurfaceVariant,
-        ),
-      ),
-    ),
-  );
-
-  double _toolbarControlHeight(BuildContext context) {
-    final scale = MediaQuery.textScalerOf(context).scale(13) / 13;
-    return math.max(AppTheme.controlHeight, 20 * scale + 20);
-  }
-
-  List<double> _toolbarWidths(BuildContext context, FilmCatalogController c) {
-    final scale = MediaQuery.textScalerOf(context).scale(13) / 13;
-    double actionWidth(String label, double extra, {TextStyle? style}) {
-      final painter = TextPainter(
-        text: TextSpan(
-          text: context.l10n.text(label),
-          style: style ?? Theme.of(context).textTheme.labelLarge,
-        ),
-        textDirection: Directionality.of(context),
-        textScaler: MediaQuery.textScalerOf(context),
-      )..layout();
-      final width = painter.width + extra;
-      painter.dispose();
-      return width;
-    }
-
-    return [
-      150 * scale,
-      260 * scale,
-      190 * scale,
-      210 * scale,
-      actionWidth('播放列表', 52),
-      actionWidth(
-        '待整理',
-        72 +
-            actionWidth(
-              '${c.pendingCount}',
-              0,
-              style: Theme.of(context).textTheme.labelSmall,
+  Widget _searchPopup(
+    BuildContext context,
+    FilmCatalogController c,
+    OverlayChildLayoutInfo layout,
+  ) {
+    final anchor = MatrixUtils.transformPoint(
+      layout.childPaintTransform,
+      layout.childSize.bottomRight(Offset.zero),
+    );
+    return Positioned(
+      top: anchor.dy + 6,
+      right: layout.overlaySize.width - anchor.dx,
+      width: math.min(360, layout.childSize.width),
+      child: TapRegion(
+        groupId: _searchOverlay,
+        onTapOutside: (_) => _closeSearch(),
+        child: CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.escape): () {
+              _closeSearch();
+              _searchButtonFocus.requestFocus();
+            },
+          },
+          child: ListenableBuilder(
+            listenable: _searchFieldFocus,
+            builder: (context, child) => SPMenuSurface(
+              borderColor: _searchFieldFocus.hasFocus
+                  ? Theme.of(context).colorScheme.primary
+                  : null,
+              child: child!,
             ),
+            child: Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: SizedBox(
+                key: const ValueKey('film-library-search'),
+                height: AppTheme.controlHeightFor(context),
+                child: SPSearchField(
+                  controller: _search,
+                  focusNode: _searchFieldFocus,
+                  tapGroup: _searchOverlay,
+                  borderless: true,
+                  hintText: context.l10n.text('搜索库内作品'),
+                  onSearch: (value) {
+                    _showBrowse(true);
+                    c.query = value;
+                    c.refresh(home: false);
+                    _searchFieldFocus.requestFocus();
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
-      actionWidth('作品脉络', 52),
-      if (_browse) _toolbarControlHeight(context),
-    ];
+    );
   }
 
-  static const _toolbarInsets = AppTheme.controlGap * 2 + 2;
-
-  double _toolbarWidth(List<double> widths, double available) => math.min(
-    available,
-    widths.fold<double>(0, (sum, width) => sum + width) +
-        (widths.length - 1) * AppTheme.controlGap +
-        _toolbarInsets,
-  );
-
-  double _toolbarHeight(FilmCatalogController c) {
-    final widths = _toolbarWidths(context, c);
-    final available =
-        _toolbarWidth(
-          widths,
-          MediaQuery.sizeOf(context).width -
-              widget.sidebarInset -
-              AppTheme.pageInset * 2,
-        ) -
-        _toolbarInsets;
-    var rows = 1;
-    var used = 0.0;
-    for (final width in [
-      widths[0],
-      if (_browse) widths[7],
-      ...widths.skip(1).take(6),
-    ]) {
-      final itemWidth = math.min(width, available);
-      if (used > 0 && used + AppTheme.controlGap + itemWidth > available) {
-        rows++;
-        used = 0;
-      }
-      used += (used == 0 ? 0 : AppTheme.controlGap) + itemWidth;
-    }
-    return rows * _toolbarControlHeight(context) +
-        (rows - 1) * AppTheme.controlGap +
-        50;
-  }
-
-  Widget _toolbar(FilmCatalogController c, bool switching) => Builder(
-    builder: (context) => LayoutBuilder(
-      builder: (context, constraints) {
-        final widths = _toolbarWidths(context, c);
-        return SizedBox(
-          width: _toolbarWidth(widths, constraints.maxWidth),
-          child: SPControlBar(
-            key: const ValueKey('film-library-toolbar'),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final widths = _toolbarWidths(context, c)
-                    .map((width) => math.min(width, constraints.maxWidth))
-                    .toList();
-                final controlHeight = _toolbarControlHeight(context);
-                final sortAscending =
-                    c.sortDirection == FilmCatalogSortDirection.ascending;
-                return Wrap(
-                  spacing: AppTheme.controlGap,
-                  runSpacing: AppTheme.controlGap,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    SizedBox(
-                      key: const ValueKey('film-toolbar-library'),
-                      width: widths[0],
-                      height: controlHeight,
-                      child: _librarySelector(expands: true),
+  Widget _toolbar(FilmCatalogController c, bool switching) => Material(
+    key: const ValueKey('film-library-toolbar'),
+    type: MaterialType.transparency,
+    child: SafeArea(
+      bottom: false,
+      child: Padding(
+        padding: EdgeInsetsDirectional.fromSTEB(
+          _browse
+              ? AppTheme.pageInset
+              : AppTheme.pageInset - _libraryTitleInset,
+          8,
+          AppTheme.pageInset,
+          8,
+        ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final controlHeight = AppTheme.controlHeightFor(context);
+            const commandsWidth =
+                AppTheme.controlHeight * 6 + _toolbarDividerWidth;
+            const gap = 12.0;
+            final titleWidth = constraints.maxWidth - commandsWidth - gap;
+            final stacked =
+                titleWidth < MediaQuery.textScalerOf(context).scale(150);
+            return OverlayPortal.overlayChildLayoutBuilder(
+              controller: _searchOverlay,
+              overlayChildBuilder: (context, layout) =>
+                  _searchPopup(context, c, layout),
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: gap,
+                runSpacing: 4,
+                children: [
+                  ConstrainedBox(
+                    key: const ValueKey('film-toolbar-library'),
+                    constraints: BoxConstraints(
+                      minWidth: stacked ? constraints.maxWidth : 0,
+                      maxWidth: stacked ? constraints.maxWidth : titleWidth,
                     ),
-                    ...[
-                      if (_browse)
-                        SizedBox(
-                          key: const ValueKey('film-toolbar-home'),
-                          width: widths[7],
-                          child: FilmNavigationBackButton.toolbar(
-                            height: controlHeight,
-                            onPressed: () {
-                              _showBrowse(false);
-                              c.type = null;
-                              c.query = '';
-                              c.rootId = null;
-                              c.sectionId = null;
-                              _search.clear();
-                              c.refresh(home: false);
-                            },
-                          ),
-                        ),
-                      SizedBox(
-                        key: const ValueKey('film-library-search'),
-                        width: widths[1],
-                        child: SPSearchField(
-                          controller: _search,
-                          hintText: context.l10n.text('搜索库内作品'),
-                          onSearch: (value) {
-                            _showBrowse(true);
-                            c.query = value;
-                            c.refresh(home: false);
-                          },
-                        ),
-                      ),
-                      SizedBox(
-                        key: const ValueKey('film-toolbar-source'),
-                        width: widths[2],
-                        height: controlHeight,
-                        child: SPDropdownButtonFormField<int>(
-                          menuIcon: SPIcons.folder,
-                          key: const ValueKey('film-root-filter'),
-                          dropdownColor: AppTheme.dropdownMenuColor(
-                            Theme.of(context),
-                          ),
-                          borderRadius: AppTheme.dropdownBorderRadius,
-                          isExpanded: true,
-                          expands: true,
-                          initialValue: c.rootId ?? 0,
-                          style: Theme.of(context).textTheme.bodySmall,
-                          decoration: _filterDecoration('来源'),
-                          items: [
-                            const DropdownMenuItem(
-                              value: 0,
-                              child: AppText(
-                                '全部来源',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            for (final root in c.browseRoots)
-                              DropdownMenuItem(
-                                value: root.id,
-                                child: Text(
-                                  _sourceTitle(root),
-                                  overflow: TextOverflow.ellipsis,
-                                  maxLines: 1,
-                                ),
-                              ),
-                          ],
-                          onChanged: (value) {
-                            _showBrowse(true);
-                            c.rootId = value == 0 ? null : value;
-                            c.sectionId = null;
-                            c.refresh(home: false);
-                          },
-                        ),
-                      ),
-                      SizedBox(
-                        key: const ValueKey('film-sort-filter'),
-                        width: widths[3],
-                        height: controlHeight,
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child:
-                                  SPDropdownButtonFormField<
-                                    FilmCatalogSortMode
-                                  >(
-                                    menuIcon: SPIcons.sort,
-                                    dropdownColor: AppTheme.dropdownMenuColor(
-                                      Theme.of(context),
-                                    ),
-                                    borderRadius: AppTheme.dropdownBorderRadius,
-                                    isExpanded: true,
-                                    expands: true,
-                                    initialValue: c.sortMode,
-                                    style: Theme.of(
-                                      context,
-                                    ).textTheme.bodySmall,
-                                    decoration: _filterDecoration('排序'),
-                                    items: [
-                                      for (final mode
-                                          in FilmCatalogSortMode.values)
-                                        DropdownMenuItem(
-                                          value: mode,
-                                          child: AppText(
-                                            switch (mode) {
-                                              FilmCatalogSortMode.title =>
-                                                '按标题',
-                                              FilmCatalogSortMode.added =>
-                                                '按收录时间',
-                                              FilmCatalogSortMode.year => '按年份',
-                                              FilmCatalogSortMode.rating =>
-                                                '按评分',
-                                            },
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
-                                    ],
-                                    onChanged: (value) {
-                                      if (value == null) return;
-                                      c.setSort(value);
-                                      c.refresh(home: false);
-                                    },
-                                  ),
-                            ),
-                            const SizedBox(width: 8),
-                            Tooltip(
-                              message: context.l10n.text(
-                                sortAscending ? '升序' : '降序',
-                              ),
-                              child: SizedBox.square(
-                                dimension: controlHeight,
-                                child: SPButton(
-                                  controlKey: const ValueKey(
-                                    'film-sort-direction',
-                                  ),
-                                  padding: EdgeInsets.zero,
-                                  minimumHeight: controlHeight,
-                                  label: Icon(
-                                    sortAscending ? SPIcons.up : SPIcons.down,
-                                    size: 16,
-                                  ),
+                    child: Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      widthFactor: 1,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_browse) ...[
+                            IgnorePointer(
+                              ignoring: switching,
+                              child: ExcludeFocus(
+                                excluding: switching,
+                                child: FilmNavigationBackButton(
+                                  key: const ValueKey('film-toolbar-home'),
+                                  tooltip: '主页',
                                   onPressed: () {
-                                    c.toggleSortDirection();
+                                    _showBrowse(false);
+                                    c.type = null;
+                                    c.query = '';
+                                    c.rootId = null;
+                                    c.sectionId = null;
+                                    _search.clear();
                                     c.refresh(home: false);
                                   },
                                 ),
                               ),
                             ),
+                            const SizedBox(width: 8),
                           ],
-                        ),
-                      ),
-                      SizedBox(
-                        key: const ValueKey('film-playlists-button'),
-                        width: widths[4],
-                        height: controlHeight,
-                        child: SPButton(
-                          minimumHeight: controlHeight,
-                          borderRadius: AppTheme.controlRadius,
-                          icon: Icon(
-                            SPIcons.list,
-                            size: 16,
-                            color: Theme.of(context).colorScheme.primary,
-                          ),
-                          label: const AppText('播放列表'),
-                          onPressed: () => Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => StreamPathTransitionContent(
-                                shellBuilder: (_) =>
-                                    const StreamPathPageShell(),
-                                contentBuilder: (_) => FilmPlaylistPage(
-                                  catalog: c,
-                                  sidebarInset: widget.sidebarInset,
-                                  onPlay: (snapshot, index, {loop = false}) =>
-                                      context
-                                          .findAncestorStateOfType<
-                                            FilmLibraryShellState
-                                          >()!
-                                          .playPlaylist(
-                                            snapshot,
-                                            index,
-                                            loop: loop,
-                                          ),
-                                ),
-                              ),
+                          Flexible(
+                            child: SizedBox(
+                              height: controlHeight,
+                              child: _librarySelector(header: true),
                             ),
                           ),
-                        ),
+                        ],
                       ),
-                      SizedBox(
-                        key: const ValueKey('film-pending-button'),
-                        width: widths[5],
-                        height: controlHeight,
-                        child: SPButton(
-                          minimumHeight: controlHeight,
-                          borderRadius: AppTheme.controlRadius,
-                          icon: Icon(
-                            SPIcons.folder,
-                            size: 16,
-                            color: Theme.of(context).colorScheme.primary,
-                          ),
-                          onPressed: () => Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => StreamPathTransitionContent(
-                                shellBuilder: (_) =>
-                                    const StreamPathPageShell(),
-                                contentBuilder: (_) => FilmPendingPage(
-                                  catalog: c,
-                                  onOpenItem: widget.onOpenItem,
-                                  sidebarInset: widget.sidebarInset,
-                                ),
-                              ),
-                            ),
-                          ),
-                          label: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const AppText('待整理'),
-                              const SizedBox(width: 8),
-                              Semantics(
-                                label: context.l10n.format('待整理（{count}）', {
-                                  'count': c.pendingCount,
-                                }),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.primary,
-                                    borderRadius: AppTheme.pillRadius,
-                                  ),
-                                  child: Text(
-                                    '${c.pendingCount}',
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .labelSmall
-                                        ?.copyWith(
-                                          color: Theme.of(
-                                            context,
-                                          ).colorScheme.onPrimary,
-                                        ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-
-                      SizedBox(
-                        key: const ValueKey('film-relations-button'),
-                        width: widths[6],
-                        height: controlHeight,
-                        child: SPButton(
-                          minimumHeight: controlHeight,
-                          borderRadius: AppTheme.controlRadius,
-                          icon: Icon(
-                            SPIcons.link,
-                            size: 16,
-                            color: Theme.of(context).colorScheme.primary,
-                          ),
-                          label: const AppText('作品脉络'),
-                          onPressed: () => _openRelationCanvas(c),
-                        ),
-                      ),
-                    ].map(
-                      (control) => IgnorePointer(
-                        key: control.key == null ? null : ValueKey(control.key),
+                    ),
+                  ),
+                  SizedBox(
+                    width: stacked ? constraints.maxWidth : null,
+                    child: Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      widthFactor: 1,
+                      child: IgnorePointer(
                         ignoring: switching,
-                        child: SizedBox(
-                          height: controlHeight,
-                          child: ExcludeFocus(
-                            excluding: switching,
-                            child: control,
-                          ),
+                        child: ExcludeFocus(
+                          excluding: switching,
+                          child: _toolbarActions(context, c),
                         ),
                       ),
                     ),
-                  ],
-                );
-              },
-            ),
-          ),
-        );
-      },
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
     ),
   );
 
@@ -696,6 +719,8 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
     _controller?.taskChanges.removeListener(_catalogTasksChanged);
     if (_controller?.sourceId != null) unawaited(_controller?.close());
     _search.dispose();
+    _searchFieldFocus.dispose();
+    _searchButtonFocus.dispose();
     _scroll.dispose();
     _homeScroll.dispose();
     super.dispose();
@@ -815,41 +840,20 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
               FilmConnectedHomeContent(
                 child: Padding(
                   padding: EdgeInsets.only(left: widget.sidebarInset),
-                  child: Theme(
-                    data: Theme.of(context).copyWith(
-                      inputDecorationTheme: Theme.of(context)
-                          .inputDecorationTheme
-                          .copyWith(
-                            fillColor: Theme.of(context).colorScheme.surface
-                                .withValues(
-                                  alpha:
-                                      Theme.of(context).brightness ==
-                                          Brightness.dark
-                                      ? .28
-                                      : .64,
-                                ),
-                          ),
-                    ),
-                    child: Scaffold(
-                      backgroundColor: Colors.transparent,
-                      appBar: AppBar(
-                        toolbarHeight: _toolbarHeight(c),
-                        titleSpacing: AppTheme.pageInset,
-                        backgroundColor: Colors.transparent,
-                        shape: const Border(),
-                        title: MediaQuery(
-                          data: MediaQuery.of(context),
-                          child: _toolbar(c, switching),
-                        ),
-                      ),
-                      body: IgnorePointer(
-                        ignoring: switching,
-                        child: ExcludeFocus(
-                          excluding: switching,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Expanded(
+                  child: Scaffold(
+                    backgroundColor: Colors.transparent,
+                    body: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _toolbar(c, switching),
+                        Expanded(
+                          child: MediaQuery.removePadding(
+                            context: context,
+                            removeTop: true,
+                            child: IgnorePointer(
+                              ignoring: switching,
+                              child: ExcludeFocus(
+                                excluding: switching,
                                 child: IndexedStack(
                                   index: _browse ? 1 : 0,
                                   children: [
@@ -944,10 +948,10 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                                   ],
                                 ),
                               ),
-                            ],
+                            ),
                           ),
                         ),
-                      ),
+                      ],
                     ),
                   ),
                 ),
@@ -1002,6 +1006,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
     String? sectionId,
   }) => FilmShelf(
     title: title,
+    compactHeading: true,
     count: works.length,
     onShowAll: () {
       if (sectionId == 'daily') {
@@ -1105,6 +1110,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
     if (_browse != browse) {
       (_browse ? _scroll : _homeScroll).stopWheelScroll();
     }
+    if (!browse) _closeSearch();
     setState(() => _browse = browse);
   }
 
@@ -1125,6 +1131,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
         .toList();
     return FilmShelf(
       title: group.label,
+      compactHeading: true,
       count: categories.length,
       height: 180,
       itemWidth: 320,
@@ -1139,6 +1146,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
 
   Widget _collectionShelf(FilmCatalogController c) => FilmShelf(
     title: '合集',
+    compactHeading: true,
     count: c.collections.length,
     height: 304,
     onShowAll: () => _openFeatured(c, 'collections'),
@@ -1256,6 +1264,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
 
   Widget _sourceShelf(FilmCatalogController c) => FilmShelf(
     title: '媒体来源',
+    compactHeading: true,
     count: c.browseRoots.length,
     height: 188,
     itemWidth: 280,

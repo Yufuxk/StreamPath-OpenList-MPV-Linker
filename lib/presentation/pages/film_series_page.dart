@@ -10,6 +10,7 @@ import '../controllers/film_catalog_controller.dart';
 import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
 import '../state/app_state.dart';
+import '../theme/app_theme.dart';
 import '../widgets/adaptive_film_backdrop.dart';
 import '../widgets/cinematic_states.dart';
 import '../widgets/film_artwork.dart';
@@ -114,11 +115,11 @@ class FilmRelationShelf extends StatelessWidget {
                   child: AspectRatio(
                     aspectRatio: 2 / 3,
                     child: SkeletonRegion(
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: AppTheme.workPosterRadius,
                       child: FilmArtwork(
                         cache: catalog.images,
                         path: item?.posterPath,
-                        borderRadius: 8,
+                        borderRadius: 17,
                       ),
                     ),
                   ),

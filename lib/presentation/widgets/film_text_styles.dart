@@ -11,8 +11,8 @@ abstract final class FilmTextStyles {
       : foreground;
 
   static const shadows = [
-    Shadow(color: Color(0xCC000000), offset: Offset(0, 1), blurRadius: 3),
-    Shadow(color: Color(0x80000000), offset: Offset(0, 2), blurRadius: 8),
+    Shadow(color: Color(0x8C000000), offset: Offset(0, 1), blurRadius: 2),
+    Shadow(color: Color(0x47000000), offset: Offset(0, 1.5), blurRadius: 5),
   ];
 
   static const overviewMaxWidth = 620.0;

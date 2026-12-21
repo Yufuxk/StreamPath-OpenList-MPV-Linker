@@ -178,11 +178,11 @@ class ImmersiveEmptyState extends StatelessWidget {
       child: GlassSurface(
         level: GlassSurfaceLevel.raised,
         color: theme.brightness == Brightness.dark
-            ? AppTheme.cinematicSurface(theme).withValues(alpha: .25)
+            ? AppTheme.cinematicSurface(theme).withValues(alpha: .35)
             : null,
         borderRadius: AppTheme.panelRadius,
         border: Border.all(
-          color: theme.colorScheme.onSurface.withValues(alpha: .10),
+          color: theme.colorScheme.onSurface.withValues(alpha: .06),
         ),
         blur: true,
         showShadow: false,

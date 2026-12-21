@@ -226,7 +226,7 @@ class _FilmContinueCardState extends State<FilmContinueCard> {
         );
       }
       final cover = FilmPosterHover(
-        borderRadius: AppTheme.panelRadius,
+        borderRadius: AppTheme.stillRadius,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -267,16 +267,17 @@ class _FilmContinueCardState extends State<FilmContinueCard> {
             borderOnForeground: false,
             child: InkWell(
               hoverColor: Colors.transparent,
-              borderRadius: AppTheme.panelRadius,
+              borderRadius: AppTheme.stillRadius,
               onTap: widget.onTap,
               child: FilmCardGlass(
+                borderRadius: AppTheme.stillRadius,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(
                       child: widget.poster
                           ? SkeletonRegion(
-                              borderRadius: AppTheme.panelRadius,
+                              borderRadius: AppTheme.stillRadius,
                               child: cover,
                             )
                           : cover,

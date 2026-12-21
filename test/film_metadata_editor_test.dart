@@ -713,7 +713,7 @@ void main() {
         expect(shell.duration, const Duration(milliseconds: 120));
         expect(decoration.color, scheme.primary.withValues(alpha: .05));
         expect(decoration.border, Border.all(color: scheme.primary));
-        expect(decoration.borderRadius, BorderRadius.circular(8));
+        expect(decoration.borderRadius, BorderRadius.circular(12));
         expect(tester.getRect(frame), tester.getRect(selected));
         final marker = find.descendant(
           of: selected,

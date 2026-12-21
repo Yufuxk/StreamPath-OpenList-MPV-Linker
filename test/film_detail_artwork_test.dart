@@ -2188,16 +2188,21 @@ void main() {
       );
       final decoded = tester.widget<RawImage>(backgroundImage).image;
       expect(decoded, isNotNull);
-      final search = tester.state(find.byType(EditableText));
+      final searchField = find.byType(EditableText, skipOffstage: false);
+      final searchButton = find.byKey(
+        const ValueKey('film-library-search-toggle'),
+      );
+      final search = tester.element(searchButton);
+      await tester.tap(searchButton);
+      await tester.pumpAndSettle();
+      expect(searchField, findsOneWidget);
+      final rootFilterButton = find.byKey(const ValueKey('film-root-filter'));
+      final sortFilterButton = find.byKey(const ValueKey('film-sort-filter'));
       final selector = tester.state(
         find.byType(SPDropdownButtonFormField<String>),
       );
-      final rootFilter = tester.state(
-        find.byType(SPDropdownButtonFormField<int>),
-      );
-      final sortFilter = tester.state(
-        find.byType(SPDropdownButtonFormField<FilmCatalogSortMode>),
-      );
+      final rootFilter = tester.element(rootFilterButton);
+      final sortFilter = tester.element(sortFilterButton);
       final pending = tester.element(
         find.byKey(const ValueKey('film-pending-button')),
       );
@@ -2208,21 +2213,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.element(find.byType(FilmLibraryBackground)), background);
       expect(tester.widget<RawImage>(backgroundImage).image, same(decoded));
-      expect(tester.state(find.byType(EditableText)), search);
+      expect(tester.element(searchButton), search);
+      expect(searchField, findsNothing);
       expect(
         tester.state(find.byType(SPDropdownButtonFormField<String>)),
         selector,
       );
-      expect(
-        tester.state(find.byType(SPDropdownButtonFormField<int>)),
-        rootFilter,
-      );
-      expect(
-        tester.state(
-          find.byType(SPDropdownButtonFormField<FilmCatalogSortMode>),
-        ),
-        sortFilter,
-      );
+      expect(tester.element(rootFilterButton), rootFilter);
+      expect(tester.element(sortFilterButton), sortFilter);
       expect(
         tester.element(find.byKey(const ValueKey('film-pending-button'))),
         pending,
@@ -2253,21 +2251,14 @@ void main() {
       );
       expect(tester.element(find.byType(FilmLibraryBackground)), background);
       expect(tester.widget<RawImage>(backgroundImage).image, same(decoded));
-      expect(tester.state(find.byType(EditableText)), search);
+      expect(tester.element(searchButton), search);
+      expect(searchField, findsNothing);
       expect(
         tester.state(find.byType(SPDropdownButtonFormField<String>)),
         selector,
       );
-      expect(
-        tester.state(find.byType(SPDropdownButtonFormField<int>)),
-        rootFilter,
-      );
-      expect(
-        tester.state(
-          find.byType(SPDropdownButtonFormField<FilmCatalogSortMode>),
-        ),
-        sortFilter,
-      );
+      expect(tester.element(rootFilterButton), rootFilter);
+      expect(tester.element(sortFilterButton), sortFilter);
       expect(
         tester.element(find.byKey(const ValueKey('film-pending-button'))),
         pending,
@@ -2277,7 +2268,7 @@ void main() {
       await tester.tap(
         find
             .descendant(
-              of: find.byType(AppBar),
+              of: find.byKey(const ValueKey('film-library-toolbar')),
               matching: find.text('Fixture server'),
             )
             .first,
@@ -2294,21 +2285,13 @@ void main() {
       void expectRetained() {
         expect(tester.element(find.byType(FilmLibraryBackground)), background);
         expect(tester.widget<RawImage>(backgroundImage).image, same(decoded));
-        expect(tester.state(find.byType(EditableText)), search);
+        expect(tester.element(searchButton), search);
         expect(
           tester.state(find.byType(SPDropdownButtonFormField<String>)),
           selector,
         );
-        expect(
-          tester.state(find.byType(SPDropdownButtonFormField<int>)),
-          rootFilter,
-        );
-        expect(
-          tester.state(
-            find.byType(SPDropdownButtonFormField<FilmCatalogSortMode>),
-          ),
-          sortFilter,
-        );
+        expect(tester.element(rootFilterButton), rootFilter);
+        expect(tester.element(sortFilterButton), sortFilter);
         expect(
           tester.element(find.byKey(const ValueKey('film-pending-button'))),
           pending,
@@ -4153,7 +4136,7 @@ void main() {
         await settle(tester);
       }
       if (round == 18) {
-        await tester.tap(find.text('播放列表'));
+        await tester.tap(find.byKey(const ValueKey('film-playlists-button')));
         await settle(tester);
         final context = tester.element(find.text('暂无播放列表'));
         Navigator.of(context).pop();

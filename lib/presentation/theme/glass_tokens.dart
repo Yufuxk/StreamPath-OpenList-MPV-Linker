@@ -105,7 +105,7 @@ class GlassTokens extends ThemeExtension<GlassTokens> {
       dividerColor: isDark
           ? Colors.white.withValues(alpha: 0.09)
           : const Color(0xFF506078).withValues(alpha: 0.14),
-      innerHighlight: Colors.white.withValues(alpha: isDark ? 0.08 : 0.18),
+      innerHighlight: Colors.white.withValues(alpha: isDark ? 0.035 : 0.10),
       shadowColor: Colors.black.withValues(alpha: isDark ? 0.12 : 0.06),
       material: material,
       modalSurface: modalSurfaceBase.withValues(

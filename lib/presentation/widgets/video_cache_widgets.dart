@@ -1021,7 +1021,7 @@ class _CachePosterState extends State<_CachePoster> {
             target: 'w92',
             width: 44,
             height: 66,
-            borderRadius: 8,
+            borderRadius: 6,
             placeholder: _CachePlaceholder(kind: widget.kind),
           );
         },
@@ -1044,7 +1044,7 @@ class _CachePlaceholder extends StatelessWidget {
           colors.surfaceContainerHighest,
         ),
         border: Border.all(color: colors.outlineVariant),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(6),
       ),
       child: Icon(
         kind == 'video' ? SPIcons.video : SPIcons.disc,

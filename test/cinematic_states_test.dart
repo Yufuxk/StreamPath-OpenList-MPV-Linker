@@ -10,6 +10,7 @@ import 'package:streampath/presentation/theme/app_theme.dart';
 import 'package:streampath/presentation/widgets/cinematic_states.dart';
 import 'package:streampath/presentation/widgets/directory_scroll_view.dart';
 import 'package:streampath/presentation/widgets/film_artwork.dart';
+import 'package:streampath/presentation/widgets/glass_surface.dart';
 
 void main() {
   testWidgets('hover moves only the poster through interruption and return', (
@@ -276,5 +277,24 @@ void main() {
         closeTo(states.isEmpty ? .15 : .3, .001),
       );
     }
+  });
+
+  testWidgets('空态面板减少背景透光与边缘高光', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        home: const Scaffold(
+          body: ImmersiveEmptyState(
+            icon: Icons.folder_outlined,
+            title: '暂无内容',
+            description: '稍后再试。',
+          ),
+        ),
+      ),
+    );
+    final surface = tester.widget<GlassSurface>(find.byType(GlassSurface));
+    expect(surface.color!.a, closeTo(.35, .001));
+    final border = surface.border!;
+    expect(border.top.color.a, closeTo(.06, .001));
   });
 }

@@ -1429,7 +1429,7 @@ class _CanvasCard extends StatelessWidget {
     );
     final baseCaption = theme.textTheme.bodySmall;
     final caption = _caption(context, work);
-    const radius = BorderRadius.all(Radius.circular(8));
+    const radius = BorderRadius.all(Radius.circular(12));
     final card = InkWell(
       onTap: onTap,
       hoverColor: Colors.transparent,
@@ -1530,7 +1530,7 @@ class _CanvasArtwork extends StatelessWidget {
     required this.target,
     required this.width,
     required this.height,
-    this.borderRadius = 8,
+    this.borderRadius = 12,
     this.showCachedImmediately = false,
     this.fallbackPath,
   });

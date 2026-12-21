@@ -6,10 +6,16 @@ import 'glass_surface.dart';
 
 /// 连续玻璃底板承接封面圆角与悬停上浮，前景保持独立绘制。
 class FilmCardGlass extends StatelessWidget {
-  const FilmCardGlass({super.key, required this.child, this.enabled = true});
+  const FilmCardGlass({
+    super.key,
+    required this.child,
+    this.enabled = true,
+    this.borderRadius = AppTheme.panelRadius,
+  });
 
   final Widget child;
   final bool enabled;
+  final BorderRadius borderRadius;
 
   @override
   Widget build(BuildContext context) => !enabled
@@ -22,7 +28,7 @@ class FilmCardGlass extends StatelessWidget {
               child: IgnorePointer(
                 child: GlassSurface(
                   level: GlassSurfaceLevel.raised,
-                  borderRadius: AppTheme.panelRadius,
+                  borderRadius: borderRadius,
                   automaticBorder: false,
                   showShadow: false,
                   blur: true,

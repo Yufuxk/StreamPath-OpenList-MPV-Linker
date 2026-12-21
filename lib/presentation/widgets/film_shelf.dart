@@ -36,6 +36,7 @@ class FilmShelf extends StatefulWidget {
     this.horizontal = false,
     this.maxItems = 15,
     this.titleWidget,
+    this.compactHeading = false,
     this.skeletonHeading = false,
   });
   static const double defaultHeight = 304;
@@ -64,6 +65,7 @@ class FilmShelf extends StatefulWidget {
 
   final String title;
   final Widget? titleWidget;
+  final bool compactHeading;
   final bool skeletonHeading;
   final int count;
   final double height, itemWidth;
@@ -95,13 +97,16 @@ class _FilmShelfState extends State<FilmShelf>
         widget.titleWidget ??
         AppText(
           widget.title,
-          style: Theme.of(context).textTheme.titleLarge?.copyWith(fontSize: 22),
+          style: widget.compactHeading
+              ? Theme.of(context).textTheme.titleMedium
+              : Theme.of(context).textTheme.titleLarge?.copyWith(fontSize: 22),
         );
     final showAll = widget.onShowAll == null
         ? null
         : FilmShowAllButton(
             onPressed: widget.onShowAll!,
             label: widget.showAllLabel,
+            subdued: widget.compactHeading,
           );
     return Padding(
       padding: const EdgeInsets.only(bottom: 24),
@@ -126,7 +131,7 @@ class _FilmShelfState extends State<FilmShelf>
                     : showAll,
             ],
           ),
-          const SizedBox(height: 12),
+          if (!widget.compactHeading) const SizedBox(height: 12),
           widget.horizontal
               ? LayoutBuilder(
                   builder: (context, constraints) {
@@ -192,50 +197,58 @@ class _FilmShelfState extends State<FilmShelf>
                         (layout.width * (AppTheme.posterHoverScale - 1) / 2)
                             .ceilToDouble() +
                         2;
+                    final viewportTop = widget.compactHeading ? -10.0 : 0.0;
                     return SizedBox(
-                      height: layout.height + 28,
-                      // 扩展裁剪视口并补等量内边距，卡片原位置与宽度保持。
-                      child: OverflowBox(
-                        alignment: Alignment.topCenter,
-                        minHeight: layout.height + 52,
-                        maxHeight: layout.height + 52,
-                        minWidth: constraints.maxWidth + hoverInset * 2,
-                        maxWidth: constraints.maxWidth + hoverInset * 2,
-                        child: GestureDetector(
-                          supportedDevices: const {PointerDeviceKind.mouse},
-                          onHorizontalDragUpdate: (details) => _scroll.jumpTo(
-                            (_scroll.offset - details.delta.dx).clamp(
-                              _scroll.position.minScrollExtent,
-                              _scroll.position.maxScrollExtent,
+                      width: constraints.maxWidth,
+                      height: layout.height + 28 + viewportTop,
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          // 保留视口内部的悬停上浮空间。
+                          Positioned(
+                            top: viewportTop,
+                            left: -hoverInset,
+                            right: -hoverInset,
+                            height: layout.height + 52,
+                            child: GestureDetector(
+                              supportedDevices: const {PointerDeviceKind.mouse},
+                              onHorizontalDragUpdate: (details) =>
+                                  _scroll.jumpTo(
+                                    (_scroll.offset - details.delta.dx).clamp(
+                                      _scroll.position.minScrollExtent,
+                                      _scroll.position.maxScrollExtent,
+                                    ),
+                                  ),
+                              child: DirectoryScrollView(
+                                scrollDirection: Axis.horizontal,
+                                controller: _scroll,
+                                hideScrollbar: true,
+                                builder: (scrollController) =>
+                                    ListView.separated(
+                                      controller: scrollController,
+                                      scrollDirection: Axis.horizontal,
+                                      physics:
+                                          const NeverScrollableScrollPhysics(),
+                                      padding: EdgeInsets.fromLTRB(
+                                        hoverInset,
+                                        16,
+                                        hoverInset,
+                                        36,
+                                      ),
+                                      scrollCacheExtent:
+                                          const ScrollCacheExtent.pixels(0),
+                                      itemCount: count,
+                                      separatorBuilder: (_, _) =>
+                                          const SizedBox(width: 16),
+                                      itemBuilder: (context, i) => SizedBox(
+                                        width: layout.width,
+                                        child: widget.builder(context, i),
+                                      ),
+                                    ),
+                              ),
                             ),
                           ),
-                          child: DirectoryScrollView(
-                            scrollDirection: Axis.horizontal,
-                            controller: _scroll,
-                            hideScrollbar: true,
-                            builder: (scrollController) => ListView.separated(
-                              controller: scrollController,
-                              scrollDirection: Axis.horizontal,
-                              physics: const NeverScrollableScrollPhysics(),
-                              padding: EdgeInsets.fromLTRB(
-                                hoverInset,
-                                16,
-                                hoverInset,
-                                36,
-                              ),
-                              scrollCacheExtent: const ScrollCacheExtent.pixels(
-                                0,
-                              ),
-                              itemCount: count,
-                              separatorBuilder: (_, _) =>
-                                  const SizedBox(width: 16),
-                              itemBuilder: (context, i) => SizedBox(
-                                width: layout.width,
-                                child: widget.builder(context, i),
-                              ),
-                            ),
-                          ),
-                        ),
+                        ],
                       ),
                     );
                   },
@@ -365,9 +378,10 @@ class FilmCollectionCard extends StatelessWidget {
   final ValueChanged<Offset>? onMenu;
   @override
   Widget build(BuildContext context) => FilmPosterHover(
+    borderRadius: AppTheme.workPosterRadius,
     child: InkWell(
       hoverColor: Colors.transparent,
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: AppTheme.workPosterRadius,
       onTap: onTap,
       onSecondaryTapUp: onMenu == null
           ? null
@@ -378,13 +392,14 @@ class FilmCollectionCard extends StatelessWidget {
           Expanded(
             child: FilmPosterHoverSurface(
               child: SkeletonRegion(
-                borderRadius: const BorderRadius.all(Radius.circular(8)),
+                borderRadius: AppTheme.workPosterRadius,
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: AppTheme.workPosterRadius,
                   child: collection.customPath == null
                       ? FilmArtwork(
                           cache: cache,
                           path: path,
+                          borderRadius: 0,
                           showCachedImmediately: true,
                         )
                       : Image.file(
@@ -516,15 +531,16 @@ class _FilmWorkCardState extends State<FilmWorkCard> {
   Widget _buildCard(BuildContext context) => GestureDetector(
     onSecondaryTapDown: (details) => widget.onMenu(details.globalPosition),
     child: FilmPosterHover(
+      borderRadius: AppTheme.workPosterRadius,
       child: Card(
         margin: EdgeInsets.zero,
         color: Colors.transparent,
         elevation: 0,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        shape: RoundedRectangleBorder(borderRadius: AppTheme.workPosterRadius),
         clipBehavior: Clip.none,
         child: InkWell(
           hoverColor: Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: AppTheme.workPosterRadius,
           onTap: _open,
           child: _FilmWorkCardLayout(
             title: widget.work.title,
@@ -612,7 +628,7 @@ class _FilmWorkCardLayout extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: titleStyle,
         );
-        const radius = BorderRadius.all(Radius.circular(8));
+        const radius = AppTheme.workPosterRadius;
         final poster = SkeletonRegion(
           borderRadius: radius,
           child: ClipRRect(borderRadius: radius, child: artwork),

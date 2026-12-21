@@ -1524,6 +1524,8 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                     borderRadius: AppTheme.pillRadius,
                     child: FilmPosterHoverSurface(
                       borderRadius: AppTheme.pillRadius,
+                      borderWidth: 1,
+                      borderAlpha: .10,
                       child: ClipOval(
                         child: FilmArtwork(
                           cache: c.images,
@@ -1786,7 +1788,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                                                   ),
                                               child: ClipRRect(
                                                 borderRadius:
-                                                    BorderRadius.circular(8),
+                                                    AppTheme.workPosterRadius,
                                                 child: Builder(
                                                   builder: (_) {
                                                     final artwork = FilmWatchOverlay(
@@ -1804,6 +1806,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                                                             work.posterPath,
                                                         target: 'w500',
                                                         width: 180,
+                                                        borderRadius: 0,
                                                         provider:
                                                             moving && _loading
                                                             ? poster?.provider
