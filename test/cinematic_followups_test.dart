@@ -90,7 +90,7 @@ void main() {
         ),
       );
       final surface = tester.widget<GlassSurface>(find.byType(GlassSurface));
-      expect(surface.color!.a, closeTo(.25, .001));
+      expect(surface.color!.a, closeTo(.35, .001));
       expect(surface.borderRadius, AppTheme.panelRadius);
       expect(surface.blurSigma, 16);
       expect(surface.blur, isTrue);

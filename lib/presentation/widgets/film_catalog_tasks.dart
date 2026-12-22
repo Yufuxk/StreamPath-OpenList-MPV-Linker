@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../controllers/film_catalog_controller.dart';
 import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
+import '../theme/app_theme.dart';
 import 'film_fast_task_ui.dart';
 import 'settings_group_card.dart';
 import 'sp_controls.dart';
@@ -38,7 +39,11 @@ class FilmCatalogTasks extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(SPIcons.diagnostic, color: scheme.primary, size: 20),
+              Icon(
+                SPIcons.diagnostic,
+                color: AppTheme.accentForeground(scheme),
+                size: 20,
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: AppText('影视库任务进度', style: theme.textTheme.titleSmall),

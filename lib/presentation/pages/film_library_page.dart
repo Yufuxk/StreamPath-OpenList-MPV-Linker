@@ -884,6 +884,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                                                   const SliverToBoxAdapter(
                                                     child: ImmersiveEmptyState(
                                                       icon: SPIcons.movies,
+                                                      padding: EdgeInsets.zero,
                                                       title: '暂无已匹配作品',
                                                       description:
                                                           '暂无已匹配作品，请添加影视目录并整理文件',
@@ -1266,7 +1267,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
     title: '媒体来源',
     compactHeading: true,
     count: c.browseRoots.length,
-    height: 188,
+    height: 158,
     itemWidth: 280,
     builder: (_, i) {
       final root = c.browseRoots[i];
@@ -1275,17 +1276,18 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
         onSecondaryTapUp: (details) =>
             _sourceMenu(c, root, details.globalPosition),
         child: FilmPosterHover(
+          borderRadius: AppTheme.entryRadius,
           child: Card(
             margin: EdgeInsets.zero,
             color: Colors.transparent,
             elevation: 0,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(8),
+            shape: const RoundedRectangleBorder(
+              borderRadius: AppTheme.entryRadius,
             ),
             clipBehavior: Clip.none,
             child: InkWell(
               hoverColor: Colors.transparent,
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: AppTheme.entryRadius,
               onTap: () {
                 _showBrowse(true);
                 c.type = null;
@@ -1321,9 +1323,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                                 const Center(
                                   child: Icon(SPIcons.folderOpen, size: 40),
                                 ),
-                              ColoredBox(
-                                color: Colors.black.withValues(alpha: .35),
-                              ),
+                              const CustomPaint(painter: FilmEntryGradient()),
                             ],
                           ),
                         ),
@@ -1336,20 +1336,11 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.titleLarge
-                                  ?.copyWith(color: Colors.white),
+                                  ?.copyWith(color: Colors.white, fontSize: 22),
                             ),
                           ),
                         ),
                       ],
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.all(10),
-                    child: Text(
-                      _sourceTitle(root),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleSmall,
                     ),
                   ),
                 ],

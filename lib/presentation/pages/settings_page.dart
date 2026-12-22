@@ -1984,7 +1984,11 @@ class SettingsPageState extends State<SettingsPage> {
         children: [
           Row(
             children: [
-              Icon(SPIcons.diagnostic, size: 20, color: scheme.primary),
+              Icon(
+                SPIcons.diagnostic,
+                size: 20,
+                color: AppTheme.accentForeground(scheme),
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: AppText(
@@ -4305,7 +4309,7 @@ class SettingsPageState extends State<SettingsPage> {
               icon: const Icon(SPIcons.refresh),
             ),
             Padding(
-              padding: const EdgeInsets.only(right: AppTheme.pageInset),
+              padding: const EdgeInsets.only(left: 4, right: 10),
               child: SPButton(
                 controlKey: const Key('save-settings-button'),
                 kind: SPButtonKind.primary,

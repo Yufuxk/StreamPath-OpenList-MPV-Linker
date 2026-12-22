@@ -7,6 +7,7 @@ import '../../data/models/film_collection.dart';
 import '../../data/models/media_library_item.dart';
 import '../controllers/film_catalog_controller.dart';
 import '../localization/app_text.dart';
+import '../theme/app_theme.dart';
 import '../widgets/film_navigation_button.dart';
 import '../widgets/film_shelf.dart';
 import '../widgets/film_work_menu.dart';
@@ -150,46 +151,37 @@ class _FilmRelatedPageState extends State<FilmRelatedPage>
   Widget _page(BuildContext context) => Scaffold(
     backgroundColor: Colors.transparent,
     appBar: AppBar(
-      toolbarHeight: 48,
-      titleSpacing: 16,
+      // 与影视库海报墙页头相同：40px 返回键、12px 间隔、标题同一行。
+      toolbarHeight: 56,
+      titleSpacing: AppTheme.pageInset,
       automaticallyImplyLeading: false,
       backgroundColor: Colors.transparent,
       shape: const Border(),
-      title: widget.showCollections
-          ? const AppText('合集')
-          : Tooltip(
-              message: widget.title,
-              excludeFromSemantics: true,
-              child: Text(
-                widget.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
+      title: Row(
+        children: [
+          FilmNavigationBackButton(
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+          const SizedBox(width: AppTheme.controlGap),
+          Flexible(
+            child: widget.showCollections
+                ? const AppText('合集')
+                : Tooltip(
+                    message: widget.title,
+                    excludeFromSemantics: true,
+                    child: Text(
+                      widget.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+          ),
+        ],
+      ),
     ),
     body: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.all(16),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 48),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              heightFactor: 1,
-              child: Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  FilmNavigationBackButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
         Expanded(
           child: widget.showCollections
               ? FilmPosterWall(

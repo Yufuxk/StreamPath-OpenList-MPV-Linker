@@ -55,7 +55,11 @@ class _SettingsGroupCardState extends State<SettingsGroupCard> {
                   AnimatedOpacity(
                     opacity: _hovered ? 1 : 0.6,
                     duration: AppTheme.hoverDuration,
-                    child: Icon(widget.icon, size: 24, color: scheme.primary),
+                    child: Icon(
+                      widget.icon,
+                      size: 24,
+                      color: AppTheme.accentForeground(scheme),
+                    ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(

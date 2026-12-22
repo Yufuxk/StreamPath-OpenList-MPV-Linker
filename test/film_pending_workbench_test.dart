@@ -200,7 +200,7 @@ void main() {
         tester.widget<GlassSurface>(surface).level,
         GlassSurfaceLevel.content,
       );
-      expect(tester.getSize(surface).width, 1888);
+      expect(tester.getSize(surface).width, 1872);
       expect(
         Theme.of(tester.element(surface)).glass.contentSurface.a,
         lessThan(1),

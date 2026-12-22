@@ -165,3 +165,20 @@ Under **Settings → Appearance → Font & accent color**, choose and save an ac
 This project only manages and plays media provided by users. It does not provide any media content. Movies in the demonstrations are shown solely to illustrate media metadata.
 
 For more details about architecture, protocols, and compatibility, see [Technical Details & Compatibility](docs/PROJECT.md).
+
+## Contributors
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="https://github.com/Yufuxk"><img src="https://github.com/Yufuxk.png?size=160" alt="Yufuxk's GitHub avatar" width="120" height="120"></a>
+      <br>
+      <a href="https://github.com/Yufuxk"><sub><b>Yufuxk</b></sub></a>
+    </td>
+    <td align="center" width="50%">
+      <a href="https://github.com/AgentEric001"><img src="https://github.com/AgentEric001.png?size=160" alt="AgentEric001's GitHub avatar" width="120" height="120"></a>
+      <br>
+      <a href="https://github.com/AgentEric001"><sub><b>AgentEric001</b></sub></a>
+    </td>
+  </tr>
+</table>

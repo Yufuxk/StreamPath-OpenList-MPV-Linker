@@ -39,7 +39,7 @@ void main() {
       final dir = Directory.systemTemp.createTempSync('wl_dur_');
       addTearDown(() => dir.deleteSync(recursive: true));
       const url = 'http://host/dav/a.mp4';
-      File(
+      await File(
         '${dir.path}${Platform.pathSeparator}${MpvWatchLaterSync.md5FileName(url)}',
       ).writeAsString('start=120\nduration=1423.0\n');
 
@@ -52,7 +52,7 @@ void main() {
       final dir = Directory.systemTemp.createTempSync('wl_dur2_');
       addTearDown(() => dir.deleteSync(recursive: true));
       const url = 'http://host/dav/b.mp4';
-      File(
+      await File(
         '${dir.path}${Platform.pathSeparator}${MpvWatchLaterSync.md5FileName(url)}',
       ).writeAsString('start=90\n');
 
@@ -182,9 +182,7 @@ void main() {
         '${dir.path}${Platform.pathSeparator}'
         '${MpvWatchLaterSync.md5FileName(url).toLowerCase()}',
       )..writeAsStringSync('start=20\n');
-      final sync = MpvWatchLaterSync(
-        fileLister: (_) => [fallback, direct],
-      );
+      final sync = MpvWatchLaterSync(fileLister: (_) => [fallback, direct]);
 
       final index = await sync.buildIndex(dir, const [url]);
 

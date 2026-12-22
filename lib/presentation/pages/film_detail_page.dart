@@ -473,79 +473,82 @@ class _FilmDetailPageState extends State<FilmDetailPage>
     );
   }
 
-  Widget _overview(FilmWork work, FilmCatalogController catalog) =>
-      LayoutBuilder(
-        builder: (context, constraints) {
-          const overviewMaxLines = 4;
-          final style = Theme.of(
-            context,
-          ).textTheme.bodyMedium!.merge(FilmTextStyles.overview);
-          final painter = TextPainter(
-            text: TextSpan(text: work.overview, style: style),
-            maxLines: overviewMaxLines,
-            textDirection: Directionality.of(context),
-            textScaler: MediaQuery.textScalerOf(context),
-            locale: Localizations.localeOf(context),
-          )..layout(maxWidth: constraints.maxWidth);
-          final overflows = painter.didExceedMaxLines;
-          var foldedLines = overviewMaxLines;
-          if (overflows && !_expandedOverview) {
-            final lines = painter.computeLineMetrics();
-            while (foldedLines > 1) {
-              final line = lines[foldedLines - 1];
-              final position = painter.getPositionForOffset(
-                Offset(
-                  line.left + line.width / 2,
-                  line.baseline - line.ascent / 2,
-                ),
-              );
-              final lineText = painter
-                  .getLineBoundary(position)
-                  .textInside(work.overview);
-              if (lineText.trim().isNotEmpty) break;
-              foldedLines--;
-            }
-          }
-          painter.dispose();
-          final text = Text(
-            work.overview,
-            maxLines: _expandedOverview ? null : foldedLines,
-            overflow: TextOverflow.clip,
-            style: style,
+  Widget _overview(
+    FilmWork work,
+    FilmCatalogController catalog,
+  ) => LayoutBuilder(
+    builder: (context, constraints) {
+      const overviewMaxLines = 4;
+      final style = Theme.of(
+        context,
+      ).textTheme.bodyMedium!.merge(FilmTextStyles.overview);
+      final painter = TextPainter(
+        text: TextSpan(text: work.overview, style: style),
+        maxLines: overviewMaxLines,
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+        locale: Localizations.localeOf(context),
+      )..layout(maxWidth: constraints.maxWidth);
+      final overflows = painter.didExceedMaxLines;
+      var foldedLines = overviewMaxLines;
+      if (overflows && !_expandedOverview) {
+        final lines = painter.computeLineMetrics();
+        while (foldedLines > 1) {
+          final line = lines[foldedLines - 1];
+          final position = painter.getPositionForOffset(
+            Offset(line.left + line.width / 2, line.baseline - line.ascent / 2),
           );
-          return FilmWatchOverlay(
-            store: catalog.store,
-            workId: work.id,
-            rootId: catalog.rootId,
-            spoilerSensitive: true,
-            showStatus: false,
-            revealBelow: true,
-            footer: overflows
-                ? TextButton(
-                    style: FilmTextStyles.overviewAction(context),
-                    onPressed: () =>
-                        setState(() => _expandedOverview = !_expandedOverview),
-                    child: FilmOverviewActionLabel(
-                      _expandedOverview ? '收起简介' : '展开简介',
-                      pointsUp: _expandedOverview,
-                    ),
-                  )
-                : null,
-            child: overflows && !_expandedOverview
-                ? ShaderMask(
-                    blendMode: BlendMode.dstIn,
-                    shaderCallback: (bounds) => const LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [Colors.white, Colors.white, Colors.transparent],
-                      stops: [0, .72, 1],
-                    ).createShader(bounds),
-                    child: text,
-                  )
-                : text,
-          );
-        },
+          final lineText = painter
+              .getLineBoundary(position)
+              .textInside(work.overview);
+          if (lineText.trim().isNotEmpty) break;
+          foldedLines--;
+        }
+      }
+      painter.dispose();
+      final text = Text(
+        work.overview,
+        maxLines: _expandedOverview ? null : foldedLines,
+        overflow: TextOverflow.clip,
+        style: style,
       );
+      return FilmWatchOverlay(
+        store: catalog.store,
+        workId: work.id,
+        rootId: catalog.rootId,
+        spoilerSensitive: true,
+        showStatus: false,
+        revealBelow: true,
+        footer: overflows
+            // 按钮自带 12px 内边距，整体左移后文字与简介左缘对齐。
+            ? Transform.translate(
+                offset: const Offset(-12, 0),
+                child: TextButton(
+                  style: FilmTextStyles.overviewAction(context),
+                  onPressed: () =>
+                      setState(() => _expandedOverview = !_expandedOverview),
+                  child: FilmOverviewActionLabel(
+                    _expandedOverview ? '收起简介' : '展开简介',
+                    pointsUp: _expandedOverview,
+                  ),
+                ),
+              )
+            : null,
+        child: overflows && !_expandedOverview
+            ? ShaderMask(
+                blendMode: BlendMode.dstIn,
+                shaderCallback: (bounds) => const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Colors.white, Colors.white, Colors.transparent],
+                  stops: [0, .72, 1],
+                ).createShader(bounds),
+                child: text,
+              )
+            : text,
+      );
+    },
+  );
 
   int _preferenceGeneration = 0;
   Future<void> _loadPreferences() async {
@@ -1182,7 +1185,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
               SkeletonRegion(
                 child: AppText(
                   title,
-                  style: Theme.of(context).textTheme.titleLarge,
+                  style: Theme.of(context).textTheme.titleMedium,
                 ),
               ),
             SkeletonRegion(
@@ -1221,7 +1224,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
               key: const Key('film-skeleton-movie-heading'),
               child: AppText(
                 '正片与版本',
-                style: Theme.of(context).textTheme.titleLarge,
+                style: Theme.of(context).textTheme.titleMedium,
               ),
             ),
           ),
@@ -1240,7 +1243,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
         SliverToBoxAdapter(
           child: AppText(
             '待确认资源',
-            style: Theme.of(context).textTheme.titleLarge,
+            style: Theme.of(context).textTheme.titleMedium,
           ),
         ),
         SliverToBoxAdapter(child: const SizedBox(height: 8)),
@@ -1436,6 +1439,33 @@ class _FilmDetailPageState extends State<FilmDetailPage>
     );
   }
 
+  /// 共享封面飞行期间不画描边，落位后再淡入，避免目标位置先出现空框。
+  Widget _posterOutline({required bool moving, required Widget child}) => Stack(
+    children: [
+      child,
+      Positioned.fill(
+        child: IgnorePointer(
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(end: moving ? 0 : 1),
+            duration: moving ? Duration.zero : AppTheme.hoverDuration,
+            curve: Curves.easeOutCubic,
+            builder: (context, value, _) => DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: AppTheme.workPosterRadius,
+                border: Border.all(
+                  color: Theme.of(
+                    context,
+                  ).colorScheme.onSurface.withValues(alpha: .135 * value),
+                  width: 1.5,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ],
+  );
+
   Widget _credits(FilmWork work, FilmCatalogController c) {
     const jobs = {
       'Director': '导演',
@@ -1461,9 +1491,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
         child: SkeletonRegion(
           child: AppText(
             '演职人员',
-            style: Theme.of(
-              context,
-            ).textTheme.titleLarge?.copyWith(fontSize: 22),
+            style: Theme.of(context).textTheme.titleMedium,
           ),
         ),
       ),
@@ -1587,6 +1615,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                 child: Text(
                   name,
                   maxLines: 1,
+                  textAlign: TextAlign.center,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
@@ -1605,6 +1634,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                               (person['job'] ?? '') as String,
                         ),
                   maxLines: 2,
+                  textAlign: TextAlign.center,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.bodySmall?.copyWith(height: 1.4),
                 ),
@@ -1640,7 +1670,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
         SkeletonRegion(
           child: AppText(
             _continueRecord == null ? '开始播放' : '继续播放',
-            style: Theme.of(context).textTheme.titleLarge,
+            style: Theme.of(context).textTheme.titleMedium,
           ),
         ),
         const SizedBox(height: 12),
@@ -1786,49 +1816,53 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                                                   _posterMenu(
                                                     details.globalPosition,
                                                   ),
-                                              child: ClipRRect(
-                                                borderRadius:
-                                                    AppTheme.workPosterRadius,
-                                                child: Builder(
-                                                  builder: (_) {
-                                                    final artwork = FilmWatchOverlay(
-                                                      rootId:
-                                                          widget.catalog.rootId,
-                                                      store: c.store,
-                                                      workId: work.id,
-                                                      child: FilmArtwork(
-                                                        key: const Key(
-                                                          'film-detail-poster',
+                                              child: _posterOutline(
+                                                moving: moving,
+                                                child: ClipRRect(
+                                                  borderRadius:
+                                                      AppTheme.workPosterRadius,
+                                                  child: Builder(
+                                                    builder: (_) {
+                                                      final artwork = FilmWatchOverlay(
+                                                        rootId: widget
+                                                            .catalog
+                                                            .rootId,
+                                                        store: c.store,
+                                                        workId: work.id,
+                                                        child: FilmArtwork(
+                                                          key: const Key(
+                                                            'film-detail-poster',
+                                                          ),
+                                                          cache: c.images,
+                                                          path: work.posterPath,
+                                                          fallbackPath:
+                                                              work.posterPath,
+                                                          target: 'w500',
+                                                          width: 180,
+                                                          borderRadius: 0,
+                                                          provider:
+                                                              moving && _loading
+                                                              ? poster?.provider
+                                                              : null,
+                                                          fallbackProvider:
+                                                              posterFallback,
+                                                          showCachedImmediately:
+                                                              poster != null,
                                                         ),
-                                                        cache: c.images,
-                                                        path: work.posterPath,
-                                                        fallbackPath:
-                                                            work.posterPath,
-                                                        target: 'w500',
-                                                        width: 180,
-                                                        borderRadius: 0,
-                                                        provider:
-                                                            moving && _loading
-                                                            ? poster?.provider
-                                                            : null,
-                                                        fallbackProvider:
-                                                            posterFallback,
-                                                        showCachedImmediately:
-                                                            poster != null,
-                                                      ),
-                                                    );
-                                                    return poster == null
-                                                        ? artwork
-                                                        : FilmSharedPoster(
-                                                            anchor: poster,
-                                                            child: FilmConnectedReveal(
-                                                              part:
-                                                                  FilmConnectedPart
-                                                                      .poster,
-                                                              child: artwork,
-                                                            ),
-                                                          );
-                                                  },
+                                                      );
+                                                      return poster == null
+                                                          ? artwork
+                                                          : FilmSharedPoster(
+                                                              anchor: poster,
+                                                              child: FilmConnectedReveal(
+                                                                part:
+                                                                    FilmConnectedPart
+                                                                        .poster,
+                                                                child: artwork,
+                                                              ),
+                                                            );
+                                                    },
+                                                  ),
                                                 ),
                                               ),
                                             ),

@@ -469,7 +469,7 @@ void main() {
     await tester.pumpAndSettle();
     expectPopupIndicator(sortButton);
     final selectedSortEntries = find.byWidgetPredicate(
-      (widget) => widget is ColoredBox && widget.color == theme.highlightColor,
+      (widget) => widget is Material && widget.color == theme.highlightColor,
     );
     void expectSortHighlights(String mode, String direction) {
       expect(selectedSortEntries, findsNWidgets(2));
@@ -1393,14 +1393,11 @@ void main() {
       final back = find.byType(BackButton);
       expect(tester.getRect(back).left, greaterThanOrEqualTo(64));
       expect(tester.getRect(find.byType(AppBar)), homeHeader);
-      expect(
-        tester.getTopLeft(find.text('继续播放')).dx,
-        64 + 56 + AppTheme.pageInset,
-      );
+      expect(tester.getTopLeft(find.text('继续播放')).dx, 64 + 54 + 4);
       expect(tester.getCenter(find.text('继续播放')).dy, homeHeader.center.dy);
       final row = find.byType(FilmLibraryListTile);
       expect(row, findsOneWidget);
-      expect(tester.getTopLeft(row).dx, 80);
+      expect(tester.getTopLeft(row).dx, 64 + 12);
       expect(find.byType(GridView), findsNothing);
       final tile = tester.widget<ListTile>(
         find.descendant(of: row, matching: find.byType(ListTile)),
@@ -1641,65 +1638,61 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets(
-    'source shading follows the poster while both labels stay still',
-    (tester) async {
-      await prepare(tester);
-      c.rootCoverFiles[root.id] = picture;
-      await tester.pumpWidget(frame(FilmLibraryPage(onOpenItem: (_) async {})));
-      await settle(tester);
-      final shelf = find.byWidgetPredicate(
-        (w) => w is FilmShelf && w.title == '媒体来源',
+  testWidgets('source shading follows the poster while its label stays still', (
+    tester,
+  ) async {
+    await prepare(tester);
+    c.rootCoverFiles[root.id] = picture;
+    await tester.pumpWidget(frame(FilmLibraryPage(onOpenItem: (_) async {})));
+    await settle(tester);
+    final shelf = find.byWidgetPredicate(
+      (w) => w is FilmShelf && w.title == '媒体来源',
+    );
+    final card = find
+        .descendant(of: shelf, matching: find.byType(FilmPosterHover))
+        .first;
+    final image = find.descendant(of: card, matching: find.byType(Image)).first;
+    final shade = find.descendant(
+      of: card,
+      matching: find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.painter is FilmEntryGradient,
+      ),
+    );
+    expect(shade, findsOneWidget);
+    await tester.ensureVisible(card);
+    await tester.pumpAndSettle();
+    final labels = find.descendant(of: card, matching: find.byType(Text));
+    final labelRects = labels
+        .evaluate()
+        .map((e) => tester.getRect(find.byWidget(e.widget)))
+        .toList();
+    await tester.ensureVisible(card);
+    await tester.pumpAndSettle();
+    final original = tester.getRect(image);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(card));
+    for (var i = 0; i < 14; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      final shadeRect = tester.getRect(shade);
+      final imageRect = tester.getRect(image);
+      expect(shadeRect.left, closeTo(imageRect.left, .001));
+      expect(shadeRect.top, closeTo(imageRect.top, .001));
+      expect(shadeRect.width, closeTo(imageRect.width, .001));
+      expect(shadeRect.height, closeTo(imageRect.height, .001));
+      expect(
+        labels.evaluate().map((e) => tester.getRect(find.byWidget(e.widget))),
+        labelRects,
       );
-      final card = find
-          .descendant(of: shelf, matching: find.byType(FilmPosterHover))
-          .first;
-      final image = find
-          .descendant(of: card, matching: find.byType(Image))
-          .first;
-      final shade = find.descendant(
-        of: card,
-        matching: find.byWidgetPredicate(
-          (w) =>
-              w is ColoredBox && w.color == Colors.black.withValues(alpha: .35),
-        ),
-      );
-      expect(shade, findsOneWidget);
-      await tester.ensureVisible(card);
-      await tester.pumpAndSettle();
-      final labels = find.descendant(of: card, matching: find.byType(Text));
-      final labelRects = labels
-          .evaluate()
-          .map((e) => tester.getRect(find.byWidget(e.widget)))
-          .toList();
-      await tester.ensureVisible(card);
-      await tester.pumpAndSettle();
-      final original = tester.getRect(image);
-      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-      await mouse.addPointer(location: Offset.zero);
-      addTearDown(mouse.removePointer);
-      await mouse.moveTo(tester.getCenter(card));
-      for (var i = 0; i < 14; i++) {
-        await tester.pump(const Duration(milliseconds: 16));
-        final shadeRect = tester.getRect(shade);
-        final imageRect = tester.getRect(image);
-        expect(shadeRect.left, closeTo(imageRect.left, .001));
-        expect(shadeRect.top, closeTo(imageRect.top, .001));
-        expect(shadeRect.width, closeTo(imageRect.width, .001));
-        expect(shadeRect.height, closeTo(imageRect.height, .001));
-        expect(
-          labels.evaluate().map((e) => tester.getRect(find.byWidget(e.widget))),
-          labelRects,
-        );
-      }
-      expect(tester.getRect(image).width, closeTo(original.width * 1.05, .01));
-      await mouse.moveTo(Offset.zero);
-      await tester.pumpAndSettle();
-      expect(tester.getRect(shade).width, closeTo(original.width, .001));
-      expect(tester.getRect(shade).top, closeTo(original.top, .001));
-      expect(tester.takeException(), isNull);
-    },
-  );
+    }
+    expect(tester.getRect(image).width, closeTo(original.width * 1.05, .01));
+    await mouse.moveTo(Offset.zero);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(shade).width, closeTo(original.width, .001));
+    expect(tester.getRect(shade).top, closeTo(original.top, .001));
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('默认背景随主题材质变化，筛选无布局进度条，封面单行并轻微放大', (tester) async {
     await prepare(tester);
@@ -1895,10 +1888,13 @@ void main() {
         .first;
     await tester.runAsync(() async {
       tester.widget<InkWell>(gallery).onTap!();
-      await Future<void>.delayed(const Duration(milliseconds: 120));
     });
+    await pumpUntil(
+      tester,
+      () => c.backgroundFile?.path == custom,
+      reason: '自定义背景应完成持久复制',
+    );
     await settle(tester);
-    expect(c.backgroundFile?.path, custom);
     await tester.runAsync(() async {
       await picture.delete();
       await c.images.clear();

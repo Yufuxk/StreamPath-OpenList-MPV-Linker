@@ -166,3 +166,20 @@ Blu-ray ISO／BDMV 与 DVD ISO 支持外挂 `.ass`、`.ssa`、`.srt` 字幕：�
 本项目仅管理和播放用户提供的媒体，不提供片源；演示影片仅用于展示影视资料。
 
 更多架构、协议和兼容细节见[技术与兼容说明](docs/PROJECT.md)。
+
+## 开发参与者
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="https://github.com/Yufuxk"><img src="https://github.com/Yufuxk.png?size=160" alt="Yufuxk 的 GitHub 头像" width="120" height="120"></a>
+      <br>
+      <a href="https://github.com/Yufuxk"><sub><b>Yufuxk</b></sub></a>
+    </td>
+    <td align="center" width="50%">
+      <a href="https://github.com/AgentEric001"><img src="https://github.com/AgentEric001.png?size=160" alt="AgentEric001 的 GitHub 头像" width="120" height="120"></a>
+      <br>
+      <a href="https://github.com/AgentEric001"><sub><b>AgentEric001</b></sub></a>
+    </td>
+  </tr>
+</table>

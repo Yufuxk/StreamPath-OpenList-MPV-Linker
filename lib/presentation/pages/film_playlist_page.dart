@@ -681,24 +681,14 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
                                 if (snapshot.playlist.readOnly) {
                                   return ListView.builder(
                                     controller: controller,
-                                    padding: const EdgeInsets.fromLTRB(
-                                      16,
-                                      12,
-                                      16,
-                                      0,
-                                    ),
+                                    padding: FilmLibraryListTile.padding,
                                     itemCount: snapshot.entries.length,
                                     itemBuilder: (_, i) => _row(snapshot, i),
                                   );
                                 }
                                 return ReorderableListView.builder(
                                   scrollController: controller,
-                                  padding: const EdgeInsets.fromLTRB(
-                                    16,
-                                    12,
-                                    16,
-                                    0,
-                                  ),
+                                  padding: FilmLibraryListTile.padding,
                                   buildDefaultDragHandles: false,
                                   proxyDecorator: (child, index, animation) {
                                     _dragProxyBuilt = true;
@@ -846,9 +836,9 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
                 icon: Icon(
                   SPIcons.shuffle,
                   size: 16,
-                  color: actionsBlocked
-                      ? theme.colorScheme.onSurface.withValues(alpha: .38)
-                      : theme.colorScheme.primary,
+                  color: theme.colorScheme.onSurface.withValues(
+                    alpha: actionsBlocked ? .38 : 1,
+                  ),
                 ),
                 label: const AppText('随机播放'),
                 onPressed: playable ? () => _playAll(shuffle: true) : null,
@@ -866,7 +856,7 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
                         ? theme.colorScheme.onSurface.withValues(alpha: .38)
                         : _loop
                         ? theme.colorScheme.onPrimaryContainer
-                        : theme.colorScheme.primary,
+                        : theme.colorScheme.onSurface,
                   ),
                   label: const AppText('循环播放'),
                   onPressed: actionsBlocked
@@ -920,7 +910,12 @@ class _FilmPlaylistPageState extends State<FilmPlaylistPage>
     }
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+      padding: const EdgeInsets.fromLTRB(
+        AppTheme.pageInset,
+        12,
+        AppTheme.pageInset,
+        20,
+      ),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final scale = MediaQuery.textScalerOf(

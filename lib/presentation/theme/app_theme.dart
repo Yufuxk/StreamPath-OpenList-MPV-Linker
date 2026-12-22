@@ -27,7 +27,9 @@ abstract final class AppTheme {
   static const pillRadius = BorderRadius.all(Radius.circular(999));
   static const workPosterRadius = BorderRadius.all(Radius.circular(17));
   static const stillRadius = BorderRadius.all(Radius.circular(18));
+  static const entryRadius = BorderRadius.all(Radius.circular(12));
   static const dropdownBorderRadius = controlRadius;
+  static const menuItemRadius = BorderRadius.all(Radius.circular(6));
   static const double controlHeight = 40;
   static const double controlGap = 12;
   static const double pageInset = 24;
@@ -60,6 +62,14 @@ abstract final class AppTheme {
       spreadRadius: -3,
     ),
   ];
+
+  /// 强调色用作文字、图标和细线时的颜色；实心底色继续使用 primary。
+  /// 宝蓝在深色表面上只有 3.4:1，提亮后达到 7.3:1，其余预设本身已满足 4.5:1。
+  static Color accentForeground(ColorScheme scheme) =>
+      scheme.brightness == Brightness.dark &&
+          scheme.primary == const Color(0xFF2563EB)
+      ? const Color(0xFF7AA5FF)
+      : scheme.primary;
 
   static double controlHeightFor(BuildContext context) =>
       (MediaQuery.textScalerOf(context).scale(14) * 20 / 14 + 20).clamp(
@@ -384,6 +394,10 @@ abstract final class AppTheme {
         centerTitle: false,
         toolbarHeight: 64,
         titleSpacing: pageInset,
+        // 40px 命中区内的 20px 图标自带 10px 留白，补足后图标右缘落在 24px 边线。
+        actionsPadding: const EdgeInsetsDirectional.only(
+          end: pageInset - (controlHeight - 20) / 2,
+        ),
         shape: Border(bottom: BorderSide(color: glassTokens.dividerColor)),
         titleTextStyle: desktopTextTheme.titleLarge?.copyWith(
           color: titleColor,
@@ -439,6 +453,7 @@ abstract final class AppTheme {
       segmentedButtonTheme: SegmentedButtonThemeData(
         style:
             SegmentedButton.styleFrom(
+              foregroundColor: scheme.onSurface,
               selectedBackgroundColor: scheme.primary,
               selectedForegroundColor: scheme.onPrimary,
             ).copyWith(
@@ -509,6 +524,7 @@ abstract final class AppTheme {
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
+          foregroundColor: scheme.onSurface,
           minimumSize: const Size(0, controlHeight),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           side: BorderSide(color: glassTokens.borderColor),
@@ -517,14 +533,20 @@ abstract final class AppTheme {
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
+          foregroundColor: accentForeground(scheme),
           shape: const RoundedRectangleBorder(borderRadius: controlRadius),
           minimumSize: const Size(0, controlHeight),
         ),
       ),
+      tabBarTheme: TabBarThemeData(
+        labelColor: accentForeground(scheme),
+        indicatorColor: accentForeground(scheme),
+      ),
       iconButtonTheme: IconButtonThemeData(
         style:
             IconButton.styleFrom(
-              minimumSize: const Size(36, 36),
+              iconSize: 20,
+              minimumSize: const Size.square(controlHeight),
               shape: const RoundedRectangleBorder(borderRadius: controlRadius),
             ).copyWith(
               animationDuration: hoverDuration,
@@ -577,6 +599,10 @@ abstract final class AppTheme {
         surfaceTintColor: Colors.transparent,
         shadowColor: glassTokens.modalShadowColor,
         elevation: glass ? glassTokens.modalElevation : 6,
+        titleTextStyle: desktopTextTheme.titleLarge?.copyWith(
+          fontSize: 20,
+          height: 28 / 20,
+        ),
         shape: RoundedRectangleBorder(
           borderRadius: panelRadius,
           side: BorderSide(color: glassTokens.modalBorderColor),
@@ -596,7 +622,7 @@ abstract final class AppTheme {
         ),
         elevation: glass ? 8 : 2,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: controlRadius,
           side: BorderSide(
             color: glass
                 ? glassTokens.borderColor.withValues(alpha: 0.26)

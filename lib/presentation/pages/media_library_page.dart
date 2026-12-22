@@ -1272,7 +1272,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage>
         );
       }
       return FilmPosterWall(
-        padding: 20,
+        maxItemWidth: 220,
         itemHeight: 400,
         itemCount: records.length,
         itemBuilder: (_, i) => card(records[i]),
@@ -1437,7 +1437,7 @@ class _MediaLibraryPageState extends State<MediaLibraryPage>
       );
     }
     return FilmPosterWall(
-      padding: 20,
+      maxItemWidth: 220,
       itemHeight: 400,
       itemCount: records.length,
       itemBuilder: (_, i) {

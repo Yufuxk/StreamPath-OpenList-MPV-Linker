@@ -23,9 +23,13 @@ class SPReorderHandle extends StatelessWidget {
     enabled: enabled,
     child: Tooltip(
       message: tooltip,
-      child: const Padding(
-        padding: EdgeInsets.all(8),
-        child: Icon(SPIcons.swapVertical),
+      child: Padding(
+        padding: const EdgeInsets.all(10),
+        child: Icon(
+          SPIcons.swapVertical,
+          size: 20,
+          color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .6),
+        ),
       ),
     ),
   );

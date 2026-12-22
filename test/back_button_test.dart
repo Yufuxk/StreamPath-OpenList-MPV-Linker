@@ -54,7 +54,7 @@ void main() {
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
       expect(find.byType(SPBackIcon), findsOneWidget);
-      expect(tester.getSize(find.byType(SPBackIcon)), const Size(24, 24));
+      expect(tester.getSize(find.byType(SPBackIcon)), const Size(20, 20));
       await tester.tap(find.byType(BackButton));
       await tester.pumpAndSettle();
       expect(find.text('Open'), findsOneWidget);

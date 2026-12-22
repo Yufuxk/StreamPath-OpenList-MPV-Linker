@@ -1204,6 +1204,12 @@ void main() {
     c.query = '';
     await tester.runAsync(() => c.refresh());
     await settle();
+    for (var i = 0; i < 60 && c.works.length < 140; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
     expect(c.works, hasLength(140));
     expect(find.text('加载更多'), findsNothing);
     await tester.pumpWidget(

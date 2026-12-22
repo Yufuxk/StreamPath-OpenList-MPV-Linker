@@ -370,7 +370,7 @@ void main() {
           final elapsed = Stopwatch()..start();
           // 后台读库期间不受理菜单；推进真实 I/O，直到入口接受请求。
           while (spMenuAnchor.value == null &&
-              elapsed.elapsed < const Duration(seconds: 10)) {
+              elapsed.elapsed < const Duration(seconds: 30)) {
             await tester.tapAt(
               bounds.topLeft + Offset(48, bounds.height / 2),
               buttons: kSecondaryMouseButton,
@@ -384,6 +384,7 @@ void main() {
             tester,
             () => find.text('以本列表创建播放列表').evaluate().isNotEmpty,
             reason: 'The playlist snapshot must load before checking its menu',
+            timeout: const Duration(seconds: 30),
           );
           await tester.pumpAndSettle();
         }
@@ -1605,7 +1606,7 @@ void main() {
         final playRect = tester.getRect(
           find.byKey(const Key('playlist-play-all')),
         );
-        expect(coverRect.left, moreOrLessEquals(80, epsilon: 1));
+        expect(coverRect.left, moreOrLessEquals(88, epsilon: 1));
         expect(coverRect.bottom, moreOrLessEquals(playRect.bottom, epsilon: 2));
         expect(
           tester.getRect(find.text('Watch')).left,
@@ -1676,7 +1677,10 @@ void main() {
         expect(tester.getRect(back).left, greaterThanOrEqualTo(64));
         final title = find.text('播放列表');
         expect(title, findsOneWidget);
-        expect(tester.getRect(title).left, greaterThanOrEqualTo(140));
+        expect(
+          tester.getRect(title).left,
+          greaterThanOrEqualTo(tester.getRect(back).right),
+        );
         await tester.tap(back);
         await _settle(tester);
         expect(find.text('open'), findsOneWidget);

@@ -21,6 +21,14 @@ import 'package:streampath/presentation/widgets/section_switcher.dart';
 
 import 'helpers/pump_until.dart';
 
+String? _readIfAvailable(File file) {
+  try {
+    return file.readAsStringSync();
+  } on FileSystemException {
+    return null;
+  }
+}
+
 void main() {
   setUpAll(() async {
     for (final entry in {
@@ -476,9 +484,11 @@ void main() {
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await pumpUntil(
         tester,
-        () => File(
-          p.join(temp.path, 'mpv.conf'),
-        ).readAsStringSync().contains('volume = 35'),
+        () =>
+            _readIfAvailable(
+              File(p.join(temp.path, 'mpv.conf')),
+            )?.contains('volume = 35') ==
+            true,
         reason: 'Completed value should save.',
       );
       expect(
@@ -542,9 +552,10 @@ void main() {
       await pumpUntil(
         tester,
         () =>
-            File(
-              p.join(temp.path, 'mpv.conf'),
-            ).readAsStringSync().contains('volume = 36') &&
+            _readIfAvailable(
+                  File(p.join(temp.path, 'mpv.conf')),
+                )?.contains('volume = 36') ==
+                true &&
             find.widgetWithText(TextField, 'seek 2').evaluate().isNotEmpty &&
             tester
                     .widget<OutlinedButton>(
@@ -663,7 +674,7 @@ void main() {
         await tester.testTextInput.receiveAction(TextInputAction.done);
         await pumpUntil(
           tester,
-          () => file.readAsStringSync().contains('视频 > 缩放'),
+          () => _readIfAvailable(file)?.contains('视频 > 缩放') == true,
           reason: 'Only the menu span should save.',
         );
         expect(

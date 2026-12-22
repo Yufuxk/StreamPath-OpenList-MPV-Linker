@@ -136,7 +136,7 @@ class FileTile extends StatelessWidget {
                   child: Icon(
                     file.isSelfEntry ? SPIcons.up : iconFor(file),
                     color: file.isSelfEntry
-                        ? scheme.primary
+                        ? AppTheme.accentForeground(scheme)
                         : colorFor(file, scheme),
                     size: 32,
                   ),
@@ -179,7 +179,7 @@ class FileTile extends StatelessWidget {
       context,
     ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
     final leading = file.isSelfEntry
-        ? Icon(SPIcons.up, color: scheme.primary, size: 32)
+        ? Icon(SPIcons.up, color: AppTheme.accentForeground(scheme), size: 32)
         : Icon(iconFor(file), color: colorFor(file, scheme), size: 32);
     return SizedBox(
       key: ValueKey<String>('wide-file-tile-${file.entryKey}'),
@@ -322,11 +322,11 @@ class FileTile extends StatelessWidget {
   }
 
   static Color colorFor(MediaDirectoryEntry f, ColorScheme scheme) {
-    if (f.isDirectory) return scheme.primary;
+    if (f.isDirectory) return AppTheme.accentForeground(scheme);
     if (f.isIso) return scheme.tertiary;
     if (f.isAudio || f.isLyrics) return scheme.secondary;
     if (f.isPlayable) return scheme.tertiary;
-    if (f.isSubtitle) return scheme.primary;
+    if (f.isSubtitle) return AppTheme.accentForeground(scheme);
     return scheme.outline;
   }
 

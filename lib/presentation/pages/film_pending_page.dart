@@ -407,13 +407,23 @@ class _PendingWorkbenchState extends State<_PendingWorkbench>
     bottomNavigationBar: _selected.isEmpty
         ? null
         : Padding(
-            padding: EdgeInsets.fromLTRB(widget.sidebarInset + 16, 4, 16, 10),
+            padding: EdgeInsets.fromLTRB(
+              widget.sidebarInset + AppTheme.pageInset,
+              4,
+              AppTheme.pageInset,
+              10,
+            ),
             child: _footer(),
           ),
   );
 
   Widget _body() => Padding(
-    padding: EdgeInsets.fromLTRB(widget.sidebarInset + 16, 8, 16, 10),
+    padding: EdgeInsets.fromLTRB(
+      widget.sidebarInset + AppTheme.pageInset,
+      8,
+      AppTheme.pageInset,
+      AppTheme.pageInset,
+    ),
     child: LayoutBuilder(
       builder: (context, constraints) {
         final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
@@ -434,7 +444,7 @@ class _PendingWorkbenchState extends State<_PendingWorkbench>
                   _reasonButton(reason),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 12),
             _filters(),
             const SizedBox(height: 12),
             Expanded(child: _list(wide, labels, scale)),
@@ -480,6 +490,7 @@ class _PendingWorkbenchState extends State<_PendingWorkbench>
   Widget _filters() => Align(
     alignment: AlignmentDirectional.centerStart,
     child: SPControlBar(
+      maxWidth: double.infinity,
       child: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth;
@@ -804,7 +815,11 @@ class _PendingWorkbenchState extends State<_PendingWorkbench>
                   const Expanded(child: AppText('资源名称 / 来源及目录')),
                   if (wide) ...[
                     SizedBox(width: statusWidth, child: const AppText('整理状态')),
-                    SizedBox(width: actionsWidth, child: const AppText('操作')),
+                    SizedBox(
+                      width: actionsWidth,
+                      child: const AppText('操作', textAlign: TextAlign.end),
+                    ),
+                    const SizedBox(width: 10),
                   ],
                 ],
               ),

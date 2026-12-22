@@ -29,6 +29,7 @@ import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/file_tile.dart';
 import '../widgets/glass_dialog.dart';
 import '../widgets/film_catalog_tasks.dart';
 import '../widgets/film_fast_task_ui.dart';
@@ -68,6 +69,35 @@ class FilmLibraryManagePage extends StatefulWidget {
   final Widget? directoryExclusionFields;
   @override
   State<FilmLibraryManagePage> createState() => _FilmLibraryManagePageState();
+}
+
+/// 影视目录卡片内的维护操作：左缘与卡片文字对齐，图标略弱于文字。
+class _RootActions extends StatelessWidget {
+  const _RootActions({required this.children});
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Transform.translate(
+      offset: const Offset(-8, 0),
+      child: TextButtonTheme(
+        data: TextButtonThemeData(
+          style: TextButton.styleFrom(
+            foregroundColor: scheme.onSurface,
+            iconColor: scheme.onSurfaceVariant,
+            iconSize: 16,
+            minimumSize: const Size(0, 34),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            shape: const RoundedRectangleBorder(
+              borderRadius: AppTheme.controlRadius,
+            ),
+          ),
+        ),
+        child: Wrap(spacing: 4, runSpacing: 2, children: children),
+      ),
+    );
+  }
 }
 
 class _FilmLibraryManagePageState extends State<FilmLibraryManagePage>
@@ -334,11 +364,13 @@ class _FilmLibraryManagePageState extends State<FilmLibraryManagePage>
 
   Widget _rootCard(BuildContext context, FilmCatalogRoot root) {
     final c = widget.catalog;
+    final theme = Theme.of(context);
+    final secondary = theme.textTheme.bodySmall;
     return Card(
       key: ValueKey('film-root-card-${root.id}'),
       margin: EdgeInsets.zero,
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -367,7 +399,9 @@ class _FilmLibraryManagePageState extends State<FilmLibraryManagePage>
             SelectableText(
               contextMenuBuilder: buildSPTextSelectionMenu,
               root.path.isEmpty ? '/' : root.path,
+              style: secondary,
             ),
+            const SizedBox(height: 2),
             Wrap(
               spacing: 12,
               children: [
@@ -375,27 +409,30 @@ class _FilmLibraryManagePageState extends State<FilmLibraryManagePage>
                   FilmRootMode.movie => '电影',
                   FilmRootMode.tv => '剧集',
                   FilmRootMode.mixed => '混合',
-                }),
+                }, style: secondary),
                 AppText(switch (root.status) {
                   'running' => '正在扫描…',
                   'completed' => '扫描完成',
                   'cancelled' => '扫描已取消',
                   'failed' => '扫描失败',
                   _ => '尚未扫描',
-                }),
+                }, style: secondary),
+                if (root.lastSuccessAt != null)
+                  Text(
+                    context.l10n.format('上次成功：{time}', {
+                      'time': FileTile.formatDate(
+                        DateTime.fromMillisecondsSinceEpoch(
+                          root.lastSuccessAt!,
+                        ),
+                      ),
+                    }),
+                    style: secondary,
+                  ),
               ],
             ),
-            if (root.lastSuccessAt != null)
-              Text(
-                context.l10n.format('上次成功：{time}', {
-                  'time': DateTime.fromMillisecondsSinceEpoch(
-                    root.lastSuccessAt!,
-                  ).toLocal(),
-                }),
-              ),
-            Wrap(
-              spacing: 4,
-              runSpacing: 4,
+            const SizedBox(height: 10),
+            // 维护操作使用中性文字，强调色只留给页面主操作；移除单独用警示色。
+            _RootActions(
               children: [
                 if (root.sourceKind.isMediaServer)
                   TextButton.icon(
@@ -477,6 +514,10 @@ class _FilmLibraryManagePageState extends State<FilmLibraryManagePage>
                   ),
                   TextButton.icon(
                     onPressed: () => _remove(root),
+                    style: TextButton.styleFrom(
+                      foregroundColor: theme.colorScheme.error,
+                      iconColor: theme.colorScheme.error,
+                    ),
                     icon: const Icon(SPIcons.delete),
                     label: const AppText('移除'),
                   ),

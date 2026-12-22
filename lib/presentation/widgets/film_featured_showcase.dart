@@ -992,6 +992,8 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
           curve: Curves.easeOut,
           child: FilmPosterHoverSurface(
             borderRadius: BorderRadius.circular(14),
+            // 外圈只留给选中框，细描边贴在封面自身边缘。
+            showBorder: false,
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
               padding: const EdgeInsets.all(2),
@@ -1002,15 +1004,25 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
                   width: 2,
                 ),
               ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: FilmArtwork(
-                  cache: widget.catalog.images,
-                  path:
-                      work?.posterPath ??
-                      widget.catalog.collectionCovers[collection?.id],
-                  height: width * 1.5 - 8,
-                  borderRadius: 12,
+              child: DecoratedBox(
+                position: DecorationPosition.foreground,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: .135),
+                    width: 1.5,
+                  ),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: FilmArtwork(
+                    cache: widget.catalog.images,
+                    path:
+                        work?.posterPath ??
+                        widget.catalog.collectionCovers[collection?.id],
+                    height: width * 1.5 - 8,
+                    borderRadius: 12,
+                  ),
                 ),
               ),
             ),

@@ -99,6 +99,7 @@ class FilmRelationShelf extends StatelessWidget {
       padding: const EdgeInsets.only(top: 24, bottom: 24),
       child: FilmShelf(
         title: title,
+        compactHeading: true,
         count: rows.length,
         showAllLabel: group == null ? '查看关联' : '查看系列',
         onShowAll: () => onShowAll(group),

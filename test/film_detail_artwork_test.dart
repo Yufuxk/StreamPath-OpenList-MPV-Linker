@@ -1997,7 +1997,7 @@ void main() {
         await settle(tester);
         expect(tester.getTopLeft(find.byType(AppBar)).dx, 72);
         final bar = tester.widget<AppBar>(find.byType(AppBar));
-        expect(bar.toolbarHeight, 48);
+        expect(bar.toolbarHeight, 56);
         expect(bar.backgroundColor, Colors.transparent);
         expect(bar.shape, const Border());
         final title = find.descendant(
@@ -2009,8 +2009,8 @@ void main() {
         expect(find.byTooltip('Related'), findsOneWidget);
         final back = find.byTooltip('返回');
         expect(back, findsOneWidget);
-        expect(tester.getTopLeft(title).dx, 72 + 16);
-        expect(tester.getTopLeft(back).dx, tester.getTopLeft(title).dx);
+        expect(tester.getTopLeft(back).dx, 72 + 24);
+        expect(tester.getTopLeft(title).dx, 72 + 24 + 40 + 12);
         expect(find.text('重命名'), findsNothing);
         expect(find.text('修改图片'), findsNothing);
         expect(find.text('删除合集'), findsNothing);

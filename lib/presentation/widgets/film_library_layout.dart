@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_theme.dart';
+
 class FilmSubpageAppBar extends StatelessWidget implements PreferredSizeWidget {
   const FilmSubpageAppBar({
     super.key,
@@ -20,19 +22,37 @@ class FilmSubpageAppBar extends StatelessWidget implements PreferredSizeWidget {
   @override
   Widget build(BuildContext context) {
     final canPop = Navigator.of(context).canPop();
+    // 40px 返回键内的 20px 折线对齐正文左边线，标题紧随其后。
+    const leadingInset = AppTheme.pageInset - (AppTheme.controlHeight - 20) / 2;
     return AppBar(
       toolbarHeight: preferredSize.height,
       automaticallyImplyLeading: false,
-      leadingWidth: canPop ? sidebarInset + 56 : null,
+      leadingWidth: canPop
+          ? sidebarInset + leadingInset + AppTheme.controlHeight
+          : null,
+      titleSpacing: canPop ? 4 : null,
       leading: canPop
           ? Padding(
-              padding: EdgeInsets.only(left: sidebarInset),
-              child: const BackButton(),
+              padding: EdgeInsets.only(left: sidebarInset + leadingInset),
+              child: const Center(
+                child: SizedBox.square(
+                  dimension: AppTheme.controlHeight,
+                  child: BackButton(),
+                ),
+              ),
             )
           : null,
       backgroundColor: backgroundColor,
       shape: const Border(),
-      title: title,
+      // titleSpacing 同时作用于左右，右侧在这里补回 24px 边线。
+      title: canPop
+          ? Padding(
+              padding: const EdgeInsetsDirectional.only(
+                end: AppTheme.pageInset - 4,
+              ),
+              child: title,
+            )
+          : title,
       actions: actions,
     );
   }
@@ -49,7 +69,8 @@ class FilmLibraryListTile extends StatelessWidget {
     this.onMenu,
   });
 
-  static const padding = EdgeInsets.fromLTRB(16, 16, 16, 0);
+  /// 行内 12px 留白加列表 12px 边距，封面左缘落在 24px 正文边线。
+  static const padding = EdgeInsets.fromLTRB(12, 12, 12, 0);
   final Widget cover;
   final Widget title;
   final Widget? subtitle;

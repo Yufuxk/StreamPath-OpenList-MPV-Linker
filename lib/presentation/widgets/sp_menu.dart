@@ -155,7 +155,7 @@ class _SPMenuPanel<T> extends PopupMenuEntry<T> {
   final Set<T> selectedValues;
   final double maxHeight;
   @override
-  double get height => items.fold(16, (height, entry) => height + entry.height);
+  double get height => items.fold(10, (height, entry) => height + entry.height);
   @override
   bool represents(T? value) => false;
   @override
@@ -170,19 +170,27 @@ class _SPMenuPanelState<T> extends State<_SPMenuPanel<T>> {
       child: DirectoryScrollView(
         builder: (controller) => SingleChildScrollView(
           controller: controller,
-          padding: const EdgeInsets.symmetric(vertical: 8),
+          padding: const EdgeInsets.symmetric(vertical: 5),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               for (final entry in widget.items)
-                if (widget.selectedValues.any(entry.represents))
-                  ColoredBox(
-                    color: Theme.of(context).highlightColor,
-                    child: entry,
-                  )
+                if (entry is PopupMenuDivider)
+                  entry
                 else
-                  entry,
+                  // 悬停、按下与选中共用内缩圆角底，和菜单 10px 外圆角同心。
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 5),
+                    child: Material(
+                      color: widget.selectedValues.any(entry.represents)
+                          ? Theme.of(context).highlightColor
+                          : Colors.transparent,
+                      borderRadius: AppTheme.menuItemRadius,
+                      clipBehavior: Clip.antiAlias,
+                      child: entry,
+                    ),
+                  ),
             ],
           ),
         ),
@@ -531,19 +539,20 @@ class _SPDropdownFieldState<T> extends State<_SPDropdownField<T>> {
                       child: Padding(
                         padding: field.padding ?? EdgeInsets.zero,
                         child: Row(
-                          mainAxisSize: field.isExpanded
-                              ? MainAxisSize.max
-                              : MainAxisSize.min,
                           children: [
-                            if (field.isExpanded)
-                              Expanded(child: label ?? const SizedBox.shrink())
-                            else
-                              label ?? const SizedBox.shrink(),
+                            // 字段宽度固定，箭头始终停在右侧内边距处。
+                            Expanded(
+                              child: Align(
+                                alignment: AlignmentDirectional.centerStart,
+                                heightFactor: 1,
+                                child: label ?? const SizedBox.shrink(),
+                              ),
+                            ),
                             const SizedBox(width: 8),
                             field.icon ??
                                 Icon(
-                                  Icons.arrow_drop_down,
-                                  size: 16,
+                                  SPIcons.chevronDown,
+                                  size: 12,
                                   color: field.enabled
                                       ? Theme.of(
                                           context,

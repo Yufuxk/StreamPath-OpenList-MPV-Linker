@@ -538,7 +538,7 @@ void main() {
       final firstItem = tester.getRect(
         find.byType(PopupMenuItem<String>).first,
       );
-      expect(firstItem.top, closeTo(pointer.dy + 8, 2));
+      expect(firstItem.top, closeTo(pointer.dy + 5, 2));
       if (mode.startsWith('center-')) {
         await tester.tapAt(const Offset(1100, 800));
         await tester.pumpAndSettle();

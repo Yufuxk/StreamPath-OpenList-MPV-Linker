@@ -367,6 +367,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     final l10n = context.l10n;
     return Scaffold(
       appBar: AppBar(
+        toolbarHeight: 48,
         leading: IconButton(
           onPressed: () => Navigator.of(context).maybePop(),
           tooltip: l10n.text('返回'),
@@ -375,7 +376,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
         title: const AppText('MPV 本地管理器'),
         actions: [
           Padding(
-            padding: const EdgeInsetsDirectional.only(end: AppTheme.controlGap),
+            padding: const EdgeInsetsDirectional.only(end: 10),
             child: Center(
               child: SPButton(
                 onPressed: _loading || _busy || _tab != _contentTab

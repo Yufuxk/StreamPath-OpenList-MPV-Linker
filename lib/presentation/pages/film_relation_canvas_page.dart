@@ -1451,33 +1451,46 @@ class _CanvasCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 8),
-          ValueListenableBuilder<int?>(
-            valueListenable: selection,
-            builder: (context, selectedId, _) => SizedBox(
-              height: 40,
-              child: Text(
-                work.title,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: lit(work, selectedId)
-                    ? baseTitle
-                    : baseTitle?.copyWith(
-                        color: baseTitle.color?.withValues(alpha: .28),
-                      ),
-              ),
+          // 标题最多两行 40px，年份紧随其后；文字区总高不变，卡片命中区与坐标保持原样。
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight:
+                  40 + MediaQuery.textScalerOf(context).scale(12) * 4 / 3,
             ),
-          ),
-          ValueListenableBuilder<int?>(
-            valueListenable: selection,
-            builder: (context, selectedId, _) => Text(
-              caption,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: lit(work, selectedId)
-                  ? baseCaption
-                  : baseCaption?.copyWith(
-                      color: baseCaption.color?.withValues(alpha: .28),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ValueListenableBuilder<int?>(
+                  valueListenable: selection,
+                  builder: (context, selectedId, _) => ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 40),
+                    child: Text(
+                      work.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: lit(work, selectedId)
+                          ? baseTitle
+                          : baseTitle?.copyWith(
+                              color: baseTitle.color?.withValues(alpha: .28),
+                            ),
                     ),
+                  ),
+                ),
+                ValueListenableBuilder<int?>(
+                  valueListenable: selection,
+                  builder: (context, selectedId, _) => Text(
+                    caption,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: lit(work, selectedId)
+                        ? baseCaption
+                        : baseCaption?.copyWith(
+                            color: baseCaption.color?.withValues(alpha: .28),
+                          ),
+                  ),
+                ),
+              ],
             ),
           ),
         ],

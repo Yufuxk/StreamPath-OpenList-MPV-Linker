@@ -113,23 +113,29 @@ class _FilmShelfState extends State<FilmShelf>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: widget.skeletonHeading
-                    ? Align(
-                        alignment: AlignmentDirectional.centerStart,
-                        child: SkeletonRegion(child: title),
-                      )
-                    : title,
-              ),
-              if (showAll != null)
-                widget.skeletonHeading
-                    ? SkeletonInteractionBoundary(
-                        child: SkeletonRegion(child: showAll),
-                      )
-                    : showAll,
-            ],
+          // 有无「查看全部」的栏目使用同一标题行高，标题到内容的距离保持一致。
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: AppTheme.controlHeightFor(context),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: widget.skeletonHeading
+                      ? Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: SkeletonRegion(child: title),
+                        )
+                      : title,
+                ),
+                if (showAll != null)
+                  widget.skeletonHeading
+                      ? SkeletonInteractionBoundary(
+                          child: SkeletonRegion(child: showAll),
+                        )
+                      : showAll,
+              ],
+            ),
           ),
           if (!widget.compactHeading) const SizedBox(height: 12),
           widget.horizontal
@@ -301,7 +307,7 @@ class FilmCategoryCard extends StatelessWidget {
                     borderRadius: 0,
                   ),
                   const IgnorePointer(
-                    child: CustomPaint(painter: _FilmCategoryGradient()),
+                    child: CustomPaint(painter: FilmEntryGradient()),
                   ),
                 ],
               ),
@@ -341,8 +347,9 @@ class FilmCategoryCard extends StatelessWidget {
   );
 }
 
-class _FilmCategoryGradient extends CustomPainter {
-  const _FilmCategoryGradient();
+/// 分类与媒体来源入口共用的压暗渐变，托住居中的白色名称。
+class FilmEntryGradient extends CustomPainter {
+  const FilmEntryGradient();
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -359,7 +366,7 @@ class _FilmCategoryGradient extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_FilmCategoryGradient oldDelegate) => false;
+  bool shouldRepaint(FilmEntryGradient oldDelegate) => false;
 }
 
 class FilmCollectionCard extends StatelessWidget {

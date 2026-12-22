@@ -79,7 +79,7 @@ void main() {
         name: 'folder',
         directory: true,
         icon: SPIcons.folder,
-        color: scheme.primary,
+        color: AppTheme.accentForeground(scheme),
       ),
       (
         name: 'movie.mkv',
@@ -109,7 +109,7 @@ void main() {
         name: 'movie.ass',
         directory: false,
         icon: SPIcons.subtitles,
-        color: scheme.primary,
+        color: AppTheme.accentForeground(scheme),
       ),
       (
         name: 'notes.txt',

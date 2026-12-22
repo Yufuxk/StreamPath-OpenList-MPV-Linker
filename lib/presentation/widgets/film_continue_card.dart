@@ -164,10 +164,13 @@ class _FilmContinueCardState extends State<FilmContinueCard> {
           : Builder(
               builder: (buttonContext) => IconButton(
                 tooltip: context.l10n.text('更多操作'),
-                icon: Icon(
-                  SPIcons.more,
-                  color: widget.listTile ? null : Colors.white,
-                ),
+                icon: const Icon(SPIcons.more),
+                // 信息区内沿用剧集卡片的 32px 按钮规格。
+                iconSize: widget.listTile ? null : 18,
+                padding: widget.listTile ? null : EdgeInsets.zero,
+                constraints: widget.listTile
+                    ? null
+                    : const BoxConstraints.tightFor(width: 32, height: 32),
                 onPressed: () {
                   final box = buttonContext.findRenderObject()! as RenderBox;
                   menu(box.localToGlobal(Offset(0, box.size.height)));
@@ -177,8 +180,7 @@ class _FilmContinueCardState extends State<FilmContinueCard> {
       final episode = data['season'] == null
           ? null
           : '${context.l10n.format('第 {season} 季', {'season': data['season']})} · ${context.l10n.format('第 {episode} 集', {'episode': data['episode']})}${data['episodeTitle'] == null ? '' : ' · ${data['episodeTitle']}'}';
-      final played =
-          (widget.poster || widget.listTile) && widget.positionMs != null
+      final played = widget.positionMs != null
           ? context.l10n.format('已播放 {time}', {
               'time': Duration(
                 milliseconds: widget.positionMs!,
@@ -232,22 +234,25 @@ class _FilmContinueCardState extends State<FilmContinueCard> {
           children: [
             artwork,
             const Center(child: FilmPlayIcon()),
-            if (menuButton != null)
-              Align(alignment: Alignment.topRight, child: menuButton),
           ],
         ),
       );
       final initialEpisodeRow = _initialEpisodeRow;
-      final keepInitialRows =
-          initialEpisodeRow != null &&
-          (initialEpisodeRow != (episode != null) ||
-              _initialProgressRow != (played != null)) &&
-          ((!snapshot.hasData &&
-                  snapshot.connectionState != ConnectionState.done) ||
-              SkeletonScope.isShowingOf(context));
-      final showEpisode = keepInitialRows ? initialEpisodeRow : episode != null;
-      final showPlayed = keepInitialRows ? _initialProgressRow : played != null;
-      Widget label(Widget child, double width) => widget.poster
+      // 同一排卡片固定行数，封面高度与播放标记不随有无季集变化。
+      // 等待资料期间，可能有季集的卡片先空出第一行，避免文字换行跳动；
+      // 海报墙有骨架遮住文字，未知时按无季集排版。
+      final waitsEpisode =
+          !snapshot.hasData &&
+          snapshot.connectionState != ConnectionState.done &&
+          (initialEpisodeRow ?? !widget.poster);
+      final firstLine = episode ?? (waitsEpisode ? null : played) ?? '\u00a0';
+      final showPlayed = widget.poster && _initialProgressRow;
+      final secondLine = episode != null || waitsEpisode
+          ? played ?? '\u00a0'
+          : '\u00a0';
+      // 首帧为空的行只占位，不画骨架条，避免加载条出现后又消失。
+      Widget label(Widget child, double? width) =>
+          widget.poster && width != null
           ? FilmPosterLabel(
               placeholderWidthFactor: initialEpisodeRow == null ? null : width,
               child: child,
@@ -283,41 +288,64 @@ class _FilmContinueCardState extends State<FilmContinueCard> {
                           : cover,
                     ),
                     Padding(
-                      padding: const EdgeInsets.all(10),
-                      child: Column(
-                        crossAxisAlignment: initialEpisodeRow == null
-                            ? CrossAxisAlignment.start
-                            : CrossAxisAlignment.stretch,
+                      padding: const EdgeInsetsDirectional.fromSTEB(
+                        12,
+                        10,
+                        6,
+                        10,
+                      ),
+                      child: Row(
                         children: [
-                          label(
-                            Text(
-                              data['title'] as String,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleSmall,
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: initialEpisodeRow == null
+                                  ? CrossAxisAlignment.start
+                                  : CrossAxisAlignment.stretch,
+                              children: [
+                                label(
+                                  Text(
+                                    data['title'] as String,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.titleSmall,
+                                  ),
+                                  .78,
+                                ),
+                                label(
+                                  Text(
+                                    firstLine,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.bodySmall,
+                                  ),
+                                  initialEpisodeRow != true &&
+                                          !_initialProgressRow
+                                      ? null
+                                      : .58,
+                                ),
+                                if (showPlayed)
+                                  label(
+                                    Text(
+                                      secondLine,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(
+                                        context,
+                                      ).textTheme.bodySmall,
+                                    ),
+                                    initialEpisodeRow == true ? .48 : null,
+                                  ),
+                              ],
                             ),
-                            .78,
                           ),
-                          if (showEpisode)
-                            label(
-                              Text(
-                                episode ?? '\u00a0',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                              .58,
-                            ),
-                          if (showPlayed)
-                            label(
-                              Text(
-                                played ?? '\u00a0',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                              .48,
-                            ),
+                          if (menuButton != null) ...[
+                            const SizedBox(width: 4),
+                            menuButton,
+                          ],
                         ],
                       ),
                     ),

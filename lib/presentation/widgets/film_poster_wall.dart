@@ -13,8 +13,9 @@ class FilmPosterWall extends StatelessWidget {
     required this.itemBuilder,
     this.emptyBuilder,
     this.controller,
-    this.padding = 16,
+    this.padding = AppTheme.pageInset,
     this.itemHeight = 350,
+    this.maxItemWidth = 200,
   });
 
   final int itemCount;
@@ -22,6 +23,9 @@ class FilmPosterWall extends StatelessWidget {
   final Widget Function(ScrollController)? emptyBuilder;
   final ScrollController? controller;
   final double padding, itemHeight;
+
+  /// 350px 行高扣除两行文字后海报宽约 201px，格宽不超过它才能左右贴齐边线。
+  final double maxItemWidth;
 
   @override
   Widget build(BuildContext context) {
@@ -34,9 +38,9 @@ class FilmPosterWall extends StatelessWidget {
         return SkeletonInteractionBoundary(
           child: GridView.builder(
             controller: scrollController,
-            padding: EdgeInsets.all(padding),
+            padding: EdgeInsets.fromLTRB(padding, 16, padding, padding),
             gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 220,
+              maxCrossAxisExtent: maxItemWidth,
               mainAxisExtent: itemHeight,
               crossAxisSpacing: 16,
               mainAxisSpacing: 16,
