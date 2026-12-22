@@ -236,6 +236,7 @@ void main() {
     );
     final horizontal = shared.controller!;
     expect(shared.hideScrollbar, isTrue);
+    expect(shared.mouseDrag, isTrue);
     expect(
       tester
           .widget<ListView>(

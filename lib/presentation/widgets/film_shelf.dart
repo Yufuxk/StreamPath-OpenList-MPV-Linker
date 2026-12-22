@@ -216,41 +216,30 @@ class _FilmShelfState extends State<FilmShelf>
                             left: -hoverInset,
                             right: -hoverInset,
                             height: layout.height + 52,
-                            child: GestureDetector(
-                              supportedDevices: const {PointerDeviceKind.mouse},
-                              onHorizontalDragUpdate: (details) =>
-                                  _scroll.jumpTo(
-                                    (_scroll.offset - details.delta.dx).clamp(
-                                      _scroll.position.minScrollExtent,
-                                      _scroll.position.maxScrollExtent,
-                                    ),
-                                  ),
-                              child: DirectoryScrollView(
+                            child: DirectoryScrollView(
+                              scrollDirection: Axis.horizontal,
+                              controller: _scroll,
+                              hideScrollbar: true,
+                              mouseDrag: true,
+                              builder: (scrollController) => ListView.separated(
+                                controller: scrollController,
                                 scrollDirection: Axis.horizontal,
-                                controller: _scroll,
-                                hideScrollbar: true,
-                                builder: (scrollController) =>
-                                    ListView.separated(
-                                      controller: scrollController,
-                                      scrollDirection: Axis.horizontal,
-                                      physics:
-                                          const NeverScrollableScrollPhysics(),
-                                      padding: EdgeInsets.fromLTRB(
-                                        hoverInset,
-                                        16,
-                                        hoverInset,
-                                        36,
-                                      ),
-                                      scrollCacheExtent:
-                                          const ScrollCacheExtent.pixels(0),
-                                      itemCount: count,
-                                      separatorBuilder: (_, _) =>
-                                          const SizedBox(width: 16),
-                                      itemBuilder: (context, i) => SizedBox(
-                                        width: layout.width,
-                                        child: widget.builder(context, i),
-                                      ),
-                                    ),
+                                physics: const NeverScrollableScrollPhysics(),
+                                padding: EdgeInsets.fromLTRB(
+                                  hoverInset,
+                                  16,
+                                  hoverInset,
+                                  36,
+                                ),
+                                scrollCacheExtent:
+                                    const ScrollCacheExtent.pixels(0),
+                                itemCount: count,
+                                separatorBuilder: (_, _) =>
+                                    const SizedBox(width: 16),
+                                itemBuilder: (context, i) => SizedBox(
+                                  width: layout.width,
+                                  child: widget.builder(context, i),
+                                ),
                               ),
                             ),
                           ),

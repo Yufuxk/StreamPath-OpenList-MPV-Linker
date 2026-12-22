@@ -666,6 +666,7 @@ class _FilmFeaturedShowcaseState extends State<FilmFeaturedShowcase>
               controller: _railScroll,
               scrollDirection: Axis.horizontal,
               hideScrollbar: true,
+              mouseDrag: widget.reorderGroup == null,
               builder: (controller) => widget.reorderGroup != null
                   ? _reorderList(
                       controller,

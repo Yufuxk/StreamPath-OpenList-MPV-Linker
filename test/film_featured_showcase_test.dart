@@ -2171,6 +2171,73 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('橱窗海报栏支持按住封面用鼠标左右拖动并保留点击选择', (tester) async {
+    await prepare(tester);
+    final works = catalog.sectionWorks['daily']!;
+    await tester.pumpWidget(frame(showcase()));
+    await settle(tester);
+    final rail = tester
+        .widgetList<DirectoryScrollView>(find.byType(DirectoryScrollView))
+        .singleWhere((view) => view.scrollDirection == Axis.horizontal);
+    final controller = rail.controller!;
+    final extent = controller.position.maxScrollExtent;
+    expect(rail.mouseDrag, isTrue);
+    expect(extent, greaterThan(0));
+
+    await tester.drag(
+      poster(works.first.id),
+      const Offset(-240, 0),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    expect(controller.offset, greaterThan(0));
+    expect(controller.offset, lessThanOrEqualTo(extent));
+    expect(
+      find.byKey(ValueKey<Object>(('featured-title', works.first.id))),
+      findsOneWidget,
+    );
+    expect(opened, isEmpty);
+    expect(played, isEmpty);
+
+    await tester.tap(poster(works[1].id));
+    await settle(tester);
+    expect(
+      find.byKey(ValueKey<Object>(('featured-title', works[1].id))),
+      findsOneWidget,
+    );
+
+    final beforeReturn = controller.offset;
+    await tester.drag(
+      poster(works[2].id),
+      const Offset(120, 0),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    expect(controller.offset, lessThan(beforeReturn));
+
+    await tester.drag(
+      poster(works[2].id),
+      const Offset(-5000, 0),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    expect(controller.offset, extent);
+    await tester.drag(
+      poster(works.last.id),
+      const Offset(5000, 0),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    expect(controller.offset, 0);
+    expect(
+      find.byKey(ValueKey<Object>(('featured-title', works[1].id))),
+      findsOneWidget,
+    );
+    expect(opened, isEmpty);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
 }
 
 class _GatedImages extends FilmCatalogImageCache {

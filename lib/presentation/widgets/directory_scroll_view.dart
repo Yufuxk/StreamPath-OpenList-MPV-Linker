@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:flutter/material.dart';
 
 import '../controllers/smooth_wheel_scroll_controller.dart';
@@ -15,6 +17,7 @@ class DirectoryScrollView extends StatefulWidget {
     this.hideScrollbar = false,
     this.scrollDirection = Axis.vertical,
     this.wheelFallback = true,
+    this.mouseDrag = false,
   });
 
   final Widget Function(ScrollController) builder;
@@ -24,6 +27,9 @@ class DirectoryScrollView extends StatefulWidget {
   final bool hideScrollbar;
   final Axis scrollDirection;
   final bool wheelFallback;
+
+  /// 横向区域是否响应鼠标左键按住拖动，触摸与触控板仍由列表自身处理。
+  final bool mouseDrag;
 
   static ({Rect viewport, Offset strength})? edgeMaskOf(BuildContext context) {
     final state = context.findAncestorStateOfType<_DirectoryScrollViewState>();
@@ -130,7 +136,7 @@ class _DirectoryScrollViewState extends State<DirectoryScrollView> {
       interactive: !widget.hideScrollbar,
       child: fadingBody,
     );
-    final content = DirectoryWheelScrollRegion(
+    Widget content = DirectoryWheelScrollRegion(
       controller: controller,
       fallback: widget.wheelFallback,
       child: ScrollConfiguration(
@@ -151,6 +157,21 @@ class _DirectoryScrollViewState extends State<DirectoryScrollView> {
             : scrollbar,
       ),
     );
+    if (widget.mouseDrag) {
+      content = GestureDetector(
+        supportedDevices: const {PointerDeviceKind.mouse},
+        onHorizontalDragUpdate: (details) {
+          final position = controller.position;
+          controller.jumpTo(
+            (controller.offset - details.delta.dx).clamp(
+              position.minScrollExtent,
+              position.maxScrollExtent,
+            ),
+          );
+        },
+        child: content,
+      );
+    }
     return NotificationListener<ScrollMetricsNotification>(
       onNotification: (notification) {
         if (notification.depth == 0) _updateEdges(notification.metrics);
