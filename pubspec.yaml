@@ -1,7 +1,7 @@
 name: streampath
 description: "StreamPath — 现代化 Windows WebDAV 文件浏览器：高性能目录浏览、字幕自动匹配、外部播放器联动（mpv 等）与播放进度续播。"
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.2.8+1
 
 environment:
   sdk: ^3.12.2
@@ -60,3 +60,12 @@ flutter:
   assets:
     - assets/tmdb_logo.png
     - assets/icon/app_icon.png
+    - assets/fonts/sarasa-ui-sc/OFL.txt
+    - contracts/cli/catalog-v20.sql
+  shaders:
+    - shaders/steady_motion.frag
+  fonts:
+    - family: Sarasa UI SC
+      fonts:
+        - asset: assets/fonts/sarasa-ui-sc/SarasaUiSC-Regular.ttf
+          weight: 400

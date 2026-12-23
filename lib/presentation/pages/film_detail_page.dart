@@ -5,6 +5,7 @@ import '../../data/models/film_playlist.dart';
 import '../../data/models/film_relation.dart';
 import '../widgets/video_cache_widgets.dart';
 import '../widgets/film_playlist_dialog.dart';
+import '../widgets/sp_capsule.dart';
 import '../widgets/sp_menu.dart';
 import '../widgets/film_continue_card.dart';
 import '../widgets/film_card_glass.dart';
@@ -2760,24 +2761,7 @@ class FilmEpisodeCard extends StatelessWidget {
                             child: Align(
                               alignment: AlignmentDirectional.topStart,
                               child: FilmPosterHoverAttachment(
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 7,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: theme.colorScheme.surface.withValues(
-                                      alpha: .86,
-                                    ),
-                                    borderRadius: AppTheme.controlRadius,
-                                  ),
-                                  child: Text(
-                                    badges.join(' · '),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.bodySmall,
-                                  ),
-                                ),
+                                child: SPCapsule(badges.join(' · ')),
                               ),
                             ),
                           ),

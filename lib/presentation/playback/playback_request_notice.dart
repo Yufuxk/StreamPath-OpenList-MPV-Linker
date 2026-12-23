@@ -2,9 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../localization/app_text.dart';
-import '../theme/glass_tokens.dart';
-import '../widgets/glass_surface.dart';
+import '../localization/app_localizations.dart';
+import '../widgets/sp_capsule.dart';
 
 final _activeNotices = Expando<VoidCallback>();
 
@@ -14,11 +13,9 @@ void showPlaybackRequestNotice(BuildContext context) {
   final content = InheritedTheme.captureAll(
     context,
     IgnorePointer(
-      child: GlassSurface(
-        level: GlassSurfaceLevel.floating,
-        borderRadius: const BorderRadius.all(Radius.circular(10)),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-        child: Semantics(liveRegion: true, child: const AppText('正在准备播放…')),
+      child: Semantics(
+        liveRegion: true,
+        child: SPCapsule(context.l10n.text('正在准备播放…'), elevated: true),
       ),
     ),
   );

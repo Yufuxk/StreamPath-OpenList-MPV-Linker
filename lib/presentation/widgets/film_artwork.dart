@@ -15,6 +15,7 @@ import 'sp_icons.dart';
 import 'sp_menu.dart';
 import 'cinematic_states.dart';
 import 'skeleton_scope.dart';
+import 'steady_motion.dart';
 
 /// 固定卡片命中区域；仅 FilmPosterHoverSurface 内的海报参与动效。
 class FilmPosterHover extends StatefulWidget {
@@ -282,7 +283,8 @@ class FilmPosterHoverAttachment extends StatelessWidget {
         .dependOnInheritedWidgetOfExactType<_FilmPosterHoverScope>()!;
     return AnimatedBuilder(
       animation: scope.animation,
-      child: child,
+      // 底色与文字合成同一张位图移动，避免文字单独取整而抖动。
+      child: SteadyMotion(animation: scope.animation, child: child),
       builder: (context, child) => Transform.scale(
         scale:
             1 / (1 + (AppTheme.posterHoverScale - 1) * scope.animation.value),
