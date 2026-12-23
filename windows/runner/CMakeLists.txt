@@ -9,6 +9,7 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
   "mpv_window_host.cpp"
+  "frame_pacing.cpp"
   "main.cpp"
   "utils.cpp"
   "update_bootstrap.cpp"

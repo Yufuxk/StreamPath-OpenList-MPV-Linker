@@ -6,6 +6,7 @@
 #include <cstdio>
 
 #include "flutter_window.h"
+#include "frame_pacing.h"
 #include "utils.h"
 #include "update_bootstrap.h"
 
@@ -72,6 +73,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+  // 须在创建 Flutter 引擎之前调用。
+  InstallStableFramePacing();
 
   flutter::DartProject project(L"data");
 

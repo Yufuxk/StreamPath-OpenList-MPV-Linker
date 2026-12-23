@@ -13,6 +13,7 @@ class FilmSegmentedControl<T> extends StatelessWidget {
     this.direction = Axis.horizontal,
     this.onSecondaryTapDown,
     this.compact = false,
+    this.blur = true,
   }) : assert(segments.length > 0);
 
   static const slideDuration = Duration(milliseconds: 300);
@@ -24,6 +25,9 @@ class FilmSegmentedControl<T> extends StatelessWidget {
   final Axis direction;
   final void Function(T value, Offset position)? onSecondaryTapDown;
   final bool compact;
+
+  /// 背后没有画面内容时关闭，省去每帧一次的背景模糊。
+  final bool blur;
 
   @override
   Widget build(BuildContext context) {
@@ -183,6 +187,7 @@ class FilmSegmentedControl<T> extends StatelessWidget {
     return ClipRRect(
       borderRadius: BorderRadius.circular(999),
       child: BackdropFilter(
+        enabled: blur,
         filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
         child: Container(
           constraints: BoxConstraints(

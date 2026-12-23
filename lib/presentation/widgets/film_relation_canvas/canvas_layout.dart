@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'canvas_data.dart';
+import 'relation_mesh.dart';
 
 /// 画布尺寸与间距；数值按影视库海报卡比例推导。
 abstract final class CanvasMetrics {
@@ -90,6 +91,9 @@ class CanvasLayout {
   /// 实际可见内容的外框；平移边界按它计算，保证四周空档一致。
   final Rect contentBounds;
   final Size worldSize;
+
+  /// 已离散的关系曲线，随布局一起失效；选中、筛选与搜索时直接复用。
+  final relationCurves = <CanvasRelation, RelationCurve>{};
 
   late final _cardBands = () {
     final bands = <int, List<MapEntry<int, Offset>>>{};

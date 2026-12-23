@@ -4,15 +4,15 @@ import 'package:flutter/material.dart';
 
 import 'canvas_data.dart';
 import 'canvas_layout.dart';
+import 'relation_mesh.dart';
 import 'relation_style.dart';
 
 /// 关系曲线：同一行用侧边连线，跨行用上下出口的 S 形曲线。
 ///
 /// 跨行时出口沿海报边缘按目标方向展开，避免同一作品的多数关系从同一点
 /// 射出形成光束。
-({Path path, Offset label}) relationCurve(Rect a, Rect b) {
+(Offset, Offset, Offset, Offset) relationControls(Rect a, Rect b) {
   final sameRow = (a.top - b.top).abs() < 1;
-  final path = Path();
   Offset start;
   Offset end;
   if (sameRow) {
@@ -20,15 +20,7 @@ import 'relation_style.dart';
     start = forward ? a.centerRight : a.centerLeft;
     end = forward ? b.centerLeft : b.centerRight;
     final dx = (end.dx - start.dx) * .42;
-    path.moveTo(start.dx, start.dy);
-    path.cubicTo(
-      start.dx + dx,
-      start.dy,
-      end.dx - dx,
-      end.dy,
-      end.dx,
-      end.dy,
-    );
+    return (start, start.translate(dx, 0), end.translate(-dx, 0), end);
   } else {
     final below = b.top > a.top;
     double spread(Rect rect, Rect other) {
@@ -42,16 +34,21 @@ import 'relation_style.dart';
     final dy = end.dy - start.dy;
     final bow = math.min(170.0, 40.0 + dy.abs() * .06);
     final direction = dy.sign;
-    path.moveTo(start.dx, start.dy);
-    path.cubicTo(
-      start.dx,
-      start.dy + bow * direction,
-      end.dx,
-      end.dy - bow * direction,
-      end.dx,
-      end.dy,
+    return (
+      start,
+      start.translate(0, bow * direction),
+      end.translate(0, -bow * direction),
+      end,
     );
   }
+}
+
+/// 关系曲线的路径与标签位置；只用于选中作品的少量关系标签。
+({Path path, Offset label}) relationCurve(Rect a, Rect b) {
+  final (start, c1, c2, end) = relationControls(a, b);
+  final path = Path()
+    ..moveTo(start.dx, start.dy)
+    ..cubicTo(c1.dx, c1.dy, c2.dx, c2.dy, end.dx, end.dy);
   final metrics = path.computeMetrics().toList();
   final midpoint = Offset(
     (a.center.dx + b.center.dx) / 2,
@@ -59,15 +56,13 @@ import 'relation_style.dart';
   );
   final label = metrics.isEmpty
       ? midpoint
-      : metrics.first
-                .getTangentForOffset(metrics.first.length / 2)
-                ?.position ??
+      : metrics.first.getTangentForOffset(metrics.first.length / 2)?.position ??
             midpoint;
   return (path: path, label: label);
 }
 
-/// 关系连线。连线位于海报下方，只在状态变化时重绘，视角平移仅改变父级
-/// Transform，不触发本层绘制。
+/// 关系连线。连线位于海报下方并独占绘制层，只在选中、筛选或搜索变化时重建
+/// 网格；镜头平移、封面加载与悬停动画都不触发本层绘制。
 class RelationPainter extends CustomPainter {
   RelationPainter({
     required this.layout,
@@ -76,6 +71,7 @@ class RelationPainter extends CustomPainter {
     required this.hiddenTypes,
     required this.matched,
     required this.queryActive,
+    required this.devicePixelRatio,
   });
 
   final CanvasLayout layout;
@@ -84,17 +80,21 @@ class RelationPainter extends CustomPainter {
   final Set<String> hiddenTypes;
   final Set<int> matched;
   final bool queryActive;
+  final double devicePixelRatio;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (layout.view == CanvasView.all) return;
     _paintSeparators(canvas, size);
-    final relations = library.relations;
-    for (final relation in relations) {
-      if (!_touchingSelected(relation)) _paintRelation(canvas, relation);
-    }
-    for (final relation in relations) {
-      if (_touchingSelected(relation)) _paintRelation(canvas, relation);
+    // 与选中作品相连的曲线最后绘制，保持在其他曲线上方。
+    for (final touching in const [false, true]) {
+      final mesh = RelationMesh(devicePixelRatio: devicePixelRatio);
+      for (final relation in library.relations) {
+        if (_touchingSelected(relation) == touching) {
+          _addRelation(mesh, relation);
+        }
+      }
+      mesh.paint(canvas);
     }
   }
 
@@ -115,7 +115,7 @@ class RelationPainter extends CustomPainter {
     }
   }
 
-  void _paintRelation(Canvas canvas, CanvasRelation relation) {
+  void _addRelation(RelationMesh mesh, CanvasRelation relation) {
     final type = relation.typeFrom(selectedId).name;
     if (hiddenTypes.contains(type)) return;
     final a = layout.positions[relation.first];
@@ -156,38 +156,16 @@ class RelationPainter extends CustomPainter {
       width = 1;
     }
 
-    final curve = relationCurve(
-      Rect.fromLTWH(
-        a.dx,
-        a.dy,
+    final curve = layout.relationCurves.putIfAbsent(relation, () {
+      const poster = Size(
         CanvasMetrics.posterWidth,
         CanvasMetrics.posterHeight,
-      ),
-      Rect.fromLTWH(
-        b.dx,
-        b.dy,
-        CanvasMetrics.posterWidth,
-        CanvasMetrics.posterHeight,
-      ),
-    );
-    if (glow) {
-      canvas.drawPath(
-        curve.path,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeCap = StrokeCap.round
-          ..strokeWidth = 7
-          ..color = style.color.withValues(alpha: .08),
       );
-    }
-    canvas.drawPath(
-      curve.path,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.round
-        ..strokeWidth = width
-        ..color = style.color.withValues(alpha: alpha),
-    );
+      final (start, c1, c2, end) = relationControls(a & poster, b & poster);
+      return RelationCurve(start, c1, c2, end);
+    });
+    if (glow) mesh.add(curve, 7, style.color.withValues(alpha: .08));
+    mesh.add(curve, width, style.color.withValues(alpha: alpha));
   }
 
   @override
@@ -195,6 +173,7 @@ class RelationPainter extends CustomPainter {
       oldDelegate.layout != layout ||
       oldDelegate.selectedId != selectedId ||
       oldDelegate.queryActive != queryActive ||
+      oldDelegate.devicePixelRatio != devicePixelRatio ||
       !_sameIntSet(oldDelegate.matched, matched) ||
       !_sameSet(oldDelegate.hiddenTypes, hiddenTypes);
 

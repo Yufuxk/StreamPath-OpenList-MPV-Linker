@@ -129,10 +129,14 @@ class FilmDetailActionButton extends StatelessWidget {
     required this.label,
     required this.icon,
     this.buttonKey,
+    this.blur = true,
   });
   final VoidCallback? onPressed;
   final Widget label, icon;
   final Key? buttonKey;
+
+  /// 背后已是纯色或已模糊的面板时关闭，省去每帧一次的背景模糊。
+  final bool blur;
 
   static ButtonStyle styleOf(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -146,6 +150,7 @@ class FilmDetailActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => FilmDetailActionSurface(
+    blur: blur,
     child: OutlinedButton.icon(
       key: buttonKey,
       style: styleOf(context),
@@ -161,9 +166,11 @@ class FilmDetailActionSurface extends StatelessWidget {
     super.key,
     required this.child,
     this.radius = 8,
+    this.blur = true,
   });
   final Widget child;
   final double radius;
+  final bool blur;
   @override
   Widget build(BuildContext context) => DecoratedBox(
     decoration: BoxDecoration(
@@ -179,6 +186,7 @@ class FilmDetailActionSurface extends StatelessWidget {
     child: ClipRRect(
       borderRadius: BorderRadius.circular(radius),
       child: BackdropFilter(
+        enabled: blur,
         filter: ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10),
         child: ColoredBox(
           color: Theme.of(

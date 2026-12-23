@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
@@ -96,6 +97,11 @@ class _FilmRelationCanvasPageState extends State<FilmRelationCanvasPage> {
   bool _reading = false;
   int _revision = 0;
 
+  /// 首次选中会用到的绘制效果每次启动只需准备一次。
+  static bool _panelPrepared = false;
+  final _prepareKey = GlobalKey();
+  CanvasLibrary? _preparing;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -163,6 +169,7 @@ class _FilmRelationCanvasPageState extends State<FilmRelationCanvasPage> {
         return;
       }
       setState(() {
+        _schedulePreparation(library);
         _loadedSources = sources;
         _library = library;
         _failed = false;
@@ -176,6 +183,109 @@ class _FilmRelationCanvasPageState extends State<FilmRelationCanvasPage> {
       _reading = false;
       if (mounted && revision != _revision) _scheduleRefresh();
     }
+  }
+
+  /// 画布首次出现的同时，在屏幕外绘制一次资料面板与选中封面，让着色器和字形提前
+  /// 就绪；否则首次选中时这些准备工作会落在镜头移动的前几帧里。不影响画布显示。
+  void _schedulePreparation(CanvasLibrary library) {
+    if (_panelPrepared || library.works.isEmpty) return;
+    _panelPrepared = true;
+    _preparing = library;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final boundary = _prepareKey.currentContext?.findRenderObject();
+      if (boundary is RenderRepaintBoundary) {
+        unawaited(
+          boundary
+              .toImage(pixelRatio: MediaQuery.devicePixelRatioOf(context))
+              .then((image) => image.dispose()),
+        );
+      }
+      setState(() => _preparing = null);
+    });
+  }
+
+  Widget _buildPreparation(CanvasLibrary library) {
+    // 占位内容只用于触发各类文字与控件的绘制，不会显示给用户。
+    final work = CanvasWork(
+      source: library.works.first.source,
+      id: -1,
+      identity: '',
+      mediaType: 'movie',
+      title: '—',
+      originalTitle: '– —',
+      year: 2000,
+      overview: '—' * 160,
+      poster: null,
+      backdrop: null,
+      vote: 8,
+      genres: const ['—', '– —'],
+      runtime: 100,
+      certification: 'NR',
+      countries: const [],
+      releaseDate: null,
+      director: '—',
+      cast: const ['—'],
+      collectionId: null,
+      resourceCount: 1,
+      seasonCount: 0,
+    );
+    return Positioned(
+      left: -4000,
+      top: 0,
+      width: _panelWidth + CanvasMetrics.columnPitch * 2,
+      height: 900,
+      child: ExcludeFocus(
+        child: ExcludeSemantics(
+          child: RepaintBoundary(
+            key: _prepareKey,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: _panelWidth,
+                  child: Opacity(
+                    opacity: .5,
+                    child: _panelSurface(
+                      child: _PanelView(
+                        work: work,
+                        library: library,
+                        cache: widget.catalog.images,
+                        deferArtwork: const AlwaysStoppedAnimation(true),
+                        scrollController: null,
+                        onClose: () {},
+                        onOpenWork: (_) {},
+                        onPlay: () {},
+                        onOpenDetail: () {},
+                      ),
+                    ),
+                  ),
+                ),
+                for (final selected in [true, false])
+                  Padding(
+                    padding: const EdgeInsets.all(28),
+                    child: SizedBox(
+                      width: CanvasMetrics.posterWidth,
+                      child: _CanvasCard(
+                        work: work,
+                        cache: widget.catalog.images,
+                        selection: AlwaysStoppedAnimation(
+                          selected ? work.id : -1,
+                        ),
+                        lit: (_, _) => selected,
+                        hovered: selected,
+                        freeze: const AlwaysStoppedAnimation(false),
+                        deferArtwork: const AlwaysStoppedAnimation(true),
+                        onTap: () {},
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _retry() {
@@ -291,6 +401,8 @@ class _FilmRelationCanvasPageState extends State<FilmRelationCanvasPage> {
             Positioned.fill(
               child: chrome(body: _CanvasError(onRetry: _retry)),
             ),
+          // 放在最后，移除时不影响前面画布的状态。
+          if (_preparing case final preparing?) _buildPreparation(preparing),
         ],
       ),
     );
@@ -841,6 +953,7 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
       hiddenTypes: _hiddenTypes,
       matched: _matched,
       queryActive: _query.isNotEmpty,
+      devicePixelRatio: dpr,
     );
     final labelPainter = RelationLabelPainter(
       layout: layout,
@@ -915,7 +1028,13 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
                       child: Stack(
                         clipBehavior: Clip.none,
                         children: [
-                          Positioned.fill(child: CustomPaint(painter: painter)),
+                          // 连线与封面分层：封面加载、淡入和悬停动画每帧都会
+                          // 重绘所在层，不应连带重绘全部连线。
+                          Positioned.fill(
+                            child: RepaintBoundary(
+                              child: CustomPaint(painter: painter),
+                            ),
+                          ),
                           ..._buildHeaders(context),
                           Positioned.fill(child: _buildCards(layout, size)),
                           Positioned.fill(
@@ -1096,6 +1215,7 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
           ),
           FilmSegmentedControl<CanvasView>(
             compact: true,
+            blur: false,
             segments: segments,
             selected: _view,
             onSelectionChanged: _setView,
@@ -1218,12 +1338,7 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
             opacity: visible ? 1 : 0,
             duration: const Duration(milliseconds: 220),
             curve: Curves.easeOut,
-            child: GlassSurface(
-              level: GlassSurfaceLevel.floating,
-              borderRadius: BorderRadius.circular(16),
-              blur: true,
-              blurSigma: 16,
-              clipBehavior: Clip.antiAlias,
+            child: _panelSurface(
               child: work == null
                   ? const SizedBox.expand()
                   : _PanelView(
@@ -1244,6 +1359,15 @@ class _RelationCanvasViewState extends State<_RelationCanvasView>
     );
   }
 }
+
+Widget _panelSurface({required Widget child}) => GlassSurface(
+  level: GlassSurfaceLevel.floating,
+  borderRadius: BorderRadius.circular(16),
+  blur: true,
+  blurSigma: 16,
+  clipBehavior: Clip.antiAlias,
+  child: child,
+);
 
 class _WorldClip extends CustomClipper<Rect> {
   const _WorldClip(this.bounds);
@@ -1390,6 +1514,7 @@ class _CanvasCard extends StatelessWidget {
     required this.deferArtwork,
     required this.onTap,
     required this.freeze,
+    this.hovered,
   });
 
   final CanvasWork work;
@@ -1401,6 +1526,9 @@ class _CanvasCard extends StatelessWidget {
   final VoidCallback onTap;
   final ValueListenable<bool> freeze;
   final ValueListenable<bool> deferArtwork;
+
+  /// 固定悬停状态；为空时跟随鼠标。
+  final bool? hovered;
 
   static String _caption(BuildContext context, CanvasWork work) {
     final pieces = <String>[];
@@ -1500,6 +1628,7 @@ class _CanvasCard extends StatelessWidget {
     return ValueListenableBuilder<int?>(
       valueListenable: selection,
       builder: (context, selectedId, child) => FilmPosterHover(
+        hovered: hovered,
         hold: selectedId == work.id,
         freeze: freeze,
         borderRadius: radius,
@@ -1627,7 +1756,7 @@ class _PanelView extends StatelessWidget {
   final CanvasLibrary library;
   final FilmCatalogImageCache cache;
   final ValueListenable<bool> deferArtwork;
-  final ScrollController scrollController;
+  final ScrollController? scrollController;
   final VoidCallback onClose;
   final ValueChanged<CanvasWork> onOpenWork;
   final VoidCallback onPlay;
@@ -1684,6 +1813,39 @@ class _PanelView extends StatelessWidget {
       if (work.certification != null && work.certification!.isNotEmpty)
         work.certification!,
     ];
+    final sides = EdgeInsets.only(
+      left: kPanelScrollPadding.left,
+      right: kPanelScrollPadding.right,
+    );
+    Widget box(List<Widget> children) => SliverPadding(
+      padding: sides,
+      sliver: SliverToBoxAdapter(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: children,
+        ),
+      ),
+    );
+    Widget rows(
+      List<({CanvasWork target, String reason, Color color})> items,
+    ) => SliverPadding(
+      padding: sides,
+      sliver: SliverList.builder(
+        itemCount: items.length,
+        itemBuilder: (context, index) {
+          final item = items[index];
+          return _RelationRow(
+            key: ValueKey(item.target.id),
+            target: item.target,
+            cache: cache,
+            deferArtwork: deferArtwork,
+            reason: item.reason,
+            color: item.color,
+            onTap: () => onOpenWork(item.target),
+          );
+        },
+      ),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1741,12 +1903,11 @@ class _PanelView extends StatelessWidget {
         Expanded(
           child: DirectoryScrollView(
             controller: scrollController,
-            builder: (controller) => SingleChildScrollView(
+            // 关联与同系列列表按需构建；长系列不再随选中一次加载整列图片。
+            builder: (controller) => CustomScrollView(
               controller: controller,
-              padding: kPanelScrollPadding,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+              slivers: [
+                box([
                   const SizedBox(height: 16),
                   Text(
                     work.title,
@@ -1773,6 +1934,7 @@ class _PanelView extends StatelessWidget {
                       for (final item in meta)
                         FilmInformationPill(
                           foreground: foreground,
+                          blur: false,
                           child: Text(item),
                         ),
                     ],
@@ -1820,6 +1982,7 @@ class _PanelView extends StatelessWidget {
                           label: const AppText('播放'),
                         ),
                         FilmDetailActionButton(
+                          blur: false,
                           buttonKey: const ValueKey(
                             'film-relation-canvas-open-detail',
                           ),
@@ -1842,16 +2005,17 @@ class _PanelView extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    for (final entry in direct)
-                      _RelationRow(
-                        target: entry.target,
-                        cache: cache,
-                        deferArtwork: deferArtwork,
-                        reason: context.l10n.text(entry.type.label),
-                        color: entry.type.color,
-                        onTap: () => onOpenWork(entry.target),
-                      ),
                   ],
+                ]),
+                rows([
+                  for (final entry in direct)
+                    (
+                      target: entry.target,
+                      reason: context.l10n.text(entry.type.label),
+                      color: entry.type.color,
+                    ),
+                ]),
+                box([
                   if (seriesMates.isNotEmpty) ...[
                     const SizedBox(height: 22),
                     Text(
@@ -1864,16 +2028,17 @@ class _PanelView extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    for (final mate in seriesMates)
-                      _RelationRow(
-                        target: mate,
-                        cache: cache,
-                        deferArtwork: deferArtwork,
-                        reason: context.l10n.text('同系列'),
-                        color: relationStyleOf('sameSeries').color,
-                        onTap: () => onOpenWork(mate),
-                      ),
                   ],
+                ]),
+                rows([
+                  for (final mate in seriesMates)
+                    (
+                      target: mate,
+                      reason: context.l10n.text('同系列'),
+                      color: relationStyleOf('sameSeries').color,
+                    ),
+                ]),
+                box([
                   if (direct.isEmpty && seriesMates.isEmpty) ...[
                     const SizedBox(height: 22),
                     Text(
@@ -1881,9 +2046,9 @@ class _PanelView extends StatelessWidget {
                       style: theme.textTheme.bodySmall,
                     ),
                   ],
-                  const SizedBox(height: 8),
-                ],
-              ),
+                  SizedBox(height: 8 + kPanelScrollPadding.bottom),
+                ]),
+              ],
             ),
           ),
         ),
@@ -1950,6 +2115,7 @@ class _LegendEntry extends StatelessWidget {
 
 class _RelationRow extends StatelessWidget {
   const _RelationRow({
+    super.key,
     required this.target,
     required this.cache,
     required this.deferArtwork,
