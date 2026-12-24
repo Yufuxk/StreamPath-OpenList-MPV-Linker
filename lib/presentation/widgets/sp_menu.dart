@@ -360,6 +360,7 @@ class SPDropdownButtonFormField<T> extends FormField<T> {
     this.menuIcon,
     this.menuMaxHeight,
     this.menuMinWidth,
+    this.menuGap = 0,
     this.focusNode,
     this.autofocus = false,
     this.onTap,
@@ -383,6 +384,9 @@ class SPDropdownButtonFormField<T> extends FormField<T> {
   final Widget? hint, disabledHint, icon;
   final TextStyle? style;
   final double? menuMaxHeight, menuMinWidth, itemHeight;
+
+  /// 字段与菜单之间的垂直间距，默认紧贴。
+  final double menuGap;
   final FocusNode? focusNode;
   final VoidCallback? onTap, onMenuClosed;
   final DropdownButtonBuilder? selectedItemBuilder;
@@ -433,7 +437,12 @@ class _SPDropdownFieldState<T> extends State<_SPDropdownField<T>> {
       final value = await showSPMenu<T>(
         context: context,
         position: RelativeRect.fromRect(
-          Rect.fromLTWH(origin.dx, origin.dy + box.size.height, width, 0),
+          Rect.fromLTWH(
+            origin.dx,
+            origin.dy + box.size.height + field.menuGap,
+            width,
+            0,
+          ),
           Offset.zero & overlay.size,
         ),
         initialValue: widget.state.value,

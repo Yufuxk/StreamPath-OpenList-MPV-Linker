@@ -32,6 +32,7 @@ import '../../data/models/film_catalog_item.dart';
 import '../../data/models/film_version.dart';
 import '../../domain/services/film_version_resolver.dart';
 import '../../domain/services/media_continue_state.dart';
+import '../widgets/film_detail_dropdown.dart';
 import '../widgets/film_extra_controls.dart';
 import '../../data/local/film_catalog_store.dart';
 import '../widgets/sp_notice.dart';
@@ -1171,6 +1172,16 @@ class _FilmDetailPageState extends State<FilmDetailPage>
     );
   }
 
+  Widget _extraFilterControl(List<FilmResource> resources) => SkeletonRegion(
+    borderRadius: AppTheme.pillRadius,
+    child: FilmExtraFilter(
+      store: widget.catalog.store,
+      resources: resources,
+      selected: _extraFilter,
+      onChanged: (value) => setState(() => _extraFilter = value),
+    ),
+  );
+
   Widget _extraHeader(List<FilmResource> resources, {String? title}) =>
       SizedBox(
         width: double.infinity,
@@ -1189,15 +1200,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
               ),
-            SkeletonRegion(
-              borderRadius: AppTheme.panelRadius,
-              child: FilmExtraFilter(
-                store: widget.catalog.store,
-                resources: resources,
-                selected: _extraFilter,
-                onChanged: (value) => setState(() => _extraFilter = value),
-              ),
-            ),
+            _extraFilterControl(resources),
           ],
         ),
       );
@@ -1261,7 +1264,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
           : _versions.families
                 .where((f) => f.resources.any((r) => r.season == _activeSeason))
                 .toList();
-      return Wrap(
+      final controls = Wrap(
         spacing: 16,
         runSpacing: 12,
         crossAxisAlignment: WrapCrossAlignment.center,
@@ -1356,6 +1359,17 @@ class _FilmDetailPageState extends State<FilmDetailPage>
             ),
         ],
       );
+      if (_activeSeason != 0) return controls;
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(child: controls),
+          const SizedBox(width: 16),
+          _extraFilterControl(
+            _visibleResources.where((r) => r.season == 0).toList(),
+          ),
+        ],
+      );
     },
   );
 
@@ -1404,39 +1418,30 @@ class _FilmDetailPageState extends State<FilmDetailPage>
 
   Widget _workVersionSelector() {
     final selection = _versionSelection!;
-    return SizedBox(
-      width: 300,
+    final customized = selection.seasons.isNotEmpty;
+    return FilmDetailDropdown<String>(
       key: const Key('film-work-version-selector'),
-      child: SPDropdownButtonFormField<String>(
-        key: _workVersionField,
-        initialValue: selection.defaultKey,
-        isExpanded: true,
-        decoration: InputDecoration(
-          labelText: context.l10n.text(
-            selection.seasons.isEmpty ? '全剧版本' : '全剧版本（部分季已单独设置）',
+      fieldKey: _workVersionField,
+      shape: FilmDetailDropdownShape.action,
+      width: 300,
+      label: context.l10n.text('全剧版本'),
+      marked: customized,
+      tooltip: customized ? context.l10n.text('全剧版本（部分季已单独设置）') : null,
+      value: selection.defaultKey,
+      onChanged: _versions.families.length > 1 || customized
+          ? (key) {
+              if (key != null) _changeVersion(key);
+            }
+          : null,
+      options: [
+        if (_versions.family(selection.defaultKey) == null)
+          FilmDetailDropdownOption(
+            value: selection.defaultKey,
+            label: context.l10n.text('所选版本不可用'),
           ),
-        ),
-        onChanged: _versions.families.length > 1 || selection.seasons.isNotEmpty
-            ? (key) {
-                if (key != null) _changeVersion(key);
-              }
-            : null,
-        items: [
-          if (_versions.family(selection.defaultKey) == null)
-            DropdownMenuItem(
-              value: selection.defaultKey,
-              child: const AppText('所选版本不可用'),
-            ),
-          for (final f in _versions.families)
-            DropdownMenuItem(
-              value: f.key,
-              child: Tooltip(
-                message: f.name,
-                child: Text(f.name, overflow: TextOverflow.ellipsis),
-              ),
-            ),
-        ],
-      ),
+        for (final f in _versions.families)
+          FilmDetailDropdownOption(value: f.key, label: f.name),
+      ],
     );
   }
 
@@ -2161,20 +2166,6 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                                             ),
                                             if (work.type ==
                                                 FilmMediaType.tv) ...[
-                                              if (_activeSeason == 0) ...[
-                                                SliverToBoxAdapter(
-                                                  child: _extraHeader(
-                                                    _visibleResources
-                                                        .where(
-                                                          (r) => r.season == 0,
-                                                        )
-                                                        .toList(),
-                                                  ),
-                                                ),
-                                                const SliverToBoxAdapter(
-                                                  child: SizedBox(height: 12),
-                                                ),
-                                              ],
                                               _cards(
                                                 _activeSeason == 0
                                                     ? _filteredExtras(

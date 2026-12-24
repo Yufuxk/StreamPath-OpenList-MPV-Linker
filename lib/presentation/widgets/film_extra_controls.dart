@@ -8,11 +8,11 @@ import '../../domain/services/film_extra_classifier.dart';
 import '../localization/app_localizations.dart';
 import '../localization/app_text.dart';
 import 'directory_scroll_view.dart';
+import 'film_detail_dropdown.dart';
 import 'glass_dialog.dart';
 import 'sp_dialog.dart';
 import 'sp_controls.dart';
 import 'sp_icons.dart';
-import 'sp_menu.dart';
 import 'sp_notice.dart';
 
 String filmExtraLabel(
@@ -54,40 +54,32 @@ class FilmExtraFilter extends StatelessWidget {
       final key = filmExtraFilterKey(r);
       counts.update(key, (v) => v + 1, ifAbsent: () => 1);
     }
-    return SizedBox(
-      width: 220,
-      child: SPDropdownButtonFormField<String>(
-        key: ValueKey('film-extra-filter-${selected ?? 'all'}'),
-        initialValue: selected != null && counts.containsKey(selected)
-            ? selected
-            : '',
-        isExpanded: true,
-        menuIcon: SPIcons.settings,
-        decoration: InputDecoration(labelText: context.l10n.text('特典分类')),
-        items: [
-          DropdownMenuItem(
-            value: '',
-            child: Text('${context.l10n.text('全部特典')} (${resources.length})'),
+    return FilmDetailDropdown<String>(
+      key: const ValueKey('film-extra-filter'),
+      label: context.l10n.text('特典分类'),
+      value: selected != null && counts.containsKey(selected) ? selected! : '',
+      options: [
+        FilmDetailDropdownOption(
+          value: '',
+          label: context.l10n.text('全部特典'),
+          count: resources.length,
+        ),
+        for (final type in store.extraRules.types.where(
+          (t) => counts.containsKey(t.id),
+        ))
+          FilmDetailDropdownOption(
+            value: type.id,
+            label: filmExtraLabel(context, store, type.id),
+            count: counts[type.id],
           ),
-          for (final type in store.extraRules.types.where(
-            (t) => counts.containsKey(t.id),
-          ))
-            DropdownMenuItem(
-              value: type.id,
-              child: Text(
-                '${filmExtraLabel(context, store, type.id)} (${counts[type.id]})',
-              ),
-            ),
-          for (final key in ['@none', '@unknown'].where(counts.containsKey))
-            DropdownMenuItem(
-              value: key,
-              child: Text(
-                '${filmExtraLabel(context, store, key)} (${counts[key]})',
-              ),
-            ),
-        ],
-        onChanged: (value) => onChanged(value == '' ? null : value),
-      ),
+        for (final key in ['@none', '@unknown'].where(counts.containsKey))
+          FilmDetailDropdownOption(
+            value: key,
+            label: filmExtraLabel(context, store, key),
+            count: counts[key],
+          ),
+      ],
+      onChanged: (value) => onChanged(value == '' ? null : value),
     );
   }
 }
