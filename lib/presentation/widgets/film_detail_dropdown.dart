@@ -24,11 +24,13 @@ class FilmDetailDropdownOption<T> {
     required this.value,
     required this.label,
     this.count,
+    this.enabled = true,
   });
 
   final T value;
   final String label;
   final int? count;
+  final bool enabled;
 
   String get summary => count == null ? label : '$label ($count)';
 }
@@ -127,6 +129,7 @@ class _FilmDetailDropdownState<T> extends State<FilmDetailDropdown<T>> {
     final selected = option.value == widget.value;
     return DropdownMenuItem<T>(
       value: option.value,
+      enabled: option.enabled,
       child: Row(
         children: [
           SizedBox(

@@ -1305,6 +1305,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage>
                       fit: StackFit.expand,
                       children: [
                         FilmPosterHoverSurface(
+                          showBorder: false,
                           child: Stack(
                             fit: StackFit.expand,
                             children: [

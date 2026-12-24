@@ -281,4 +281,61 @@ void main() {
       0,
     );
   });
+
+  testWidgets('禁用的当前项保持显示但不可选择', (tester) async {
+    final changes = <String?>[];
+    var value = 'available';
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(glass: true),
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => FilmDetailDropdown<String>(
+              label: '本季版本',
+              value: value,
+              options: const [
+                FilmDetailDropdownOption(
+                  value: 'missing',
+                  label: '所选版本在本季不可用',
+                  enabled: false,
+                ),
+                FilmDetailDropdownOption(
+                  value: 'available',
+                  label: 'Available',
+                  count: 2,
+                ),
+              ],
+              onChanged: (next) {
+                changes.add(next);
+                setState(() => value = next!);
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Available (2)'), findsOneWidget);
+    await tester.tap(find.byType(FilmDetailDropdown<String>));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<PopupMenuItem<String>>(
+            find.ancestor(
+              of: find.text('所选版本在本季不可用'),
+              matching: find.byType(PopupMenuItem<String>),
+            ),
+          )
+          .enabled,
+      isFalse,
+    );
+    await tester.tap(find.text('所选版本在本季不可用'), warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(changes, isEmpty);
+    expect(find.text('Available (2)'), findsOneWidget);
+    await tester.tap(find.text('Available'));
+    await tester.pumpAndSettle();
+    expect(changes, ['available']);
+    expect(find.text('Available (2)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

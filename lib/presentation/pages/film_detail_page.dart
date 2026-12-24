@@ -177,6 +177,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
   FilmVersionSelection? _versionSelection;
   Future<void> _versionWrites = Future.value();
   final _workVersionField = GlobalKey<FormFieldState<String>>();
+  final _seasonVersionFields = <int, GlobalKey<FormFieldState<String>>>{};
   List<FilmResource>? _visibleSnapshot;
   FilmVersionSelection? _visibleSelection;
   FilmVersionIndex? _visibleVersions;
@@ -241,9 +242,15 @@ class _FilmDetailPageState extends State<FilmDetailPage>
         });
         _scheduleContinue();
       } else {
-        _workVersionField.currentState?.didChange(
-          _versionSelection?.defaultKey,
-        );
+        if (season == null) {
+          _workVersionField.currentState?.didChange(
+            _versionSelection?.defaultKey,
+          );
+        } else {
+          _seasonVersionFields[season]?.currentState?.didChange(
+            _versionSelection?.forSeason(season),
+          );
+        }
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(const SPNotice(content: AppText('版本选择保存失败')));
@@ -1337,6 +1344,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
             SkeletonRegion(
               borderRadius: AppTheme.pillRadius,
               child: _seasonVersionSelector(
+                _activeSeason!,
                 constraints.maxWidth,
                 versionFamilies,
               ),
@@ -1374,44 +1382,45 @@ class _FilmDetailPageState extends State<FilmDetailPage>
   );
 
   Widget _seasonVersionSelector(
+    int season,
     double maxWidth,
     List<FilmVersionFamily> families,
   ) {
-    final key = _versionSelection!.forSeason(_activeSeason!);
+    final key = _versionSelection!.forSeason(season);
+    final missing = !families.any((f) => f.key == key);
     return ConstrainedBox(
+      key: const Key('film-season-version-selector'),
       constraints: BoxConstraints(maxWidth: maxWidth),
-      child: DirectoryScrollView(
-        scrollDirection: Axis.horizontal,
-        hideScrollbar: true,
-        builder: (controller) => SingleChildScrollView(
-          controller: controller,
-          scrollDirection: Axis.horizontal,
-          child: FilmSegmentedControl<String>(
-            key: const Key('film-season-version-selector'),
-            compact: true,
-            selected: key,
-            onSelectionChanged: (value) =>
-                _changeVersion(value, season: _activeSeason),
-            segments: [
-              if (!families.any((f) => f.key == key))
-                ButtonSegment(
-                  value: key,
-                  enabled: false,
-                  label: const AppText('所选版本在本季不可用'),
-                ),
-              for (final f in families)
-                ButtonSegment(
-                  value: f.key,
-                  enabled: families.length > 1 || f.key != key,
-                  tooltip: f.name,
-                  label: Text(
-                    '${f.name} (${f.count(_activeSeason!)})',
-                    maxLines: 1,
-                  ),
-                ),
-            ],
-          ),
+      child: FilmDetailDropdown<String>(
+        key: ValueKey(season),
+        fieldKey: _seasonVersionFields.putIfAbsent(
+          season,
+          () => GlobalKey<FormFieldState<String>>(),
         ),
+        label: context.l10n.text('本季版本'),
+        value: key,
+        width: math.min(240, maxWidth),
+        onChanged: families.length > 1 || missing
+            ? (value) {
+                if (value != null && value != key) {
+                  _changeVersion(value, season: season);
+                }
+              }
+            : null,
+        options: [
+          if (missing)
+            FilmDetailDropdownOption(
+              value: key,
+              label: context.l10n.text('所选版本在本季不可用'),
+              enabled: false,
+            ),
+          for (final f in families)
+            FilmDetailDropdownOption(
+              value: f.key,
+              label: f.name,
+              count: f.count(season),
+            ),
+        ],
       ),
     );
   }

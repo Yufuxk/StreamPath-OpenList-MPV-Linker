@@ -26,6 +26,7 @@ import 'package:streampath/presentation/theme/app_theme.dart';
 import 'package:streampath/presentation/widgets/cinematic_states.dart';
 import 'package:streampath/presentation/widgets/film_artwork.dart';
 import 'package:streampath/presentation/widgets/film_continue_card.dart';
+import 'package:streampath/presentation/widgets/film_detail_dropdown.dart';
 import 'package:streampath/presentation/widgets/film_segmented_control.dart';
 import 'package:streampath/presentation/widgets/sp_menu.dart';
 import 'package:streampath/presentation/widgets/transition_content.dart';
@@ -433,6 +434,7 @@ void main() {
       find.byKey(const Key('film-detail-scroll')),
     );
     final selector = find.byKey(const Key('film-season-version-selector'));
+    final workSelector = find.byKey(const Key('film-work-version-selector'));
     await tester.ensureVisible(selector);
     await settleVersions(tester);
     final a = versions.families.singleWhere((f) => f.name.endsWith('A'));
@@ -455,6 +457,42 @@ void main() {
     final continueArtState = tester.state(continueArt);
     final continueState = tester.state(find.byType(FilmContinueCard));
     final continueBounds = tester.getRect(find.byType(FilmContinueCard));
+    final seasonField = find.descendant(
+      of: selector,
+      matching: find.byType(SPDropdownButtonFormField<String>),
+    );
+    final workField = find.descendant(
+      of: workSelector,
+      matching: find.byType(SPDropdownButtonFormField<String>),
+    );
+    void changeSeason(String value) => tester
+        .widget<SPDropdownButtonFormField<String>>(seasonField)
+        .onChanged!(value);
+    void changeWork(String value) => tester
+        .widget<SPDropdownButtonFormField<String>>(workField)
+        .onChanged!(value);
+    final seasonDropdown = tester.widget<FilmDetailDropdown<String>>(
+      find.descendant(
+        of: selector,
+        matching: find.byType(FilmDetailDropdown<String>),
+      ),
+    );
+    expect(seasonDropdown.shape, FilmDetailDropdownShape.pill);
+    expect(seasonDropdown.label, '本季版本');
+    expect(seasonDropdown.width, 240);
+    expect(tester.getSize(seasonField).width, lessThanOrEqualTo(240));
+    expect(
+      find.descendant(
+        of: selector,
+        matching: find.byType(SingleChildScrollView),
+      ),
+      findsNothing,
+    );
+    final initialSeason = versions.family(seasonDropdown.value)!;
+    expect(
+      find.text('${initialSeason.name} (${initialSeason.count(1)})'),
+      findsOneWidget,
+    );
     List<String?> continueLabels() => tester
         .widgetList<Text>(
           find.descendant(
@@ -466,9 +504,11 @@ void main() {
         .toList();
     final initialContinueLabels = continueLabels();
     final offset = list.controller!.offset;
-    await tester.tap(
-      find.descendant(of: selector, matching: find.byKey(ValueKey(b.key))),
-    );
+    await tester.tap(seasonField);
+    await tester.pumpAndSettle();
+    expect(find.text(b.name), findsOneWidget);
+    expect(find.text('本季版本'), findsWidgets);
+    await tester.tap(find.text(b.name));
     await settleVersions(
       tester,
       afterFrame: () {
@@ -502,9 +542,7 @@ void main() {
     expect(list.controller!.offset, closeTo(offset, 1));
     await tester.runAsync(() => catalog.store.markWatched(c.resources, false));
     await settleVersions(tester);
-    tester
-        .widget<FilmSegmentedControl<String>>(selector)
-        .onSelectionChanged(c.key);
+    changeSeason(c.key);
     await settleVersions(
       tester,
       afterFrame: () {
@@ -515,9 +553,7 @@ void main() {
         );
       },
     );
-    tester
-        .widget<FilmSegmentedControl<String>>(selector)
-        .onSelectionChanged(b.key);
+    changeSeason(b.key);
     await settleVersions(tester);
     await tester.runAsync(
       () => catalog.store.markWatched([cards().first.resource], false),
@@ -545,9 +581,7 @@ void main() {
     final revealedContinueArtState = tester.state(continueArt);
     final revealedBounds = tester.getRect(first);
     for (var i = 0; i < 20; i++) {
-      tester
-          .widget<FilmSegmentedControl<String>>(selector)
-          .onSelectionChanged(i.isEven ? a.key : b.key);
+      changeSeason(i.isEven ? a.key : b.key);
       await settleVersions(
         tester,
         afterFrame: () {
@@ -586,10 +620,7 @@ void main() {
     );
     expect(opened.single.targetPath, contains('/B/'));
     expect(opened.single.filmVersionContext!.selection.forSeason(1), b.key);
-    final dropdown = tester.widget<SPDropdownButtonFormField<String>>(
-      find.byType(SPDropdownButtonFormField<String>),
-    );
-    dropdown.onChanged!(b.key);
+    changeWork(b.key);
     await settleVersions(tester);
     final global = await tester.runAsync(
       () => catalog.store.versionSelection('tmdb:tv:13'),
@@ -604,15 +635,10 @@ void main() {
     expect(cards(), isEmpty);
     expect(find.text('第 2 季 (0)'), findsOneWidget);
     expect(find.text('所选版本在本季没有可用剧集'), findsOneWidget);
-    final current = tester.widget<FilmSegmentedControl<String>>(selector);
-    current.onSelectionChanged(a.key);
+    changeSeason(a.key);
     await settleVersions(tester);
     expect(cards().single.resource.path, contains('/A/S02/'));
-    tester
-        .widget<SPDropdownButtonFormField<String>>(
-          find.byType(SPDropdownButtonFormField<String>),
-        )
-        .onChanged!(b.key);
+    changeWork(b.key);
     await settleVersions(tester);
     expect(cards(), isEmpty);
     expect(
@@ -621,9 +647,7 @@ void main() {
       ))!.seasons,
       isEmpty,
     );
-    tester
-        .widget<FilmSegmentedControl<String>>(selector)
-        .onSelectionChanged(a.key);
+    changeSeason(a.key);
     await settleVersions(tester);
     await tester.pumpWidget(const SizedBox());
     await settleVersions(tester);
@@ -702,22 +726,14 @@ void main() {
         tester.widget<FilmContinueCard>(find.byType(FilmContinueCard));
     expect(continueCard().record.item.targetPath, contains('/B/S01/E3.mkv'));
     expect(continueCard().positionMs, 20000);
-    tester
-        .widget<SPDropdownButtonFormField<String>>(
-          find.byType(SPDropdownButtonFormField<String>),
-        )
-        .onChanged!(a.key);
+    changeWork(a.key);
     await settleVersions(tester);
     expect(continueCard().record.item.targetPath, contains('/A/S01/E2.mkv'));
     expect(continueCard().positionMs, 10000);
     opened.clear();
     continueCard().onTap();
     expect(opened.single.targetPath, contains('/A/S01/E2.mkv'));
-    tester
-        .widget<SPDropdownButtonFormField<String>>(
-          find.byType(SPDropdownButtonFormField<String>),
-        )
-        .onChanged!(b.key);
+    changeWork(b.key);
     await settleVersions(tester);
     expect(continueCard().record.item.targetPath, contains('/B/S01/E3.mkv'));
     expect(continueCard().positionMs, 20000);

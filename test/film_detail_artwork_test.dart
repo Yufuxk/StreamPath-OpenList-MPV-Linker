@@ -1186,6 +1186,8 @@ void main() {
             .season,
         0,
       );
+      // 进入特别篇后右侧新增筛选并重置季选择器滚动，右键前重新滚到可见。
+      await tester.ensureVisible(find.text('特别篇 (1)'));
       await tester.tap(find.text('特别篇 (1)'), buttons: kSecondaryMouseButton);
       await settle(tester);
       expect(find.text('标记已看完'), findsOneWidget);

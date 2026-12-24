@@ -656,6 +656,7 @@ const filmCatalogTranslations = <String, List<String>>{
     'Could not save version selection',
   ],
   '全剧版本': ['全劇版本', 'シリーズ全体のバージョン', 'Series version'],
+  '本季版本': ['本季版本', '今シーズンのバージョン', 'Season version'],
   '全剧版本（部分季已单独设置）': [
     '全劇版本（部分季已單獨設定）',
     'シリーズ全体のバージョン（一部シーズンは個別設定）',
