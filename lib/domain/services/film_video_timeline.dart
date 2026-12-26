@@ -55,6 +55,10 @@ List<VideoQueueItem> buildFilmVideoTimeline(
                   const {},
               child: scanSpecialChildFolders,
               sibling: scanSpecialSiblingFolders,
+              manualOva:
+                  specialPlaylistMode == SpecialPlaylistMode.ovaOnly &&
+                  resource.extraOrigin == 'manual' &&
+                  (resource.extraKind == 'ova' || resource.extraKind == 'sp'),
             ));
   }).toList();
   final datedOrder = buildFilmVideoOrder(eligible, seasons);
@@ -124,6 +128,7 @@ bool _inSpecialDirectoryRange(
   Set<String> regularDirectories, {
   required bool child,
   required bool sibling,
+  required bool manualOva,
 }) {
   final directory = filmPathKey(resource.parentPath, resource.sourceKind);
   if (regularDirectories.contains(directory)) return true;
@@ -136,10 +141,16 @@ bool _inSpecialDirectoryRange(
         : directory.substring(base.length + 1);
     final folders = relative.split('/');
     return folders.length <= SpecialVideoPlaylistCollector.maxDepth &&
-        SpecialVideoPlaylistCollector.isSpecialName(folders.first) &&
+        (manualOva ||
+            SpecialVideoPlaylistCollector.isSpecialName(folders.first)) &&
         !folders.any(SpecialVideoPlaylistCollector.isExcludedDirectory);
   }
 
+  // 已落在正季目录下的手动番外只受子目录开关控制。
+  if (manualOva &&
+      regularDirectories.any((regular) => filmPathWithin(directory, regular))) {
+    return child && regularDirectories.any(underSpecialFolder);
+  }
   return regularDirectories.any(
     (regular) =>
         (child && underSpecialFolder(regular)) ||

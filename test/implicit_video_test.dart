@@ -29,6 +29,7 @@ FilmResource resource(
   String? path,
   String? extra,
   String source = 'dav',
+  String extraOrigin = 'unset',
 }) => FilmResource.fromRow({
   'id': episode,
   'root_id': 1,
@@ -50,6 +51,7 @@ FilmResource resource(
   'episode_number': episode,
   'episode_mapping_origin': 'manual',
   'extra_kind': extra,
+  'extra_origin': extraOrigin,
 });
 
 void main() {
@@ -355,6 +357,88 @@ void main() {
       ...regular,
       for (var e = 1; e <= 32; e++) (0, e),
     ]);
+  });
+  test('正式手动 OVA/OAD 在允许的目录范围内接续最终季', () {
+    final main = resource(4, 28, path: 'Show/Final/S04E28.strm');
+    final resources = [
+      resource(4, 27, path: 'Show/Alternate/S04E27.strm'),
+      main,
+      resource(
+        0,
+        36,
+        path: 'Show/Final/完结篇/S00E36.strm',
+        extra: 'ova',
+        extraOrigin: 'manual',
+      ),
+      resource(
+        0,
+        37,
+        path: 'Show/Final/完结篇/S00E37.strm',
+        extra: 'ova',
+        extraOrigin: 'manual',
+      ),
+      resource(
+        0,
+        38,
+        path: 'Show/Final/完结篇/S00E38.strm',
+        extra: 'ova',
+        extraOrigin: 'manual',
+      ),
+      resource(0, 39, path: 'Show/Final/完结篇/S00E39.strm', extra: 'ova'),
+      resource(
+        0,
+        40,
+        path: 'Show/完结篇补充/S00E40.strm',
+        extra: 'sp',
+        extraOrigin: 'manual',
+      ),
+      resource(
+        0,
+        41,
+        path: 'Show/Final/BDMV/S00E41.strm',
+        extra: 'ova',
+        extraOrigin: 'manual',
+      ),
+      resource(
+        0,
+        42,
+        path: 'Show/Final/完结篇/S00E42.strm',
+        extra: 'ova',
+        extraOrigin: 'manual',
+        source: 'other',
+      ),
+    ];
+    final seasons = {
+      4: {
+        'episodes': [
+          {'episode_number': 28, 'air_date': '2022-04-04'},
+        ],
+      },
+      0: {
+        'episodes': [
+          {'episode_number': 36, 'air_date': '2023-03-04'},
+          {'episode_number': 37, 'air_date': '2023-11-05'},
+          for (var e = 39; e <= 42; e++) {'episode_number': e},
+        ],
+      },
+    };
+    List<int?> order({required bool child, required bool sibling}) =>
+        buildFilmVideoTimeline(
+          resources,
+          seasons,
+          selectedPath: main.path,
+          selectedSourceId: main.sourceId,
+          autoSeason: true,
+          allowGap: true,
+          specialPlaylistMode: SpecialPlaylistMode.ovaOnly,
+          scanSpecialChildFolders: child,
+          scanSpecialSiblingFolders: sibling,
+        ).map((item) => item.episode).toList();
+
+    expect(order(child: true, sibling: false), [27, 28, 36, 37]);
+    expect(order(child: false, sibling: true), [27, 28, 40]);
+    expect(order(child: true, sibling: true), [27, 28, 36, 37, 40]);
+    expect(order(child: false, sibling: false), [27, 28]);
   });
   test('范围分别匹配同目录、特典子目录和同级特典目录', () {
     final main = resource(1, 1, path: 'Show/Season 1/E1.mkv');
