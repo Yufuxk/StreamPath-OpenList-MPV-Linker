@@ -108,6 +108,7 @@ class IsoSubtitleContext {
     MediaDirectorySource source,
     MediaDirectoryEntry iso, {
     bool Function()? cancelled,
+    bool inspectContents = true,
   }) async {
     final root = await AppPaths.libraryDirectory();
     final context = IsoSubtitleContext(
@@ -116,12 +117,12 @@ class IsoSubtitleContext {
       isoPath: iso is WebDavBdmv
           ? iso.rootPath
           : iso.isDirectory
-              ? iso.relativePath
-              : relativePath(source, iso),
+          ? iso.relativePath
+          : relativePath(source, iso),
       store: IsoSubtitleStore(Directory(p.join(root.path, 'iso_subtitles'))),
       cancelled: cancelled,
     );
-    await context.discover();
+    await context.discover(inspectContents: inspectContents);
     return context;
   }
 
@@ -167,7 +168,7 @@ class IsoSubtitleContext {
     return value;
   }
 
-  Future<void> discover() async {
+  Future<void> discover({bool inspectContents = true}) async {
     if (_discovered) return;
     _discovered = true;
     try {
@@ -183,9 +184,7 @@ class IsoSubtitleContext {
       issues.add('map');
     }
     if (cancelled?.call() == true) return;
-    final parent = iso.isDirectory
-        ? isoPath
-        : p.posix.dirname(isoPath);
+    final parent = iso.isDirectory ? isoPath : p.posix.dirname(isoPath);
     final clock = Stopwatch()..start();
     Duration budget() {
       final remaining = const Duration(seconds: 10) - clock.elapsed;
@@ -269,12 +268,13 @@ class IsoSubtitleContext {
         );
       }
       candidates.sort((a, b) => a.path.compareTo(b.path));
-      final stem = (isoPath.isEmpty
-              ? iso.name
-              : p.posix.basenameWithoutExtension(isoPath))
-          .toLowerCase();
+      final stem =
+          (isoPath.isEmpty
+                  ? iso.name
+                  : p.posix.basenameWithoutExtension(isoPath))
+              .toLowerCase();
       var scannedBytes = 0;
-      for (final candidate in candidates.take(64)) {
+      for (final candidate in candidates.take(inspectContents ? 64 : 0)) {
         if (cancelled?.call() == true) return;
         final rule = IsoSubtitleMatcher.describe(
           candidate.path,

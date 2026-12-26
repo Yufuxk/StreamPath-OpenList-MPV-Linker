@@ -61,6 +61,25 @@ class VideoCacheFile {
   bool get pending => !complete && state != 'cancelled';
 }
 
+typedef VideoCacheAttachmentOptions = ({
+  bool enabled,
+  bool subtitles,
+  bool fonts,
+  bool audio,
+});
+
+const VideoCacheAttachmentOptions defaultVideoCacheAttachments = (
+  enabled: false,
+  subtitles: true,
+  fonts: true,
+  audio: true,
+);
+
+Iterable<String> videoCacheFileIds(Map<String, dynamic> bundle) sync* {
+  yield* (bundle['files'] as List).cast<String>();
+  yield* (bundle['backgroundFiles'] as List? ?? const []).cast<String>();
+}
+
 /// 清单保存逻辑身份，传输凭据与临时链接只通过内存命令传递。
 class VideoCachePlan {
   VideoCachePlan({required this.bundle, required this.files});
@@ -86,8 +105,13 @@ class CachedPlaybackTarget {
         ])
       : path;
   PreparedVideoItem prepared({String? title}) {
-    final subtitle = bundle['subtitle'] as String?;
+    final subtitle = files[bundle['subtitle']];
     final fonts = (bundle['fonts'] as List).cast<String>();
+    final background = (bundle['backgroundFiles'] as List? ?? const []).toSet();
+    final requiredFonts = fonts.where((id) => !background.contains(id));
+    final localFont = requiredFonts.every(files.containsKey)
+        ? fonts.map((id) => files[id]).nonNulls.firstOrNull
+        : null;
     return PreparedVideoItem(
       entry: MediaEntry(
         url: path,
@@ -97,8 +121,8 @@ class CachedPlaybackTarget {
         subtitle: subtitle == null
             ? null
             : SubtitleItem(
-                name: p.basename(files[subtitle]!.destination),
-                url: files[subtitle]!.destination,
+                name: p.basename(subtitle.destination),
+                url: subtitle.destination,
                 language: SubtitleLanguage.values.byName(
                   bundle['subtitleLanguage'] as String,
                 ),
@@ -106,15 +130,16 @@ class CachedPlaybackTarget {
               ),
         externalAudioTracks: [
           for (final id in (bundle['audio'] as List).cast<String>())
-            ExternalAudioTrack(
-              name: p.basename(files[id]!.destination),
-              url: files[id]!.destination,
-            ),
+            if (files[id] case final file?)
+              ExternalAudioTrack(
+                name: p.basename(file.destination),
+                url: file.destination,
+              ),
         ],
       ),
-      localFontDirectory: fonts.isEmpty || !fonts.every(files.containsKey)
+      localFontDirectory: localFont == null
           ? null
-          : p.dirname(files[fonts.first]!.destination),
+          : p.dirname(localFont.destination),
     );
   }
 }

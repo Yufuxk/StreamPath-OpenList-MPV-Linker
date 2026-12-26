@@ -1,6 +1,7 @@
 import 'package:path/path.dart' as p;
 
 import '../../core/constants.dart';
+import '../../core/errors/app_exception.dart';
 import '../../core/utils/url_utils.dart';
 import '../../data/models/media_directory_entry.dart';
 import '../../data/models/web_dav_file.dart';
@@ -125,6 +126,29 @@ class WebDavFontMatcher {
         entryKey: match.entry.entryKey,
       ),
     );
+  }
+
+  Future<WebDavFontDirectory?> findFirstWithFiles(
+    MediaDirectoryEntry media,
+    List<MediaDirectoryEntry> siblings, {
+    required String baseUrl,
+    required Future<List<MediaDirectoryEntry>> Function(String) load,
+  }) async {
+    AppException? listingError;
+    for (final match in candidatesFor(media, siblings, baseUrl: baseUrl)) {
+      try {
+        final fonts = withDirectFontFiles(
+          match,
+          await load(match.requestPath),
+          baseUrl: baseUrl,
+        );
+        if (fonts.files.isNotEmpty) return fonts;
+      } on AppException catch (error) {
+        listingError ??= error;
+      }
+    }
+    if (listingError != null) throw listingError;
+    return null;
   }
 
   WebDavFontDirectory withDirectFontFiles(

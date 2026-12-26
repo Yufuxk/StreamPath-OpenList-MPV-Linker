@@ -33,9 +33,11 @@ class VideoCacheService {
   late StreamSubscription<dynamic> _subscription;
   int _sequence = 0;
   bool _closed = false;
+  bool get isClosed => _closed;
   VideoCacheException? _workerFailure;
   bool playbackSuspended = true;
   String? directory;
+  VideoCacheAttachmentOptions attachmentOptions = defaultVideoCacheAttachments;
   late String defaultDirectory;
   String get targetDirectory => directory ?? defaultDirectory;
 
@@ -51,6 +53,14 @@ class VideoCacheService {
     if (await config.exists()) {
       final value = jsonDecode(await config.readAsString()) as Map;
       service.directory = value['directory'] as String?;
+      if (value['attachments'] case final Map options) {
+        service.attachmentOptions = (
+          enabled: options['enabled'] as bool? ?? false,
+          subtitles: options['subtitles'] as bool? ?? true,
+          fonts: options['fonts'] as bool? ?? true,
+          audio: options['audio'] as bool? ?? true,
+        );
+      }
     }
     await Directory(service.defaultDirectory).create(recursive: true);
     await Directory(p.join(root.path, 'library')).create(recursive: true);
@@ -186,16 +196,30 @@ class VideoCacheService {
     }
   }
 
-  Future<void> saveDirectory(String? value) async {
+  Future<void> saveDirectory(
+    String? value, {
+    VideoCacheAttachmentOptions? attachments,
+  }) async {
     await validateDirectory(value);
+    final options = attachments ?? attachmentOptions;
     await _configFile.parent.create(recursive: true);
     final temporary = File('${_configFile.path}.partial');
     await temporary.writeAsString(
-      jsonEncode({'version': 1, 'directory': value}),
+      jsonEncode({
+        'version': 1,
+        'directory': value,
+        'attachments': {
+          'enabled': options.enabled,
+          'subtitles': options.subtitles,
+          'fonts': options.fonts,
+          'audio': options.audio,
+        },
+      }),
       flush: true,
     );
     await temporary.rename(_configFile.path);
     directory = value;
+    attachmentOptions = options;
     changes.value++;
   }
 
@@ -205,6 +229,7 @@ class VideoCacheService {
     bool strm = false,
   }) async {
     final transfer = await resolveTransfer(source, path, strm);
+    if (_closed) throw const VideoCacheException('缓存下载已暂停');
     return {
       ...Map<String, dynamic>.from(
         await _request('probe', {'transfer': transfer, 'path': path}) as Map,
@@ -220,6 +245,15 @@ class VideoCacheService {
           for (final file in plan.files) file.id: file.data,
       }.values.toList(),
       'bundles': plans.map((plan) => plan.bundle).toList(),
+    });
+  }
+
+  Future<void> enqueueAttachments(VideoCachePlan plan) async {
+    if (_closed) return;
+    await _request('enqueue', {
+      'files': plan.files.map((file) => file.data).toList(),
+      'bundles': const [],
+      'background': plan.bundle,
     });
   }
 
@@ -294,8 +328,10 @@ class VideoCacheService {
       final fonts =
           (bundle['fonts'] as List?)?.cast<String>().toSet() ??
           const <String>{};
-      for (final id in (bundle['files'] as List).cast<String>()) {
+      final required = (bundle['files'] as List).cast<String>().toSet();
+      for (final id in videoCacheFileIds(bundle)) {
         final file = files[id]!;
+        if (!file.complete) continue;
         final local = File(file.destination);
         try {
           if (await local.exists() && await local.length() == file.size) {
@@ -305,7 +341,7 @@ class VideoCacheService {
         } on FileSystemException {
           // 保留仍可播放的主文件，缺失的字体可以按需补查。
         }
-        if (fonts.contains(id)) continue;
+        if (!required.contains(id) || fonts.contains(id)) continue;
         valid = false;
         break;
       }
@@ -326,7 +362,7 @@ class VideoCacheService {
             (identity == null || b['identity'] == identity) &&
             complete(b),
       ))
-        ...(bundle['files'] as List).cast<String>(),
+        ...videoCacheFileIds(bundle),
     };
     for (final file in files.values.where(
       (f) =>
@@ -366,15 +402,19 @@ class VideoCacheService {
 
   Future<void> close() async {
     if (_closed) return;
-    if (_workerFailure == null) await _request('close', {});
+    final closing = _workerFailure == null ? _request('close', {}) : null;
     _closed = true;
-    for (final task in _pending.values) {
-      task.completeError(const VideoCacheException('缓存下载已暂停'));
+    try {
+      await closing;
+    } finally {
+      for (final task in _pending.values) {
+        task.completeError(const VideoCacheException('缓存下载已暂停'));
+      }
+      _pending.clear();
+      await _subscription.cancel();
+      _output.close();
+      _isolate.kill();
+      changes.dispose();
     }
-    _pending.clear();
-    await _subscription.cancel();
-    _output.close();
-    _isolate.kill();
-    changes.dispose();
   }
 }

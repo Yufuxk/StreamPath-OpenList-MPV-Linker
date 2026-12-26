@@ -188,6 +188,43 @@ class _CacheWorker {
         final incomingBundles = (data['bundles'] as List)
             .map((b) => Map<String, dynamic>.from(b as Map))
             .toList();
+        var initiallyPaused = false;
+        if (data['background'] case final Map attachment) {
+          final bundle = bundles[attachment['id']];
+          if (bundle == null ||
+              bundle['main'] != attachment['main'] ||
+              bundle['state'] == 'cancelled') {
+            return null;
+          }
+          initiallyPaused = bundle['state'] == 'paused';
+          incomingBundles.add({
+            ...bundle,
+            'backgroundFiles': {
+              ...?bundle['backgroundFiles'] as List?,
+              ...incoming.map((file) => file['id']),
+            }.difference((bundle['files'] as List).toSet()).toList(),
+            if (bundle['subtitle'] == null &&
+                attachment['subtitle'] != null) ...{
+              'subtitle': attachment['subtitle'],
+              'subtitleLanguage': attachment['subtitleLanguage'],
+            },
+            for (final key in ['fonts', 'audio'])
+              key: {
+                ...(bundle[key] as List),
+                ...(attachment[key] as List),
+              }.toList(),
+            'directories': {
+              ...bundle['directories'] as Map,
+              ...attachment['directories'] as Map,
+            },
+          });
+        } else {
+          // 重复确认已有任务时保留已挂接的后台文件。
+          for (var i = 0; i < incomingBundles.length; i++) {
+            final saved = bundles[incomingBundles[i]['id']];
+            if (saved?['backgroundFiles'] != null) incomingBundles[i] = saved!;
+          }
+        }
         final revived = <String>{};
         for (final file in incoming) {
           final old = files[file['id']];
@@ -195,7 +232,7 @@ class _CacheWorker {
               !await File(old!['destination'] as String).exists()) {
             revived.add(file['id'] as String);
             file.addAll({
-              'state': 'queued',
+              'state': initiallyPaused ? 'paused' : 'queued',
               'committed': 0,
               'received': 0,
               'speed': 0.0,
@@ -214,7 +251,7 @@ class _CacheWorker {
               if (!revived.contains(file['id'])) continue;
             }
             file.addAll({
-              'state': 'queued',
+              'state': initiallyPaused ? 'paused' : 'queued',
               'received': 0,
               'committed': 0,
               'speed': 0.0,
@@ -270,8 +307,9 @@ class _CacheWorker {
             whereArgs: [data['id']],
           );
         }
-        final ids = ((bundles[data['id']]?['files'] as List?) ?? [data['id']])
-            .cast<String>();
+        final ids = selectedBundle == null
+            ? [data['id'] as String]
+            : videoCacheFileIds(selectedBundle);
         for (final id in ids) {
           if (operation != 'resume' &&
               selectedBundle != null &&
@@ -279,7 +317,7 @@ class _CacheWorker {
                 (b) =>
                     b['id'] != selectedBundle['id'] &&
                     !['paused', 'cancelled'].contains(b['state']) &&
-                    (b['files'] as List).contains(id),
+                    videoCacheFileIds(b).contains(id),
               )) {
             continue;
           }
@@ -311,7 +349,7 @@ class _CacheWorker {
       case 'delete':
         final bundle = bundles[data['id']];
         if (bundle == null) return null;
-        final ids = (bundle['files'] as List).cast<String>();
+        final ids = videoCacheFileIds(bundle);
         final protected = (data['protected'] as List).cast<String>().toSet();
         if (ids.any(
           (id) => protected.any(
@@ -324,7 +362,7 @@ class _CacheWorker {
         }
         for (final id in ids) {
           if (bundles.values.any(
-            (b) => b['id'] != bundle['id'] && (b['files'] as List).contains(id),
+            (b) => b['id'] != bundle['id'] && videoCacheFileIds(b).contains(id),
           )) {
             continue;
           }

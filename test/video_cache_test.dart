@@ -143,12 +143,31 @@ class _Source {
 }
 
 class _PlannerDirectory extends WebDAVService {
-  _PlannerDirectory(this.fileName)
-    : super(
-        client: WebDavClient(baseUrl: 'https://fixture.invalid/dav'),
-        profileId: 'source-a',
-      );
+  _PlannerDirectory(
+    this.fileName, {
+    this.companions = const [],
+    this.fontFiles = const [],
+  }) : super(
+         client: WebDavClient(baseUrl: 'https://fixture.invalid/dav'),
+         profileId: 'source-a',
+       );
   final String fileName;
+  final List<String> companions;
+  final List<String> fontFiles;
+
+  WebDavFile _entry(String parent, String name, {bool directory = false}) =>
+      WebDavFile(
+        name: name,
+        href:
+            'https://fixture.invalid/dav/$parent/${Uri.encodeComponent(name)}',
+        isDirectory: directory,
+      );
+
+  @override
+  Future<List<WebDavFile>> fetchFontDirectory(String path) async => [
+    for (final name in fontFiles) _entry('Show%20Folder/Fonts', name),
+  ];
+
   @override
   Future<List<WebDavFile>> fetchDirectory(
     String path, {
@@ -160,12 +179,9 @@ class _PlannerDirectory extends WebDAVService {
       isDirectory: true,
       isSelfEntry: true,
     ),
-    WebDavFile(
-      name: fileName,
-      href:
-          'https://fixture.invalid/dav/Show%20Folder/${Uri.encodeComponent(fileName)}',
-      isDirectory: false,
-    ),
+    _entry('Show%20Folder', fileName),
+    for (final name in companions) _entry('Show%20Folder', name),
+    if (fontFiles.isNotEmpty) _entry('Show%20Folder', 'Fonts', directory: true),
   ];
 }
 
@@ -589,6 +605,138 @@ void main() {
       final selection = await planner.plan(resource, service.targetDirectory);
       expect(selection.files.single.path, path);
       expect(selection.size, source.bytes.length);
+    }
+  });
+  test('视频确认后按类型后台缓存外挂并保留原目录', () async {
+    final service = await open();
+    const options = (enabled: true, subtitles: true, fonts: true, audio: false);
+    await service.saveDirectory(null, attachments: options);
+    const main = 'Show Folder/E01.mkv';
+    final resource = FilmResource.fromRow({
+      'id': 1,
+      'root_id': 1,
+      'source_id': 'source-a',
+      'source_kind': 'webdav',
+      'media_type': 'movie',
+      'root_path': 'Show Folder',
+      'display_name': 'Fixture',
+      'relative_path': main,
+      'path_key': main,
+      'parent_path': 'Show Folder',
+      'name': 'E01.mkv',
+      'media_kind': 'video',
+      'availability': 'present',
+      'binding_origin': 'explicit',
+      'binding_version': 0,
+      'episode_mapping_origin': 'none',
+    });
+    VideoCachePlanner plannerFor(VideoCacheService cache) => VideoCachePlanner(
+      cache,
+      WebDavMediaSourceAdapter(
+        _PlannerDirectory(
+          resource.name,
+          companions: [
+            'E01.chs.ass',
+            'E01.en.srt',
+            'E01.flac',
+            'E02.ass',
+            'Direct.otf',
+          ],
+          fontFiles: ['字幕字体.ttf'],
+        ),
+      ),
+      const PlayerConfig(
+        name: 'mpv',
+        executable: 'mpv',
+        subtitleInjectionEnabled: false,
+      ),
+      const SubtitleMatcher(),
+      const WebDavFontMatcher(),
+      identity: cacheIdentity,
+    );
+    final planner = plannerFor(service);
+    final selection = await planner.plan(resource, service.targetDirectory);
+    expect(selection.files.single.path, main);
+    expect(source.offsets, [0]);
+    await planner.enqueue({resource: selection});
+    await _until(() => service.files.length == 5);
+    final bundle = service.bundles[selection.id]!;
+    expect(bundle['files'], [selection.files.single.id]);
+    final companions = (bundle['backgroundFiles'] as List)
+        .map((id) => service.files[id]!)
+        .toList();
+    expect(
+      companions.map((f) => f.path),
+      unorderedEquals([
+        'Show Folder/E01.chs.ass',
+        'Show Folder/E01.en.srt',
+        'Show Folder/Fonts/字幕字体.ttf',
+        'Show Folder/Direct.otf',
+      ]),
+    );
+    await service.close();
+    cache = null;
+
+    final reopened = await open();
+    expect(reopened.attachmentOptions, options);
+    final pendingFont = companions.firstWhere((f) => f.path.endsWith('.ttf'));
+    await reopened.pause(pendingFont.id);
+    await reopened.setPlaybackSuspended(false);
+    await _until(() => reopened.complete(reopened.bundles[selection.id]!));
+    expect(reopened.files[pendingFont.id]!.complete, isFalse);
+    expect(
+      await reopened.lookup('source-a', main, identity: cacheIdentity),
+      isNotNull,
+    );
+    await reopened.resume(pendingFont.id);
+    await _until(() => reopened.files.values.every((file) => file.complete));
+    for (final file in companions) {
+      expect(
+        file.destination,
+        p.joinAll([bundle['tree'] as String, ...file.path.split('/')]),
+      );
+      expect(await File(file.destination).readAsBytes(), source.bytes);
+    }
+    final selected = await reopened.lookup(
+      'source-a',
+      main,
+      identity: cacheIdentity,
+    );
+    expect(p.basename(selected!.prepared().entry.subtitle!.url), 'E01.chs.ass');
+    expect(p.basename(selected.prepared().localFontDirectory!), 'Fonts');
+    await reopened.saveDirectory(
+      null,
+      attachments: (enabled: true, subtitles: false, fonts: false, audio: true),
+    );
+    final audioPlanner = plannerFor(reopened);
+    final existing = await audioPlanner.plan(
+      resource,
+      reopened.targetDirectory,
+    );
+    await audioPlanner.enqueue({resource: existing});
+    await _until(
+      () => reopened.files.values.any(
+        (file) => file.path == 'Show Folder/E01.flac' && file.complete,
+      ),
+    );
+    final withAudio = await reopened.lookup(
+      'source-a',
+      main,
+      identity: cacheIdentity,
+    );
+    expect(
+      p.basename(withAudio!.prepared().entry.externalAudioTracks.single.url),
+      'E01.flac',
+    );
+    await File(companions.first.destination).delete();
+    expect(
+      await reopened.lookup('source-a', main, identity: cacheIdentity),
+      isNotNull,
+    );
+    await reopened.delete(selection.id);
+    expect(reopened.files, isEmpty);
+    for (final file in companions) {
+      expect(await File(file.destination).exists(), isFalse);
     }
   });
   test('完整成品逐字节一致，附件补查失败仍复用缓存视频及进度', () async {

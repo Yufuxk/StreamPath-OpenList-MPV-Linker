@@ -337,6 +337,8 @@ void main() {
     final picker = find.byTooltip('选择视频缓存目录');
     final reset = find.widgetWithText(SPButton, '恢复默认目录');
     final manage = find.widgetWithText(SPButton, '管理离线视频');
+    final automatic = find.widgetWithText(SPToggleTile, '自动缓存外挂文件');
+    final audio = find.widgetWithText(SPToggleTile, '缓存外挂音轨');
     String text() => tester.widget<TextFormField>(field).controller!.text;
     Future<void> open(Finder section) async {
       await tester.tap(section);
@@ -355,6 +357,7 @@ void main() {
     );
     await open(cacheSection);
     expect(text(), defaultDirectory);
+    expect(audio, findsNothing);
     expect(find.text('保存目录'), findsNothing);
     expect(
       tester.widget<SPButton>(reset).kind,
@@ -374,6 +377,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(appState.videoCacheDirectory, defaultDirectory);
     expect(cacheConfig.existsSync(), isFalse);
+    await tester.ensureVisible(automatic);
+    await tester.tap(automatic);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(audio);
+    await tester.tap(audio);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SPToggleTile>(audio).value, isFalse);
     await open(generalSection);
     await open(cacheSection);
     expect(text(), manual.path);
@@ -388,6 +398,12 @@ void main() {
       jsonDecode(cacheConfig.readAsStringSync())['directory'],
       manual.path,
     );
+    expect(jsonDecode(cacheConfig.readAsStringSync())['attachments'], {
+      'enabled': true,
+      'subtitles': true,
+      'fonts': true,
+      'audio': false,
+    });
 
     await open(cacheSection);
     await tester.enterText(field, 'relative');
@@ -402,6 +418,7 @@ void main() {
     expect(appState.videoCacheDirectory, manual.path);
     await tester.pumpAndSettle();
 
+    await tester.ensureVisible(picker);
     messenger.setMockMethodCallHandler(channel, (call) async {
       expect(call.method, 'pickDirectory');
       return null;
@@ -423,6 +440,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.ensureVisible(reset);
     await tester.tap(reset);
     await tester.pump();
     expect(text(), defaultDirectory);

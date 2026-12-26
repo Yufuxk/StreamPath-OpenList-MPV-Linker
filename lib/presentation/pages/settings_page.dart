@@ -370,6 +370,9 @@ class SettingsPageState extends State<SettingsPage> {
         );
         _draft.videoCacheDirectoryController.text =
             appState.videoCacheDirectory;
+        _draft.videoCacheAttachments =
+            appState.videoCache?.attachmentOptions ??
+            defaultVideoCacheAttachments;
         if (_filmExclusions case final film?) {
           _draft.loadFilmDirectoryExclusions(film.saved);
         }
@@ -444,6 +447,10 @@ class SettingsPageState extends State<SettingsPage> {
       final appearanceController = context.read<AppearanceController>();
       final path = _draft.videoCacheDirectoryController.text.trim();
       final cacheDirectoryChanged = path != appState.videoCacheDirectory;
+      final cacheAttachmentsChanged =
+          _draft.videoCacheAttachments !=
+          (appState.videoCache?.attachmentOptions ??
+              defaultVideoCacheAttachments);
       final cacheDirectory = path == appState.defaultVideoCacheDirectory
           ? null
           : path;
@@ -538,10 +545,13 @@ class SettingsPageState extends State<SettingsPage> {
           !await expirationStore.save(expirationConfig)) {
         throw AppException.storage('基础配置已保存，但缓存过期配置保存失败');
       }
-      if (cacheDirectoryChanged) {
+      if (cacheDirectoryChanged || cacheAttachmentsChanged) {
         try {
           final cache = await appState.getVideoCache();
-          await cache.saveDirectory(cacheDirectory);
+          await cache.saveDirectory(
+            cacheDirectory,
+            attachments: _draft.videoCacheAttachments,
+          );
         } on FileSystemException catch (error) {
           throw AppException.storage('视频缓存操作失败', error);
         }
@@ -3018,6 +3028,9 @@ class SettingsPageState extends State<SettingsPage> {
         directoryController: _draft.videoCacheDirectoryController,
         defaultDirectory: context.read<AppState>().defaultVideoCacheDirectory,
         enabled: !_saving && !_resettingSettings,
+        attachmentOptions: _draft.videoCacheAttachments,
+        onAttachmentsChanged: (value) =>
+            setState(() => _draft.videoCacheAttachments = value),
       ),
       const SizedBox(height: 16),
       SettingsColumns(

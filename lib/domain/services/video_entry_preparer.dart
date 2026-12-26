@@ -358,31 +358,13 @@ class VideoEntryPreparer {
     if (!config.subtitleInjectionEnabled) return _noFonts;
     if (!local) {
       final service = (source as WebDavMediaSourceAdapter).service;
-      AppException? listingError;
-      for (final match in fontMatcher.candidatesFor(
+      final fonts = await fontMatcher.findFirstWithFiles(
         video,
         siblings,
         baseUrl: service.baseUrl,
-      )) {
-        try {
-          final files =
-              await (fontDirectoryLoader ?? service.fetchFontDirectory)(
-                match.requestPath,
-              );
-          final fonts = fontMatcher.withDirectFontFiles(
-            match,
-            files,
-            baseUrl: service.baseUrl,
-          );
-          if (fonts.files.isNotEmpty) {
-            return PreparedVideoItem(entry: _noFonts.entry, remoteFonts: fonts);
-          }
-        } on AppException catch (error) {
-          listingError ??= error;
-        }
-      }
-      if (listingError != null) throw listingError;
-      return _noFonts;
+        load: fontDirectoryLoader ?? service.fetchFontDirectory,
+      );
+      return PreparedVideoItem(entry: _noFonts.entry, remoteFonts: fonts);
     }
     final candidates =
         siblings

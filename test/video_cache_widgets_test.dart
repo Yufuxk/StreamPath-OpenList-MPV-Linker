@@ -664,7 +664,15 @@ void main() {
         'name': 'Finished episode',
         'path': 'Show/Unknown.mkv',
         'files': ['finished', 'shared'],
+        'backgroundFiles': ['silent-font'],
       };
+      cache.files['silent-font'] = VideoCacheFile({
+        'id': 'silent-font',
+        'path': 'show/Fonts/Silent.ttf',
+        'size': 1000,
+        'received': 0,
+        'state': 'queued',
+      });
       for (final locale in [
         const Locale('zh', 'CN'),
         const Locale('zh', 'TW'),
@@ -972,6 +980,16 @@ void main() {
           ),
         ),
       );
+      cache.files['ui-file']!.data['state'] = 'completed';
+      cache.changes.value++;
+      await tester.pump();
+      expect(
+        find.byKey(const Key('video-cache-floating-button')),
+        findsNothing,
+      );
+      cache.files['ui-file']!.data['state'] = 'queued';
+      cache.changes.value++;
+      await tester.pump();
       await tester.tap(find.byKey(const Key('video-cache-floating-button')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('video-cache-delete-ui')));

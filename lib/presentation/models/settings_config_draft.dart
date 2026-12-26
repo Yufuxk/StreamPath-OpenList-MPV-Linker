@@ -22,6 +22,7 @@ import '../../data/models/stream_path_config.dart';
 import '../../features/cache_control/models/cache_intelligence_config.dart';
 import '../../features/cache_control/models/cache_policy_config.dart';
 import '../../features/cache_expiration/models/cache_expiration_config.dart';
+import '../../features/video_cache/video_cache_models.dart';
 
 /// 设置页尚未保存的编辑草稿。
 ///
@@ -44,6 +45,8 @@ class SettingsConfigDraft {
   final openListIndexUserTokenController = TextEditingController();
   final openListIndexIntervalController = TextEditingController();
   final videoCacheDirectoryController = TextEditingController();
+  VideoCacheAttachmentOptions videoCacheAttachments =
+      defaultVideoCacheAttachments;
   final excludedFoldersController = TextEditingController();
   final exactFolderExclusions = ValueNotifier(false);
   final cacheMemoryRatioController = TextEditingController();

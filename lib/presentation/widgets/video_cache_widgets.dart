@@ -173,6 +173,7 @@ class _CacheDialogState extends State<VideoCacheDownloadDialog> {
   final _scroll = SmoothWheelScrollController();
   final _plans = <int, VideoCachePlan>{};
   final _errors = <int, Object>{};
+  late VideoCachePlanner _planner;
   bool _busy = true;
   int _generation = 0;
   Object? _spaceError;
@@ -207,6 +208,8 @@ class _CacheDialogState extends State<VideoCacheDownloadDialog> {
       app.webDavFontMatcher,
       identity: await app.videoCacheIdentity(widget.source.descriptor.sourceId),
     );
+    if (!mounted || generation != _generation) return;
+    _planner = planner;
     final target = _directory.text.trim();
     for (var i = 0; i < _selected.length; i++) {
       if (!mounted || generation != _generation) return;
@@ -392,7 +395,10 @@ class _CacheDialogState extends State<VideoCacheDownloadDialog> {
               : () => _action(context, () async {
                   setState(() => _busy = true);
                   try {
-                    await widget.cache.enqueue(_plans.values.toList());
+                    await _planner.enqueue({
+                      for (final entry in _plans.entries)
+                        _selected[entry.key]: entry.value,
+                    });
                     if (context.mounted) Navigator.pop(context);
                   } finally {
                     if (mounted) setState(() => _busy = false);
@@ -477,11 +483,11 @@ class _VideoCacheOverlayState extends State<VideoCacheOverlay>
         valueListenable: cache.changes,
         child: widget.child,
         builder: (context, _, child) {
-          final pending = cache.files.values.where((f) => f.pending).toList();
           final files = _pendingCacheBundles(cache)
               .expand((bundle) => bundle['files'] as List)
               .toSet()
-              .map((id) => cache.files[id]!);
+              .map((id) => cache.files[id]!)
+              .toList();
           final total = files.fold<int>(0, (n, f) => n + f.size);
           final received = files.fold<int>(0, (n, f) => n + f.received);
           final actionStyle = FilmDetailActionButton.styleOf(context);
@@ -494,7 +500,7 @@ class _VideoCacheOverlayState extends State<VideoCacheOverlay>
               return Stack(
                 children: [
                   Positioned.fill(child: child!),
-                  if (pending.isNotEmpty)
+                  if (files.isNotEmpty)
                     Positioned(
                       right: 24,
                       bottom: bottom,
@@ -1148,7 +1154,7 @@ class _CacheSummary extends StatelessWidget {
                 ),
               ],
             ),
-            if (cache.playbackSuspended && cache.hasPending) ...[
+            if (cache.playbackSuspended && files.any((f) => f.pending)) ...[
               const SizedBox(height: 8),
               AppText('在线播放期间已自动暂停下载', style: theme.textTheme.bodySmall),
             ],
@@ -1165,11 +1171,15 @@ class VideoCacheSettingsCard extends StatefulWidget {
     required this.directoryController,
     required this.defaultDirectory,
     this.enabled = true,
+    this.attachmentOptions = defaultVideoCacheAttachments,
+    this.onAttachmentsChanged,
   });
 
   final TextEditingController directoryController;
   final String defaultDirectory;
   final bool enabled;
+  final VideoCacheAttachmentOptions attachmentOptions;
+  final ValueChanged<VideoCacheAttachmentOptions>? onAttachmentsChanged;
 
   @override
   State<VideoCacheSettingsCard> createState() => _VideoCacheSettingsCardState();
@@ -1177,6 +1187,21 @@ class VideoCacheSettingsCard extends StatefulWidget {
 
 class _VideoCacheSettingsCardState extends State<VideoCacheSettingsCard> {
   bool _selecting = false;
+
+  void _updateAttachments({
+    bool? enabled,
+    bool? subtitles,
+    bool? fonts,
+    bool? audio,
+  }) {
+    final current = widget.attachmentOptions;
+    widget.onAttachmentsChanged?.call((
+      enabled: enabled ?? current.enabled,
+      subtitles: subtitles ?? current.subtitles,
+      fonts: fonts ?? current.fonts,
+      audio: audio ?? current.audio,
+    ));
+  }
 
   Future<void> _selectDirectory() async {
     setState(() => _selecting = true);
@@ -1269,6 +1294,41 @@ class _VideoCacheSettingsCardState extends State<VideoCacheSettingsCard> {
                 ),
               ],
             ),
+            const SizedBox(height: 8),
+            SPToggleTile(
+              title: const AppText('自动缓存外挂文件'),
+              subtitle: const AppText('缓存视频时在后台下载所选类型的外挂文件。'),
+              value: widget.attachmentOptions.enabled,
+              onChanged: widget.enabled && widget.onAttachmentsChanged != null
+                  ? (value) => _updateAttachments(enabled: value)
+                  : null,
+            ),
+            if (widget.attachmentOptions.enabled) ...[
+              SPToggleTile(
+                title: const AppText('缓存外挂字幕'),
+                subtitle: const AppText('保存与视频匹配的各语言字幕。'),
+                value: widget.attachmentOptions.subtitles,
+                onChanged: widget.enabled
+                    ? (value) => _updateAttachments(subtitles: value)
+                    : null,
+              ),
+              SPToggleTile(
+                title: const AppText('缓存外挂字体'),
+                subtitle: const AppText('保存视频同目录及识别到的字体目录中的字体。'),
+                value: widget.attachmentOptions.fonts,
+                onChanged: widget.enabled
+                    ? (value) => _updateAttachments(fonts: value)
+                    : null,
+              ),
+              SPToggleTile(
+                title: const AppText('缓存外挂音轨'),
+                subtitle: const AppText('保存与视频匹配的独立音轨。'),
+                value: widget.attachmentOptions.audio,
+                onChanged: widget.enabled
+                    ? (value) => _updateAttachments(audio: value)
+                    : null,
+              ),
+            ],
           ],
         ),
       ),
