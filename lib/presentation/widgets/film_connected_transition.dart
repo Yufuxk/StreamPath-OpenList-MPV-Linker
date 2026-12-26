@@ -10,6 +10,7 @@ import 'package:flutter/rendering.dart'
 import '../theme/app_theme.dart';
 import 'transition_content.dart';
 import 'directory_scroll_view.dart';
+import 'film_artwork.dart';
 
 /// 每个卡片实例拥有独立身份，同一作品在不同栏目不会共享 tag。
 class FilmPosterAnchor {
@@ -19,11 +20,13 @@ class FilmPosterAnchor {
   late Size _flightViewport;
   Rect? _flightSource;
   ({Rect viewport, Offset strength})? _flightEdge;
+  double _flightHover = 0;
 
   void beginFlight(NavigatorState navigator) {
     _source.currentState?._setEnabled(true);
     _flightViewport = (navigator.context.findRenderObject()! as RenderBox).size;
     _flightSource = _bounds;
+    _flightHover = _source.currentState?.widget.hoverProgress ?? 0;
     final context = _source.currentContext;
     _flightEdge = context == null
         ? null
@@ -110,11 +113,13 @@ class FilmSharedPoster extends StatefulWidget {
     required this.anchor,
     required this.child,
     this.source = false,
+    this.hoverProgress = 0,
   }) : super(key: source ? anchor._source : null);
 
   final FilmPosterAnchor anchor;
   final Widget child;
   final bool source;
+  final double hoverProgress;
 
   @override
   State<FilmSharedPoster> createState() => _FilmSharedPosterState();
@@ -178,46 +183,75 @@ class _PosterShuttle extends StatelessWidget {
       alignment: Alignment.center,
       filterQuality: FilterQuality.medium,
     );
-    final child = ClipRRect(
+    final artwork = ClipRRect(
       borderRadius: AppTheme.workPosterRadius,
       child: poster.decorate?.call(image) ?? image,
     );
-    if (poster._flightEdge == null) return child;
+    final theme = Theme.of(context);
+    final detailColor = theme.colorScheme.onSurface;
+    final sourceColor = theme.brightness == Brightness.dark
+        ? Colors.white
+        : detailColor;
     return AnimatedBuilder(
       animation: animation,
-      child: child,
-      builder: (_, child) => ShaderMask(
-        blendMode: BlendMode.dstIn,
-        shaderCallback: (bounds) {
-          final context = poster._source.currentContext;
-          final landing =
-              returning || animation.status == AnimationStatus.reverse;
-          final edge = landing && context != null
-              ? DirectoryScrollView.edgeMaskOf(context) ?? poster._flightEdge!
-              : poster._flightEdge!;
-          final source =
-              (landing ? poster._bounds : null) ?? poster._flightSource!;
-          final scale = bounds.width / source.width;
-          final strength =
-              1 -
-              const Interval(
-                0,
-                .3,
-                curve: Curves.easeOutCubic,
-              ).transform(animation.value);
-          return DirectoryScrollView.edgeShader(
-            Rect.fromLTWH(
-              (edge.viewport.left - source.left) * scale,
-              0,
-              edge.viewport.width * scale,
-              bounds.height,
+      child: artwork,
+      builder: (_, child) {
+        final hover = poster._flightHover * (1 - animation.value);
+        final outline = Color.lerp(sourceColor, detailColor, animation.value)!;
+        final framed = DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: AppTheme.workPosterRadius,
+            boxShadow: hover == 0
+                ? null
+                : [FilmPosterHoverSurface.shadow(hover)],
+          ),
+          child: DecoratedBox(
+            key: const Key('film-connected-flight-outline'),
+            position: DecorationPosition.foreground,
+            decoration: BoxDecoration(
+              borderRadius: AppTheme.workPosterRadius,
+              border: Border.all(
+                color: outline.withValues(alpha: .135),
+                width: 1.5,
+              ),
             ),
-            edge.strength * strength,
-            scale: scale,
-          );
-        },
-        child: child,
-      ),
+            child: child,
+          ),
+        );
+        if (poster._flightEdge == null) return framed;
+        return ShaderMask(
+          blendMode: BlendMode.dstIn,
+          shaderCallback: (bounds) {
+            final context = poster._source.currentContext;
+            final landing =
+                returning || animation.status == AnimationStatus.reverse;
+            final edge = landing && context != null
+                ? DirectoryScrollView.edgeMaskOf(context) ?? poster._flightEdge!
+                : poster._flightEdge!;
+            final source =
+                (landing ? poster._bounds : null) ?? poster._flightSource!;
+            final scale = bounds.width / source.width;
+            final strength =
+                1 -
+                const Interval(
+                  0,
+                  .3,
+                  curve: Curves.easeOutCubic,
+                ).transform(animation.value);
+            return DirectoryScrollView.edgeShader(
+              Rect.fromLTWH(
+                (edge.viewport.left - source.left) * scale,
+                0,
+                edge.viewport.width * scale,
+                bounds.height,
+              ),
+              edge.strength * strength,
+              scale: scale,
+            );
+          },
+          child: framed,
+        );
+      },
     );
   }
 }

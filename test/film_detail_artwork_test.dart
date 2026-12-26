@@ -3343,7 +3343,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.byType(StreamPathPageShell), findsNothing);
     expect(find.byType(FilmDetailPage), findsOneWidget);
-    expect(find.byKey(const Key('film-connected-flight')), findsOneWidget);
+    final flight = find.byKey(const Key('film-connected-flight'));
+    final outline = find.byKey(const Key('film-connected-flight-outline'));
+    final endpoint = find.byKey(const Key('film-detail-poster-outline'));
+    expect(flight, findsOneWidget);
+    expect(tester.getRect(outline), tester.getRect(flight));
+    expect(endpoint, findsNothing);
     expect(backdropImages(), findsNothing);
     await settle(tester);
     final images = tester.widgetList<RawImage>(backdropImages()).toList();
@@ -3367,6 +3372,14 @@ void main() {
     );
     expect(actual.every((image) => image.image is FileImage), isTrue);
     expect(find.byKey(const Key('film-detail-scroll')), findsOneWidget);
+    expect(endpoint, findsOneWidget);
+    Navigator.of(tester.element(find.byType(FilmDetailPage))).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.getRect(outline), tester.getRect(flight));
+    expect(endpoint, findsNothing);
+    await settle(tester);
+    expect(outline, findsNothing);
     expect(tester.takeException(), isNull);
   });
 

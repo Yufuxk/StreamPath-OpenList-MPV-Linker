@@ -1519,7 +1519,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
     );
   }
 
-  /// 共享封面飞行期间不画描边，落位后再淡入，避免目标位置先出现空框。
+  /// 普通详情转场结束后淡入描边，共享转场将描边随封面一同交接。
   Widget _posterOutline({required bool moving, required Widget child}) => Stack(
     children: [
       child,
@@ -1530,6 +1530,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
             duration: moving ? Duration.zero : AppTheme.hoverDuration,
             curve: Curves.easeOutCubic,
             builder: (context, value, _) => DecoratedBox(
+              key: const Key('film-detail-poster-outline'),
               decoration: BoxDecoration(
                 borderRadius: AppTheme.workPosterRadius,
                 border: Border.all(
@@ -1888,14 +1889,10 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                                                   _posterMenu(
                                                     details.globalPosition,
                                                   ),
-                                              child: _posterOutline(
-                                                moving: moving,
-                                                child: ClipRRect(
-                                                  borderRadius:
-                                                      AppTheme.workPosterRadius,
-                                                  child: Builder(
-                                                    builder: (_) {
-                                                      final artwork = FilmWatchOverlay(
+                                              child: Builder(
+                                                builder: (_) {
+                                                  final artwork =
+                                                      FilmWatchOverlay(
                                                         rootId: widget
                                                             .catalog
                                                             .rootId,
@@ -1922,20 +1919,28 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                                                               poster != null,
                                                         ),
                                                       );
-                                                      return poster == null
-                                                          ? artwork
-                                                          : FilmSharedPoster(
-                                                              anchor: poster,
-                                                              child: FilmConnectedReveal(
-                                                                part:
-                                                                    FilmConnectedPart
-                                                                        .poster,
-                                                                child: artwork,
-                                                              ),
-                                                            );
-                                                    },
-                                                  ),
-                                                ),
+                                                  final framed = _posterOutline(
+                                                    moving:
+                                                        poster == null &&
+                                                        moving,
+                                                    child: ClipRRect(
+                                                      borderRadius: AppTheme
+                                                          .workPosterRadius,
+                                                      child: artwork,
+                                                    ),
+                                                  );
+                                                  return poster == null
+                                                      ? framed
+                                                      : FilmSharedPoster(
+                                                          anchor: poster,
+                                                          child: FilmConnectedReveal(
+                                                            part:
+                                                                FilmConnectedPart
+                                                                    .poster,
+                                                            child: framed,
+                                                          ),
+                                                        );
+                                                },
                                               ),
                                             ),
                                             FilmConnectedReveal(

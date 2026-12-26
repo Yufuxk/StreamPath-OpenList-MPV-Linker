@@ -503,14 +503,7 @@ class _FilmWorkCardState extends State<FilmWorkCard> {
     );
     return widget.onOpenPoster == null
         ? artwork
-        : AspectRatio(
-            aspectRatio: 2 / 3,
-            child: FilmSharedPoster(
-              anchor: _poster,
-              source: true,
-              child: artwork,
-            ),
-          );
+        : AspectRatio(aspectRatio: 2 / 3, child: artwork);
   }
 
   @override
@@ -555,6 +548,7 @@ class _FilmWorkCardState extends State<FilmWorkCard> {
                 ),
             ].join(' · '),
             artwork: _artwork(),
+            posterAnchor: widget.onOpenPoster == null ? null : _poster,
           ),
         ),
       ),
@@ -567,10 +561,12 @@ class _FilmWorkCardLayout extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.artwork,
+    required this.posterAnchor,
   });
 
   final String title, subtitle;
   final Widget artwork;
+  final FilmPosterAnchor? posterAnchor;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -629,6 +625,7 @@ class _FilmWorkCardLayout extends StatelessWidget {
           borderRadius: radius,
           child: ClipRRect(borderRadius: radius, child: artwork),
         );
+        final anchor = posterAnchor;
         return Center(
           child: SizedBox(
             width: posterWidth,
@@ -638,7 +635,17 @@ class _FilmWorkCardLayout extends StatelessWidget {
                 SizedBox(height: topSpace),
                 SizedBox(
                   height: posterHeight,
-                  child: FilmPosterHoverSurface(child: poster),
+                  child: FilmPosterHoverSurface(
+                    wrapFlightSurface: anchor == null
+                        ? null
+                        : (surface, hoverProgress) => FilmSharedPoster(
+                            anchor: anchor,
+                            source: true,
+                            hoverProgress: hoverProgress,
+                            child: surface,
+                          ),
+                    child: poster,
+                  ),
                 ),
                 const SizedBox(height: 8),
                 FilmPosterLabel(

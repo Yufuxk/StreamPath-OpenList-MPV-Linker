@@ -162,6 +162,7 @@ class FilmPosterHoverSurface extends StatelessWidget {
     this.borderAlpha = .135,
     this.overlay,
     this.clipBehavior = Clip.antiAlias,
+    this.wrapFlightSurface,
   });
   final Widget child;
   final BorderRadius? borderRadius;
@@ -175,6 +176,14 @@ class FilmPosterHoverSurface extends StatelessWidget {
   /// 跟随海报缩放、绘制在描边之上的覆盖层；越界部分不由本组件裁剪。
   final Widget? overlay;
   final Clip clipBehavior;
+  final Widget Function(Widget surface, double hoverProgress)?
+  wrapFlightSurface;
+
+  static BoxShadow shadow(double progress) => BoxShadow(
+    color: Colors.black.withValues(alpha: .45 * progress),
+    blurRadius: 24 * progress,
+    offset: Offset(0, 12 * progress),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -194,30 +203,52 @@ class FilmPosterHoverSurface extends StatelessWidget {
       builder: (_, content) {
         final progress = scope.animation.value;
         final scale = 1 + (AppTheme.posterHoverScale - 1) * progress;
-        return Stack(
+        final radius = borderRadius ?? scope.borderRadius;
+        final shadowLayer = DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: radius,
+            boxShadow: [shadow(progress)],
+          ),
+        );
+        final wrap = wrapFlightSurface;
+        final surface = Stack(
           fit: StackFit.passthrough,
           children: [
-            Positioned.fill(
-              child: IgnorePointer(
-                child: Transform(
-                  alignment: Alignment.center,
-                  transform: Matrix4.diagonal3Values(scale, scale, 1)
-                    ..setEntry(1, 3, -AppTheme.posterHoverLift * progress),
+            if (wrap != null)
+              Positioned.fill(child: IgnorePointer(child: shadowLayer)),
+            content!,
+            if (showBorder)
+              Positioned.fill(
+                child: IgnorePointer(
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      borderRadius: borderRadius ?? scope.borderRadius,
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: .45 * progress),
-                          blurRadius: 24 * progress,
-                          offset: Offset(0, 12 * progress),
-                        ),
-                      ],
+                      borderRadius: radius,
+                      border: Border.all(
+                        color: borderColor.withValues(alpha: borderAlpha),
+                        width: borderWidth,
+                        strokeAlign: BorderSide.strokeAlignInside,
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
+            if (overlay != null) Positioned.fill(child: overlay!),
+          ],
+        );
+        return Stack(
+          fit: StackFit.passthrough,
+          children: [
+            if (wrap == null)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: Transform(
+                    alignment: Alignment.center,
+                    transform: Matrix4.diagonal3Values(scale, scale, 1)
+                      ..setEntry(1, 3, -AppTheme.posterHoverLift * progress),
+                    child: shadowLayer,
+                  ),
+                ),
+              ),
             Transform(
               alignment: Alignment.center,
               transform: Matrix4.diagonal3Values(scale, scale, 1)
@@ -226,28 +257,7 @@ class FilmPosterHoverSurface extends StatelessWidget {
               filterQuality: blurred ? FilterQuality.high : null,
               // 动效超出占位的部分不扩大鼠标命中区。
               transformHitTests: false,
-              child: Stack(
-                fit: StackFit.passthrough,
-                children: [
-                  content!,
-                  if (showBorder)
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            borderRadius: borderRadius ?? scope.borderRadius,
-                            border: Border.all(
-                              color: borderColor.withValues(alpha: borderAlpha),
-                              width: borderWidth,
-                              strokeAlign: BorderSide.strokeAlignInside,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  if (overlay != null) Positioned.fill(child: overlay!),
-                ],
-              ),
+              child: wrap == null ? surface : wrap(surface, progress),
             ),
           ],
         );
