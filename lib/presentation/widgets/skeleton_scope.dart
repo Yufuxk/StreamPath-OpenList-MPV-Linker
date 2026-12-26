@@ -199,31 +199,45 @@ class SkeletonRegion extends StatelessWidget {
     required this.child,
     this.borderRadius = AppTheme.controlRadius,
     this.placeholder,
+    this.localReveal,
   });
   final Widget child;
   final BorderRadius borderRadius;
   final Widget? placeholder;
+  final Animation<double>? localReveal;
 
   @override
   Widget build(BuildContext context) {
     final reveal = _SkeletonData.of(context)?.reveal;
-    if (reveal == null) return child;
+    final local = localReveal;
+    if (reveal == null && local == null) return child;
     return AnimatedBuilder(
-      animation: reveal,
+      animation: local == null
+          ? reveal!
+          : reveal == null
+          ? local
+          : Listenable.merge([reveal, local]),
       child: child,
       builder: (_, child) {
-        final progress = reveal.value;
+        final initial = reveal?.value ?? 1.0;
+        final progress = local != null && local.value < initial
+            ? local.value
+            : initial;
         final opacity = Curves.easeOutCubic.transform(progress);
+        final content = ExcludeSemantics(
+          excluding: progress != 1,
+          child: IgnorePointer(
+            ignoring: progress != 1,
+            child: _SkeletonOpacity(opacity: opacity, child: child),
+          ),
+        );
         return Stack(
           fit: StackFit.passthrough,
           children: [
-            ExcludeSemantics(
-              excluding: progress != 1,
-              child: IgnorePointer(
-                ignoring: progress != 1,
-                child: _SkeletonOpacity(opacity: opacity, child: child),
-              ),
-            ),
+            if (local == null)
+              content
+            else
+              ExcludeFocus(excluding: progress != 1, child: content),
             if (progress != 1)
               Positioned.fill(
                 child: Opacity(

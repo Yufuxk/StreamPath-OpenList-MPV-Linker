@@ -1177,8 +1177,30 @@ void main() {
       expect(playCalls, 2);
       expect(tester.widget<Text>(find.text(synopsis)).maxLines, 1);
       await tester.ensureVisible(find.text('特别篇 (1)'));
+      final slider = find.descendant(
+        of: control,
+        matching: find.byType(AnimatedAlign),
+      );
+      final sliderElement = tester.element(slider);
+      final indicator = find.descendant(
+        of: slider,
+        matching: find.byType(FractionallySizedBox),
+      );
+      final beforeSwitch =
+          tester.getCenter(indicator).dx - tester.getTopLeft(control).dx;
       await tester.tap(find.text('特别篇 (1)'));
+      await tester.pump();
+      expect(tester.element(slider), same(sliderElement));
+      expect(tester.widget<FilmSegmentedControl<int?>>(control).selected, 0);
+      expect(find.byType(CinematicSkeleton), findsWidgets);
+      await tester.pump(const Duration(milliseconds: 85));
+      final midSwitch =
+          tester.getCenter(indicator).dx - tester.getTopLeft(control).dx;
       await settle(tester);
+      final afterSwitch =
+          tester.getCenter(indicator).dx - tester.getTopLeft(control).dx;
+      expect(midSwitch, greaterThan(beforeSwitch));
+      expect(midSwitch, lessThan(afterSwitch));
       expect(
         tester
             .widget<FilmEpisodeCard>(find.byType(FilmEpisodeCard))
@@ -1186,7 +1208,7 @@ void main() {
             .season,
         0,
       );
-      // 进入特别篇后右侧新增筛选并重置季选择器滚动，右键前重新滚到可见。
+      // 特典筛选改变季选择器的可视宽度。
       await tester.ensureVisible(find.text('特别篇 (1)'));
       await tester.tap(find.text('特别篇 (1)'), buttons: kSecondaryMouseButton);
       await settle(tester);

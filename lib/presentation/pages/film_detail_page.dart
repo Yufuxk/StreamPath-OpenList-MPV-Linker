@@ -162,7 +162,7 @@ class FilmDetailPage extends StatefulWidget {
 }
 
 class _FilmDetailPageState extends State<FilmDetailPage>
-    with StreamPathTransitionState {
+    with StreamPathTransitionState, SingleTickerProviderStateMixin {
   PageRoute<void>? _relatedRoute;
   final _backdropKey = GlobalKey<AdaptiveFilmBackdropState>();
   final _scroll = SmoothWheelScrollController();
@@ -175,12 +175,21 @@ class _FilmDetailPageState extends State<FilmDetailPage>
   String? _extraFilter;
   FilmVersionIndex _versions = FilmVersionIndex([]);
   FilmVersionSelection? _versionSelection;
-  Future<void> _versionWrites = Future.value();
+  late final _selectionReveal = AnimationController(
+    vsync: this,
+    value: 1,
+    duration: AppTheme.hoverDuration,
+  );
+  bool _changingSelection = false;
+  ({int? number})? _pendingSeason;
   final _workVersionField = GlobalKey<FormFieldState<String>>();
   final _seasonVersionFields = <int, GlobalKey<FormFieldState<String>>>{};
   List<FilmResource>? _visibleSnapshot;
   FilmVersionSelection? _visibleSelection;
   FilmVersionIndex? _visibleVersions;
+  List<int?> _seasonNumbers = const [];
+  List<FilmResource>? _seasonSnapshot;
+  Map<int?, List<FilmResource>> _resourcesBySeason = const {};
   List<FilmResource> get _visibleResources {
     if (_versionSelection == null) return _resources;
     if (_visibleSnapshot == null ||
@@ -196,6 +205,18 @@ class _FilmDetailPageState extends State<FilmDetailPage>
       ];
     }
     return _visibleSnapshot!;
+  }
+
+  List<FilmResource> _seasonResources(int? season) {
+    final resources = _visibleResources;
+    if (!identical(_seasonSnapshot, resources)) {
+      _seasonSnapshot = resources;
+      _resourcesBySeason = {};
+      for (final resource in resources) {
+        (_resourcesBySeason[resource.season] ??= []).add(resource);
+      }
+    }
+    return _resourcesBySeason[season] ?? const [];
   }
 
   MediaLibraryItem _versionItem(MediaLibraryItem item) =>
@@ -222,8 +243,38 @@ class _FilmDetailPageState extends State<FilmDetailPage>
   Future<void> _openVersionItem(MediaLibraryItem item) =>
       widget.onOpenItem(_versionItem(item));
 
-  void _changeVersion(String key, {int? season}) {
-    _versionWrites = _versionWrites.then((_) async {
+  Future<void> _changeSeason(int? number) async {
+    if (_changingSelection) return;
+    _selectionReveal.value = 0;
+    setState(() {
+      _changingSelection = true;
+      _pendingSeason = (number: number);
+    });
+    // 先提交选中指示器，再替换剧集区域。
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    setState(() {
+      if (_seasonNumbers.contains(number)) _activeSeason = number;
+      _pendingSeason = null;
+      _changingSelection = false;
+    });
+    _revealSelection();
+  }
+
+  void _revealSelection() {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _selectionReveal.value = 1;
+    } else {
+      _selectionReveal.forward();
+    }
+  }
+
+  Future<void> _changeVersion(String key, {int? season}) async {
+    if (_changingSelection) return;
+    _selectionReveal.value = 0;
+    setState(() => _changingSelection = true);
+    try {
+      await WidgetsBinding.instance.endOfFrame;
       if (!mounted) return;
       final next = season == null
           ? FilmVersionSelection(defaultKey: key)
@@ -240,7 +291,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
         setState(() {
           _versionSelection = next;
         });
-        _scheduleContinue();
+        await _load(playbackOnly: true);
       } else {
         if (season == null) {
           _workVersionField.currentState?.didChange(
@@ -255,7 +306,12 @@ class _FilmDetailPageState extends State<FilmDetailPage>
           context,
         ).showSnackBar(const SPNotice(content: AppText('版本选择保存失败')));
       }
-    });
+    } finally {
+      if (mounted) {
+        setState(() => _changingSelection = false);
+        _revealSelection();
+      }
+    }
   }
 
   Map<(int?, int?), Map> _episodes = {};
@@ -313,6 +369,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
     _playbackStore?.removeListener(_scheduleContinue);
     _scroll.dispose();
     _textColors.dispose();
+    _selectionReveal.dispose();
     super.dispose();
   }
 
@@ -839,6 +896,11 @@ class _FilmDetailPageState extends State<FilmDetailPage>
           _probes = probes;
           final numbers = resources.map((r) => r.season).toSet().toList()
             ..sort((a, b) => (a ?? 9999).compareTo(b ?? 9999));
+          _seasonNumbers = [
+            ...numbers.where((number) => number != null && number != 0),
+            if (numbers.contains(0)) 0,
+            if (numbers.contains(null)) null,
+          ];
           if (_loading || !numbers.contains(_activeSeason)) {
             _activeSeason =
                 numbers.whereType<int>().where((n) => n > 0).firstOrNull ??
@@ -1137,6 +1199,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                     width: width,
                     child: SkeletonRegion(
                       borderRadius: AppTheme.panelRadius,
+                      localReveal: _selectionReveal,
                       child: FilmEpisodeCard(
                         resource: resources[i],
                         stableEpisodeIdentity: true,
@@ -1181,6 +1244,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
 
   Widget _extraFilterControl(List<FilmResource> resources) => SkeletonRegion(
     borderRadius: AppTheme.pillRadius,
+    localReveal: _selectionReveal,
     child: FilmExtraFilter(
       store: widget.catalog.store,
       resources: resources,
@@ -1264,12 +1328,15 @@ class _FilmDetailPageState extends State<FilmDetailPage>
     ];
   }
 
-  Widget _seasonSelector(FilmWork work, List<int?> numbers) => LayoutBuilder(
+  Widget _seasonSelector(FilmWork work) => LayoutBuilder(
     builder: (context, constraints) {
-      final versionFamilies = _activeSeason == null
+      final season = _pendingSeason == null
+          ? _activeSeason
+          : _pendingSeason!.number;
+      final versionFamilies = season == null
           ? const <FilmVersionFamily>[]
           : _versions.families
-                .where((f) => f.resources.any((r) => r.season == _activeSeason))
+                .where((f) => f.resources.any((r) => r.season == season))
                 .toList();
       final controls = Wrap(
         spacing: 16,
@@ -1285,7 +1352,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
               ),
             ),
           ),
-          if (numbers.isNotEmpty)
+          if (_seasonNumbers.isNotEmpty)
             ConstrainedBox(
               constraints: BoxConstraints(maxWidth: constraints.maxWidth),
               child: SkeletonRegion(
@@ -1299,11 +1366,10 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                     scrollDirection: Axis.horizontal,
                     child: FilmSegmentedControl<int?>(
                       compact: true,
-                      selected: _activeSeason,
-                      onSelectionChanged: (number) =>
-                          setState(() => _activeSeason = number),
+                      selected: season,
+                      onSelectionChanged: _changeSeason,
                       onSecondaryTapDown: (number, position) {
-                        if (number == null) return;
+                        if (_changingSelection || number == null) return;
                         showFilmWatchMenu(
                           context,
                           catalog: widget.catalog,
@@ -1320,11 +1386,11 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                         );
                       },
                       segments: [
-                        for (final number in numbers)
+                        for (final number in _seasonNumbers)
                           ButtonSegment<int?>(
                             value: number,
                             label: Text(
-                              '${_seasonLabel(number)} (${_visibleResources.where((r) => r.season == number).length})',
+                              '${_seasonLabel(number)} (${_seasonResources(number).length})',
                             ),
                           ),
                       ],
@@ -1333,18 +1399,18 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                 ),
               ),
             ),
-          if (_activeSeason != null &&
+          if (season != null &&
               _versionSelection != null &&
               versionFamilies.isNotEmpty &&
               (versionFamilies.length > 1 ||
                   !versionFamilies.any(
-                    (f) =>
-                        f.key == _versionSelection!.forSeason(_activeSeason!),
+                    (f) => f.key == _versionSelection!.forSeason(season),
                   )))
             SkeletonRegion(
               borderRadius: AppTheme.pillRadius,
+              localReveal: _selectionReveal,
               child: _seasonVersionSelector(
-                _activeSeason!,
+                season,
                 constraints.maxWidth,
                 versionFamilies,
               ),
@@ -1367,15 +1433,14 @@ class _FilmDetailPageState extends State<FilmDetailPage>
             ),
         ],
       );
-      if (_activeSeason != 0) return controls;
       return Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Expanded(child: controls),
-          const SizedBox(width: 16),
-          _extraFilterControl(
-            _visibleResources.where((r) => r.season == 0).toList(),
-          ),
+          if (season == 0) ...[
+            const SizedBox(width: 16),
+            _extraFilterControl(_seasonResources(0)),
+          ],
         ],
       );
     },
@@ -1437,7 +1502,8 @@ class _FilmDetailPageState extends State<FilmDetailPage>
       marked: customized,
       tooltip: customized ? context.l10n.text('全剧版本（部分季已单独设置）') : null,
       value: selection.defaultKey,
-      onChanged: _versions.families.length > 1 || customized
+      onChanged:
+          !_changingSelection && (_versions.families.length > 1 || customized)
           ? (key) {
               if (key != null) _changeVersion(key);
             }
@@ -1694,6 +1760,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
           height: FilmContinueCard.landscapeHeight,
           child: SkeletonRegion(
             borderRadius: AppTheme.panelRadius,
+            localReveal: _selectionReveal,
             child: record == null
                 ? const SizedBox.expand()
                 : FilmContinueCard(
@@ -1752,21 +1819,12 @@ class _FilmDetailPageState extends State<FilmDetailPage>
         ? poster?.provider
         : null;
     final initialSkeleton = _loading && _work == null;
-    final numbers = _resources.map((r) => r.season).toSet().toList()
-      ..sort((a, b) {
-        if (a == b) return 0;
-        if (a == null) return 1;
-        if (b == null) return -1;
-        if (a == 0) return 1;
-        if (b == 0) return -1;
-        return a.compareTo(b);
-      });
-    final playable = _visibleResources
-        .where(
-          (r) =>
-              r.availability == 'present' &&
-              (work?.type != FilmMediaType.tv || r.season == _activeSeason),
-        )
+    final isSeries = work?.type == FilmMediaType.tv;
+    final seasonResources = isSeries
+        ? _seasonResources(_activeSeason)
+        : const <FilmResource>[];
+    final playable = (isSeries ? seasonResources : _visibleResources)
+        .where((r) => r.availability == 'present')
         .firstOrNull;
     final brief = filmTechnicalTags(
       playable == null ? null : _probes[playable.id],
@@ -2029,8 +2087,9 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                                                                 _loading)
                                                               FilmDetailPlayButton(
                                                                 onPressed:
-                                                                    playable ==
-                                                                        null
+                                                                    _changingSelection ||
+                                                                        playable ==
+                                                                            null
                                                                     ? null
                                                                     : () => _playDefault(
                                                                         playable,
@@ -2153,20 +2212,13 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                                                   _credits(work, c),
                                                   if (work.type ==
                                                       FilmMediaType.tv)
-                                                    _seasonSelector(
-                                                      work,
-                                                      numbers,
-                                                    ),
+                                                    _seasonSelector(work),
                                                   const SizedBox(height: 12),
                                                   if (work.type ==
                                                           FilmMediaType.tv &&
                                                       _versionSelection !=
                                                           null &&
-                                                      !_visibleResources.any(
-                                                        (r) =>
-                                                            r.season ==
-                                                            _activeSeason,
-                                                      ))
+                                                      seasonResources.isEmpty)
                                                     const AppText(
                                                       '所选版本在本季没有可用剧集',
                                                     ),
@@ -2178,20 +2230,9 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                                               _cards(
                                                 _activeSeason == 0
                                                     ? _filteredExtras(
-                                                        _visibleResources
-                                                            .where(
-                                                              (r) =>
-                                                                  r.season == 0,
-                                                            )
-                                                            .toList(),
+                                                        seasonResources,
                                                       )
-                                                    : _visibleResources
-                                                          .where(
-                                                            (r) =>
-                                                                r.season ==
-                                                                _activeSeason,
-                                                          )
-                                                          .toList(),
+                                                    : seasonResources,
                                                 app,
                                                 work,
                                               ),
