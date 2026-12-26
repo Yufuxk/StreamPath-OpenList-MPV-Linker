@@ -1673,7 +1673,12 @@ class ExternalPlayerService {
     final processIdentity = await _processController.capture(process.pid);
     if (windowLaunch != null) {
       unawaited(
-        windowCoordinator!.bind(windowLaunch, processIdentity, ipcPipe!),
+        windowCoordinator!.bind(
+          windowLaunch,
+          processIdentity,
+          ipcPipe!,
+          launchedPid: process.pid,
+        ),
       );
     }
 
@@ -1710,6 +1715,7 @@ class ExternalPlayerService {
     final livenessTracker = PlayerProcessLivenessTracker(
       controller: _processController,
       expectedIdentity: processIdentity,
+      unverifiedPid: processIdentity == null ? process.pid : null,
       initialStatus: processIdentity == null
           ? PlayerProcessLiveness.unknown
           : PlayerProcessLiveness.alive,

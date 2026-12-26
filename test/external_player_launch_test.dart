@@ -158,6 +158,21 @@ void main() {
     );
   }
 
+  test('启动时未能读取身份且 PID 已退出时不保留占用状态', () async {
+    final (service, dir) = await makeService(
+      processController: PlayerProcessController(
+        snapshotLoader: (_) async => const PlayerProcessLookupResult.notFound(),
+      ),
+    );
+    addTearDown(() => dir.delete(recursive: true));
+    final launched = await service.launch(
+      entries: const [MediaEntry(url: 'http://h/dav/01.mkv')],
+    );
+    expect(await service.isPlayerRunning(launched.sessionId), isFalse);
+    expect(await service.isSessionStateUnknown(launched.sessionId), isFalse);
+    await service.waitForExitSync(launched.sessionId);
+  });
+
   test('远程音轨独立于字幕开关，使用同源凭据与逐季脚本', () async {
     final (service, dir) = await makeService(
       subtitleInjectionEnabled: false,

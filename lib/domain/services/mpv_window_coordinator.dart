@@ -386,9 +386,18 @@ class MpvWindowCoordinator extends ChangeNotifier {
   Future<void> bind(
     EmbeddedMpvLaunch? launch,
     PlayerProcessIdentity? identity,
-    String pipeName,
-  ) async {
+    String pipeName, {
+    int? launchedPid,
+  }) async {
     if (launch == null) return;
+    if (identity == null &&
+        launchedPid != null &&
+        await _processes.probeUnidentified(launchedPid) ==
+            PlayerProcessLiveness.exited) {
+      // MPV 在身份读取前退出，容器尚未显示。
+      await abandon(launch);
+      return;
+    }
     launch.binding = true;
     warning = null;
     launch.identity = identity;
@@ -417,7 +426,8 @@ class MpvWindowCoordinator extends ChangeNotifier {
         if (bound) break;
         if (await _processes.probeOwned(identity) ==
             PlayerProcessLiveness.exited) {
-          break;
+          await _finish(launch);
+          return;
         }
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }

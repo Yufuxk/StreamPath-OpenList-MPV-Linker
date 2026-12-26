@@ -449,6 +449,40 @@ void main() {
     }
   });
 
+  test('MPV 在读取启动身份之前退出时释放未显示的内嵌容器', () async {
+    final process = await Process.start('cmd.exe', ['/c', 'exit']);
+    await process.exitCode;
+    final calls = <String>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(MpvWindowCoordinator.channel, (
+      call,
+    ) async {
+      calls.add(call.method);
+      return null;
+    });
+    final coordinator = MpvWindowCoordinator(
+      capabilityFile: File('unused.json'),
+    );
+    addTearDown(() {
+      coordinator.dispose();
+      messenger.setMockMethodCallHandler(MpvWindowCoordinator.channel, null);
+    });
+    final launch = EmbeddedMpvLaunch(
+      host: 123,
+      title: 'movie',
+      wasFullscreen: false,
+    );
+    await coordinator.bind(
+      launch,
+      null,
+      r'\\.\pipe\streampath_early_exit',
+      launchedPid: process.pid,
+    );
+    expect(coordinator.active, isNull);
+    expect(calls, ['release']);
+  }, skip: !Platform.isWindows);
+
   final executable = Platform.environment['STREAMPATH_PATH_MPV'];
   test('取消属性订阅不等待尚未建立的 IPC 连接超时', () async {
     final observer = MpvPropertySubscription(
