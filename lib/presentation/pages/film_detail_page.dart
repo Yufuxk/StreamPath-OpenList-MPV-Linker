@@ -1499,7 +1499,6 @@ class _FilmDetailPageState extends State<FilmDetailPage>
       shape: FilmDetailDropdownShape.action,
       width: 300,
       label: context.l10n.text('全剧版本'),
-      marked: customized,
       tooltip: customized ? context.l10n.text('全剧版本（部分季已单独设置）') : null,
       value: selection.defaultKey,
       onChanged:

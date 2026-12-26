@@ -49,7 +49,6 @@ class FilmDetailDropdown<T> extends StatefulWidget {
     this.shape = FilmDetailDropdownShape.pill,
     this.width = 240,
     this.tooltip,
-    this.marked = false,
   });
 
   /// 传给内部表单字段，供外部回滚选中值。
@@ -61,9 +60,6 @@ class FilmDetailDropdown<T> extends StatefulWidget {
   final FilmDetailDropdownShape shape;
   final double width;
   final String? tooltip;
-
-  /// 在标签旁显示小圆点，表示存在额外的单独设置。
-  final bool marked;
 
   @override
   State<FilmDetailDropdown<T>> createState() => _FilmDetailDropdownState<T>();
@@ -194,17 +190,6 @@ class _FilmDetailDropdownState<T> extends State<FilmDetailDropdown<T>> {
           fontWeight: AppTheme.fontWeight(context, FontWeight.w500),
         ),
       ),
-      if (widget.marked)
-        Padding(
-          padding: const EdgeInsetsDirectional.only(start: 5),
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: foreground,
-              shape: BoxShape.circle,
-            ),
-            child: const SizedBox.square(dimension: 5),
-          ),
-        ),
       const SizedBox(width: _selectedGap),
       Expanded(
         child: Text(
@@ -281,7 +266,6 @@ class _FilmDetailDropdownState<T> extends State<FilmDetailDropdown<T>> {
             fontWeight: AppTheme.fontWeight(context, FontWeight.w500),
           ),
         ) +
-        (widget.marked ? 10.0 : 0.0) +
         _selectedGap +
         (selectedOption == null
             ? 0.0
