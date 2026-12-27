@@ -412,13 +412,15 @@ STRM 规则：
 
 StreamPath 启动的所有 MPV 会话在参数末尾追加 `--script-opts-append=autoload-disabled=yes`，关闭常见 autoload.lua 的同目录自动 append；该参数已在本项目使用的 MPV 0.34 与 0.41 实测可用。队列映射通过 `change-list script-opts append` 写入原始 JSON（不使用 `%长度%` 前缀，append 会保留 `autoload-disabled` 等其它脚本选项），不再使用会清空整个列表的 `set`。append 预加载的缓存门控只对非本地会话生效：本地文件不依赖播放缓存，直接预备下一项；远程会话仍按原缓存策略。项目最低支持的 MPV 0.34 不存在 `--autocreate-playlist`，因此不追加该选项，避免旧版本启动失败。该防护只修改本次进程的启动参数与队列映射写入方式，不修改队列 JSON 内容、Lua 读取协议、隐式队列逻辑或用户播放器配置，显式多集 M3U 条目保持原样。
 
-传统模式单集直接展开 `{url}`，并使用 `--force-media-title`。传统多集生成 M3U：
+传统模式单集使用 `--force-media-title` 设置当前媒体标题。带标题的本地或完整缓存单文件在参数模板使用独立 `{url}` 或缺省播放地址时，经单条目 M3U 将标题写入播放项，沿用单文件的字幕和续播参数。自定义 `{url}` 内嵌参数或 M3U 写入失败时直接传入播放地址。传统多集生成 M3U：
 
-- `#EXTINF` 和 `EXTVLCOPT:force-media-title` 保存稳定标题；
+- `#EXTINF` 保存稳定的播放项标题，条目地址为原始播放路径或直链；
 - `--playlist-start` 决定点击的起始集；
-- 标题 Lua 是不支持 EXTVLCOPT 的旧版兜底；
+- 标题 Lua 为当前文件设置 `media-title`，传统多集优先读取激活播放项的标题；
 - 字幕 Lua 监听 `file-loaded`，按 `playlist-pos` 调用 `sub-add`；
 - 自动选择关闭时加入轨道但恢复原 sid；自动注入关闭时不增加字幕参数或脚本。
+
+普通视频会话在 MPV 支持 `osd-playlist-entry` 时优先显示 `title`，并向 playlistmanager 传入 `prefer_titles=all`。第三方菜单根据插件自身的实现读取播放项标题。定制插件若直接取文件名，需要在插件侧支持条目标题。
 
 `videoPlaylistInsertDecimalEpisodes` 默认关闭，仅在已关联剧集的隐式队列中读取缓存 S00 分集标题的小数集标识。以缓存正季集号范围和标题中的明确季标识确定唯一目标季，歧义或范围外维持原首播顺序；同作品其他已缓存季即使没有可播放资源也参与消歧。番外篇按目标正季参与切季范围筛选，再按小数值插入可用正片之间，保留原季集身份、首播日期、版本分组及观看状态。传统列表、电影、未整理目录、光盘和自定义列表不应用此规则；保存后重新起播采用新顺序，存活与恢复的队列快照保持原序。
 

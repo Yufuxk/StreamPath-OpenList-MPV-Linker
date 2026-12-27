@@ -13,7 +13,7 @@ import 'playback_startup_lua.dart';
 /// 生成并写入 mpv 播放所需的 Lua 脚本与 m3u 播放列表：
 ///  - 字幕：外挂字幕优先、播放列表逐集字幕注入；
 ///  - 字体：为本次播放绑定会话专属字体目录；
-///  - 标题：m3u 的 EXTINF/EXTVLCOPT 与老版本标题兜底脚本；
+///  - 标题：M3U 的 EXTINF 条目名与当前媒体标题脚本；
 ///  - 状态：当前播放状态上报与命令执行脚本。
 ///
 /// 所有文件写入 [base] 目录，返回文件路径供播放器启动参数引用。
@@ -441,14 +441,13 @@ local function owns_single_entry(expected, initial_ids)
 end
 ''';
 
-  /// 写入多集 m3u 播放列表，每集三行：
+  /// 写入 M3U 播放列表，每个条目三行：
   /// ```
-  /// #EXTINF:0,<显示标题>                    ← 播放列表 UI 标题
-  /// #EXTVLCOPT:force-media-title=<显示标题> ← 该集窗口标题（per-file）
-  /// <直链 URL>                              ← 播放地址
+  /// #EXTINF:0,<显示标题>
+  /// #EXTVLCOPT:force-media-title=<显示标题>
+  /// <播放地址>
   /// ```
-  /// EXTINF 由 mpv 原生作为播放列表条目名，EXTVLCOPT 作为该条目的
-  /// per-file 选项在切集时自动切换。
+  /// EXTINF 设置 MPV 播放项标题。播放中的 media-title 由 Lua 或启动参数设置。
   static Future<String> ensurePlaylistM3u(
     List<MediaEntry> entries,
     String Function(String) authUrl,
@@ -615,8 +614,7 @@ end
 
   // ── 播放列表标题兜底脚本 ────────────────────────────────────
 
-  /// 写入播放列表标题兜底脚本：每集 `file-loaded` 时按 `playlist-pos`
-  /// 设置 `force-media-title`（为不支持 EXTVLCOPT 的旧版 mpv 提供标题）。
+  /// 每集加载后用播放项标题设置 `force-media-title`，兼容缺少条目标题的版本。
   static Future<String> ensureTitles(
     List<MediaEntry> entries,
     Directory base, {
@@ -635,7 +633,7 @@ local TITLES = {}
 ${titles.join('\n')}
 mp.register_event("file-loaded", function()
     local pos = mp.get_property_number("playlist-pos", -1)
-    local title = TITLES[pos]
+    local title = mp.get_property("playlist/" .. pos .. "/title") or TITLES[pos]
     if title then
         mp.set_property("force-media-title", title)
     end
@@ -676,11 +674,16 @@ end)
     String? seasonMarkerFile,
   }) async {
     final resolvedProgressFile = progressFile ?? '$outFile.progress.jsonl';
-    // 旧版 MPV 可能没有这个选项，按属性可用性设置。
+    // 旧版 MPV 可能没有该属性，自动配置也可能在加载文件时覆盖它。
     const playlistTitleOption = '''
-if mp.get_property("osd-playlist-entry") then
-    mp.set_property("osd-playlist-entry", "title")
+local function prefer_playlist_titles()
+    local mode = mp.get_property("osd-playlist-entry")
+    if mode and mode ~= "title" then
+        mp.set_property("osd-playlist-entry", "title")
+    end
 end
+prefer_playlist_titles()
+mp.register_event("file-loaded", prefer_playlist_titles)
 ''';
     final script =
         '''

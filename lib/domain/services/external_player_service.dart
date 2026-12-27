@@ -1028,8 +1028,7 @@ class ExternalPlayerService {
     String? seasonPlanFilePath;
     String? seasonMarkerFilePath;
     Directory? sessionDataDir;
-    // 多集模式：生成 m3u 播放列表（EXTINF 标题 + EXTVLCOPT 窗口标题
-    // + 直链 URL），由 mpv 原生绑定标题。
+    // EXTINF 将显示标题绑定到每个播放项。
     final playlistPath = listMode
         ? await MpvScripts.ensurePlaylistM3u(
             entries,
@@ -1076,8 +1075,31 @@ class ExternalPlayerService {
         : null;
     if (nextPlaylistPath != null) artifactPaths.add(nextPlaylistPath);
     await ensureOwned();
-    trace?.mark('playlistPrepared', {'entries': entries.length});
     final userArgs = config.argsFor(await mediaInfo);
+    final singleUrl = listMode ? null : authUrl(entries.first.url);
+    String? singlePlaylistPath;
+    // 旧版 MPV 直开文件时不会把 force-media-title 写入播放项。
+    if (isMpv &&
+        singleUrl != null &&
+        p.isAbsolute(singleUrl) &&
+        entries.first.title?.trim().isNotEmpty == true &&
+        userArgs.every(
+          (arg) => !arg.contains('{url}') || arg.trim() == '{url}',
+        )) {
+      try {
+        singlePlaylistPath = await MpvScripts.ensurePlaylistM3u(
+          entries,
+          authUrl,
+          scriptBase!,
+          sessionId: artifactSessionId,
+        );
+        artifactPaths.add(singlePlaylistPath);
+      } on FileSystemException {
+        debugPrint('Could not prepare titled playlist for local video');
+      }
+      await ensureOwned();
+    }
+    trace?.mark('playlistPrepared', {'entries': entries.length});
     final args = listMode
         ? _buildListArgs(
             userArgs: userArgs,
@@ -1086,7 +1108,9 @@ class ExternalPlayerService {
           )
         : _buildArgs(
             userArgs,
-            authUrl(entries.first.url),
+            singlePlaylistPath == null
+                ? singleUrl!
+                : '--playlist=$singlePlaylistPath',
             (!isMpv &&
                     subtitleInjectionEnabled &&
                     entries.first.subtitle != null)
@@ -1316,9 +1340,7 @@ class ExternalPlayerService {
       // 稳定控制主通道为每会话 Lua 状态/命令文件，pipe 保留为会话
       // 身份校验与后续无阻塞 IPC 扩展入口。
       args.add('--input-ipc-server=$ipcPipe');
-      // 标题显示：单集直接用 `--force-media-title`（per-file 选项，
-      // 启动即生效）；多集由 m3u 的 EXTVLCOPT 逐集绑定，标题脚本仅
-      // 为不支持 EXTVLCOPT 的旧版 mpv 兜底。
+      // 单文件的 media-title 独立于播放项的 EXTINF 标题。
       if (!listMode) {
         // 标题来自服务器（文件/目录名），剥离控制字符防止参数注入
         // 与日志混淆（与 m3u 路径的 _sanitizeTitle 处理一致）。
@@ -2788,9 +2810,7 @@ class ExternalPlayerService {
       if (!t.contains('{')) args.add(t);
     }
 
-    // 多集统一经 m3u 播放列表：每集标题（EXTINF）与窗口标题
-    // （EXTVLCOPT force-media-title）由 mpv 原生绑定到对应条目，
-    // 切集时由 mpv 自己切换，不存在事件时序错位；URL 直链原样保留。
+    // 多集由 M3U 的 EXTINF 绑定条目标题，播放地址原样保留。
     // 含 {url} 的模板项在多集模式下不再逐集展开。
     args.add('--playlist=$playlistPath');
     // 播放起点：从点击的集开始（之前的集仍在播放列表中）。

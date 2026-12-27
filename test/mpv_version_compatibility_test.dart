@@ -42,16 +42,17 @@ void main() {
 
   final mpv = Platform.environment['STREAMPATH_PATH_MPV'];
   test(
-    '真实 MPV 播完本地 MKV 后同步 EOF 并清理进度',
+    '真实 MPV 本地单片保留播放项标题、续播和 EOF 清理',
     () async {
       final dir = await Directory.systemTemp.createTemp('sp_mkv_eof_');
-      final movie = p.join(dir.path, 'movie.mkv');
+      final movie = p.join(dir.path, '原文件 movie #%.mkv');
       final progress = await PlaybackProgressService.open(
         p.join(dir.path, 'progress.db'),
       );
       const source = 'local:fixture';
       const session = 'movie-eof';
-      const logicalPath = 'Movies/movie.mkv';
+      const logicalPath = 'Movies/原文件 movie #%.mkv';
+      const title = 'StreamPath 单片标题';
       final config = StreamPathConfigStore.forPath(
         p.join(dir.path, 'config.json'),
       );
@@ -92,10 +93,22 @@ void main() {
           positionMs: 1000,
         );
         launch = await service.launchLocal(
-          entries: [MediaEntry(url: movie, catalogPath: logicalPath)],
+          entries: [
+            MediaEntry(url: movie, catalogPath: logicalPath, title: title),
+          ],
           sourceId: source,
           sessionId: session,
         );
+        final controller = MpvSessionController(pipeName: launch.ipcPipeName!);
+        try {
+          expect(await controller.connect(), isTrue);
+          await _waitForProperty(controller, 'media-title', (v) => v == title);
+          final playlist = await controller.getProperty('playlist') as List;
+          expect(playlist.single['title'], title);
+          expect(playlist.single['filename'], movie);
+        } finally {
+          await controller.dispose();
+        }
         final elapsed = Stopwatch()..start();
         while (await service.isPlayerRunning(session) &&
             elapsed.elapsed < const Duration(seconds: 15)) {
@@ -159,6 +172,11 @@ void main() {
         await observer.writeAsString('''
 local utils = require 'mp.utils'
 local loaded = 0
+if mp.get_property('osd-playlist-entry') then
+    mp.add_hook('on_preloaded', 50, function()
+        mp.set_property('osd-playlist-entry', 'filename')
+    end)
+end
 mp.register_event('file-loaded', function() loaded = loaded + 1 end)
 mp.observe_property('idle-active', 'bool', function(_, value)
     local file = assert(io.open(${jsonEncode(events.path.replaceAll(r'\', '/'))}, 'a'))
@@ -1259,7 +1277,6 @@ end)
   test(
     '影视列表选择已有条目保持 MPV PID，标题与状态使用原通道',
     () async {
-      const executable = r'D:\MPV_Player\mpv_config-2026.04.14\mpv.exe';
       final workspace = await Directory.systemTemp.createTemp(
         'film_mpv_select_',
       );
@@ -1267,8 +1284,8 @@ end)
         p.join(workspace.path, 'config.json'),
       );
       await config.save(
-        const StreamPathConfig(
-          playerExecutable: executable,
+        StreamPathConfig(
+          playerExecutable: mpv!,
           playerArgs: [
             '--no-config',
             '--vo=null',
@@ -1333,6 +1350,15 @@ end)
         );
         expect(await service.isPlayerRunning(sessionId), isTrue);
         expect(await controller.getProperty('pid'), launched.process.pid);
+
+        await controller.command(['playlist-move', 1, 0]);
+        await controller.command(['playlist-play-index', 1]);
+        await _waitForProperty(
+          controller,
+          'media-title',
+          (v) => v == entries.first.title,
+        );
+        expect(await controller.getProperty('path'), entries.first.url);
       } finally {
         await controller?.dispose();
         if (launched != null) {
@@ -1342,9 +1368,7 @@ end)
         await workspace.delete(recursive: true);
       }
     },
-    skip: !File(r'D:\MPV_Player\mpv_config-2026.04.14\mpv.exe').existsSync()
-        ? 'Configured MPV test executable unavailable'
-        : false,
+    skip: mpv == null ? 'Set STREAMPATH_PATH_MPV' : false,
     timeout: const Timeout(Duration(seconds: 45)),
   );
 

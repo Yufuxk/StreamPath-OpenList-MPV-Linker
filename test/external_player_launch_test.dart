@@ -1807,6 +1807,40 @@ void main() {
       expect(result.args, contains('--force-media-title=01.mp4'));
     });
 
+    test('单个本地或离线缓存文件保留条目标题和单文件起播参数', () async {
+      final (service, dir) = await makeService();
+      final path = '${dir.path}${Platform.pathSeparator}缓存影片 #%.mkv';
+      const title = 'StreamPath 显示标题';
+      final result = await service.launch(
+        entries: [MediaEntry(url: path, title: title, subtitle: sub)],
+        resumeSeconds: 90,
+      );
+      final playlistArg = result.args.singleWhere(
+        (arg) => arg.startsWith('--playlist='),
+      );
+      final m3u = File(playlistArg.substring('--playlist='.length));
+      final lines = await m3u.readAsLines();
+      expect(lines, contains('#EXTINF:0,$title'));
+      expect(lines.last, path);
+      expect(result.args, contains('--force-media-title=$title'));
+      expect(result.args, contains('--start=90'));
+      expect(result.args, isNot(contains(path)));
+      final subtitleScript = File(scriptArgOf(result.args)!);
+      expect(await subtitleScript.readAsString(), contains('sub-add'));
+    });
+
+    test('本地单文件保留内嵌 URL 的自定义启动参数', () async {
+      final (service, dir) = await makeService(
+        args: ['--title={url}', '{url}'],
+      );
+      final path = '${dir.path}${Platform.pathSeparator}original.mkv';
+      final result = await service.launch(
+        entries: [MediaEntry(url: path, title: 'StreamPath 显示标题')],
+      );
+      expect(result.args, containsAll(['--title=$path', path]));
+      expect(result.args.any((arg) => arg.startsWith('--playlist=')), isFalse);
+    });
+
     test('非 mpv 播放器不注入标题参数', () async {
       final (service, _) = await makeService(executable: exe);
       final result = await service.launch(
@@ -1882,7 +1916,7 @@ void main() {
           MediaEntry(url: 'http://h/dav/1.EpisodeData/03.mp4', subtitle: subZh),
         ],
       );
-      // m3u：播放列表标题 + per-file 窗口标题 + 直链 URL（原样保留）。
+      // M3U 保存播放项标题与原始直链。
       final m3u = File(
         result.args
             .singleWhere((argument) => argument.startsWith('--playlist='))
