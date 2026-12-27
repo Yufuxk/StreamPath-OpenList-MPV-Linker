@@ -240,6 +240,16 @@ pub fn manual_create(
     let bytes = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw);
     let input: Value = serde_json::from_slice(bytes)
         .map_err(|_| Error::invalid("file", "The metadata change is not valid JSON."))?;
+    manual_draft(root, timeout, input, dry_run, request)
+}
+
+pub(crate) fn manual_draft(
+    root: &Root,
+    timeout: Duration,
+    input: Value,
+    dry_run: bool,
+    request: &str,
+) -> Result<Response> {
     let digest = format!("{:x}", Sha256::digest(input.to_string().as_bytes()));
     let draft: Draft = serde_json::from_value(input).map_err(|_| {
         Error::invalid(

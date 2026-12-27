@@ -44,12 +44,14 @@
 
 来源与扫描根编辑保留原 ID，预览的 `impact.requiresOffline` 指示是否需要退出 GUI。两类对象都可在线改名，本地来源与扫描根也可在线重新启用。更换已有来源的位置或账号要求源下无扫描根、WebDAV 凭据未录入。扫描根改路径或类型要求根内无已有资源、绑定、封面或待处理扫描记录。已有目录可通过新增来源或扫描根保留。
 
+`mcp.autonomyLevel` 支持 `balanced`、`confirm-all-writes` 和 `high`。缺项时为 `balanced`，无效值可在 GUI 或直接 CLI 保存新值修复。以 `config get mcp.autonomyLevel` 读取当前值。用 `history status --json` 的 `revision` 作为设置计划的 `baseRevision`，设置 `schemaVersion` 为 `1`、`kind` 为 `config.update`，并在 `payload.changes` 中提供 `{"key":"mcp.autonomyLevel","value":"confirm-all-writes"}`。通过 `config plan --file` 保存后，以 `plan apply <plan-id>` 提交。该设置约束 MCP 发起的写入，用户直接调用 CLI 仍按原有命令契约执行。
+
 ## 影视库
 
 | 命令 | 操作与结果 |
 | --- | --- |
-| `library list [--source <id>] [--root <id>]` | 读取已收录作品。分页。 |
-| `library search <标题> [--source <id>] [--root <id>]` | 按标题查询本库。分页。 |
+| `library list [--source <id>] [--root <id>] [--kind movie\|tv] [--year <年份>] [--include-sources]` | 读取已收录作品。分页。`--include-sources` 额外返回符合筛选条件的来源 ID 和扫描根 ID。 |
+| `library search <标题> [--source <id>] [--root <id>] [--kind movie\|tv] [--year <年份>] [--include-sources]` | 按标题和可选类型、年份查询本库。分页。类型和年份在分页前筛选。 |
 | `library get <workIdentity>` | 读取作品详情。 |
 | `library pending [--source <id>] [--root <id>]` | 读取待整理资源。分页。 |
 | `library stats` | 读取库、作品、资源和待整理的数量。 |
@@ -60,7 +62,7 @@
 | `metadata plan --file <路径或-> [--dry-run]` | 在线。支持 `metadata.confirm` 和 `metadata.correct`。候选缺失时可明确设置 `fetchMissingTmdb: true`，从 TMDB 读取所选作品和季集。可用 `history revert` 撤销绑定及清单变更，导入的资料继续保存在库中。 |
 | `metadata manual-create --file <路径或-> [--dry-run]` | 独占录入手工作品并绑定待整理资源。用 `metadata.manual-create` 输入，预演可只读。 |
 | `episode list <workIdentity> [--source <id>]` | 按季、集读取已入库的可用和缺失版本数量。季 0 为特典。分页。 |
-| `resource list <workIdentity> [--source <id>] [--root <id>]` | 读取集数、来源、根、资源和可用性。分页。 |
+| `resource list <workIdentity> [--source <id>] [--root <id>] [--season <季号> [--episode <集号>]]` | 读取集数、来源、根、资源、特典分类和目录可用性。分页。季 0 包含有分集编号的特典。 |
 | `relation list <workIdentity>` | 读取已确认的本库关系，方向相对于所查作品。分页。 |
 
 ## 播放列表、计划与任务

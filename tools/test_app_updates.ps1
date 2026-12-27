@@ -22,6 +22,10 @@ function Make-Program([string]$Path, [int]$Build) {
         foreach ($Name in 'stream-path.exe', 'spc.exe', 'streampath_cli.dll', 'cli/docs/README.md') {
             [IO.File]::WriteAllText((Join-Path $Path $Name), 'synthetic-cli')
         }
+        New-Item -ItemType Directory -Path (Join-Path $Path 'mcp') -Force | Out-Null
+        foreach ($Name in 'streampath-mcp.exe', 'mcp/release.json', 'mcp/client-example.toml') {
+            [IO.File]::WriteAllText((Join-Path $Path $Name), 'synthetic-mcp')
+        }
     }
     Copy-Item -LiteralPath $Helper -Destination $Path
     Write-StreamPathProgramManifest $Path '1.1.0' $Build
@@ -108,8 +112,9 @@ foreach ($Case in @('success', 'committed', 'cancelled', 'digest', 'traversal', 
     if ($Case -in @('success', 'committed')) {
         Assert-Equal ([IO.File]::ReadAllText($Runtime)) 'synthetic-bdj-runtime' "$Case omitted the Java runtime."
     } elseif (Test-Path -LiteralPath $Runtime) { throw "$Case left new runtime files after rollback." }
-    foreach ($Name in 'stream-path.exe', 'spc.exe', 'streampath_cli.dll', 'cli/docs/README.md') {
-        Assert-Equal (Test-Path -LiteralPath (Join-Path $App $Name)) ($Case -in @('success', 'committed')) "$Case changed the wrong CLI artifacts."
+    foreach ($Name in 'stream-path.exe', 'spc.exe', 'streampath_cli.dll', 'cli/docs/README.md',
+        'streampath-mcp.exe', 'mcp/release.json', 'mcp/client-example.toml') {
+        Assert-Equal (Test-Path -LiteralPath (Join-Path $App $Name)) ($Case -in @('success', 'committed')) "$Case changed the wrong CLI or MCP artifacts."
     }
     $Passed++
     Write-Host "PASS $Case"

@@ -6,6 +6,30 @@ import 'package:streampath/presentation/localization/app_localizations.dart';
 import 'package:streampath/presentation/localization/app_text.dart';
 
 void main() {
+  test('MCP 权限选项、帮助和冲突提示覆盖四种语言', () {
+    const labels = [
+      'MCP 自主权限',
+      '权限级别',
+      '控制 MCP 写入前何时确认，高风险及独占操作始终需要确认。',
+      '分级授权',
+      '所有写入均确认',
+      '高自主执行',
+      '低风险写入自动执行，重要批量修改需要确认。',
+      '所有写入在执行前均需要确认。',
+      '明确要求的低风险写入与重要批量修改可自动执行。',
+      '已保存的权限值无效。选择一个选项后保存，以恢复 MCP 写入权限判断。',
+      'MCP 权限已更新，请核对当前选项后重新保存。',
+    ];
+    for (final language in AppLanguage.values) {
+      for (final label in labels) {
+        expect(
+          AppLocalizations(language).text(label),
+          language == AppLanguage.simplifiedChinese ? label : isNot(label),
+        );
+      }
+    }
+  });
+
   test('剧集网络失败选项与通知覆盖四种语言', () {
     const labels = [
       '剧集网络播放失败时',

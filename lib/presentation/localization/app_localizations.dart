@@ -10,6 +10,44 @@ import 'video_cache_translations.dart';
 import 'mpv_manager_translations.dart';
 import 'metadata_editor_translations.dart';
 
+const _mcpTranslations = <String, List<String>>{
+  'MCP 自主权限': ['MCP 自主權限', 'MCP の自律権限', 'MCP autonomy'],
+  '权限级别': ['權限等級', '権限レベル', 'Autonomy level'],
+  '控制 MCP 写入前何时确认，高风险及独占操作始终需要确认。': [
+    '控制 MCP 寫入前何時確認，高風險及獨佔作業一律需要確認。',
+    'MCP の書き込みをいつ確認するか設定します。高リスク操作と排他操作には常に確認が必要です。',
+    'Choose when MCP asks before writing. High-risk and exclusive operations always require confirmation.',
+  ],
+  '分级授权': ['分級授權', '段階別の承認', 'Balanced'],
+  '所有写入均确认': ['所有寫入均確認', 'すべての書き込みを確認', 'Confirm all writes'],
+  '高自主执行': ['高自主執行', '高い自律性', 'High autonomy'],
+  '低风险写入自动执行，重要批量修改需要确认。': [
+    '低風險寫入自動執行，重要批次修改需要確認。',
+    '低リスクの書き込みは自動で実行し、重要な一括変更は確認します。',
+    'Run low-risk writes automatically and confirm significant batch changes.',
+  ],
+  '所有写入在执行前均需要确认。': [
+    '所有寫入在執行前均需要確認。',
+    'すべての書き込みを実行前に確認します。',
+    'Confirm every write before running it.',
+  ],
+  '明确要求的低风险写入与重要批量修改可自动执行。': [
+    '明確要求的低風險寫入與重要批次修改可自動執行。',
+    '明示的に依頼された低リスクの書き込みと重要な一括変更は自動で実行できます。',
+    'Allow explicitly requested low-risk writes and significant batch changes to run automatically.',
+  ],
+  '已保存的权限值无效。选择一个选项后保存，以恢复 MCP 写入权限判断。': [
+    '已儲存的權限值無效。選取一個選項並儲存，以恢復 MCP 寫入權限判斷。',
+    '保存された設定が無効です。有効な値を選んで保存すると、書き込み権限が復元されます。',
+    'The saved value is invalid. Select and save an autonomy level to restore MCP write authorization.',
+  ],
+  'MCP 权限已更新，请核对当前选项后重新保存。': [
+    'MCP 權限已更新，請核對目前選項後重新儲存。',
+    'MCP の権限が更新されました。現在の設定を確認してから保存してください。',
+    'MCP autonomy changed. Review the current selection before saving again.',
+  ],
+};
+
 const _trayTranslations = <String, List<String>>{
   '窗口行为': ['視窗行為', 'ウィンドウの動作', 'Window behavior'],
   '设置主窗口关闭按钮的行为。': [
@@ -76,6 +114,7 @@ class AppLocalizations {
         metadataEditorTranslations[source] ??
         mpvManagerTranslations[source] ??
         videoCacheTranslations[source] ??
+        _mcpTranslations[source] ??
         _trayTranslations[source] ??
         appUpdateTranslations[source] ??
         filmCatalogTranslations[source];

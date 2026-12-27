@@ -82,7 +82,7 @@ pub fn apply_protected(
     result
 }
 
-fn edit(
+pub(crate) fn edit(
     root: &Root,
     timeout: Duration,
     id: &str,
@@ -193,7 +193,12 @@ fn edit(
 }
 
 pub fn recover(root: &Root, timeout: Duration, run: bool) -> Result<Response> {
-    let (_lock, db) = root.locked_catalog(timeout, true)?;
+    let (_lock, db) = if run {
+        let (lock, db) = root.locked_catalog(timeout, true)?;
+        (Some(lock), db)
+    } else {
+        (None, root.catalog(timeout)?)
+    };
     let journal = root.control().join(JOURNAL);
     let intent: Intent = serde_json::from_slice(&read_bounded(&journal, 64 * 1024)?)
         .map_err(|_| Error::integrity("The credential recovery journal is invalid."))?;
@@ -269,7 +274,7 @@ fn source_target(root: &Root, id: &str) -> Result<String> {
     target(&root.read_config()?, id)
 }
 
-fn writable_target(root: &Root, id: &str) -> Result<String> {
+pub(crate) fn writable_target(root: &Root, id: &str) -> Result<String> {
     let config = root.read_config()?;
     if config["credentialStorageMode"] != "windowsCredential" {
         return Err(Error::new(
@@ -366,7 +371,7 @@ fn disabled_echo() -> Result<ConsoleEcho> {
     Ok(ConsoleEcho(input, previous))
 }
 
-fn seal(bytes: &[u8]) -> Result<String> {
+pub(crate) fn seal(bytes: &[u8]) -> Result<String> {
     Ok(STANDARD.encode(crypt(bytes, false)?))
 }
 fn unseal(encoded: &str) -> Result<Vec<u8>> {

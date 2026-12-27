@@ -86,6 +86,19 @@ pub fn make(
     dry_run: bool,
     domain: &str,
 ) -> Result<Response> {
+    make_checked(root, timeout, input, dry_run, domain, None)
+}
+
+pub(crate) type PlanCheck<'a> = Option<&'a dyn Fn(&Response) -> Result<()>>;
+
+pub(crate) fn make_checked(
+    root: &Root,
+    timeout: Duration,
+    input: &[u8],
+    dry_run: bool,
+    domain: &str,
+    verify: PlanCheck<'_>,
+) -> Result<Response> {
     let bytes = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
     if bytes.len() as u64 > PLAN_LIMIT {
         return Err(Error::invalid("file", "The plan exceeds the input limit."));
@@ -142,144 +155,164 @@ pub fn make(
             change,
         })
     };
-    save_or_preview(root, timeout, dry_run, build)
+    save_or_preview(root, timeout, dry_run, build, verify)
 }
 
 pub fn revert(root: &Root, timeout: Duration, commit: &str, dry_run: bool) -> Result<Response> {
-    save_or_preview(root, timeout, dry_run, |db| {
-        let current = current_revision(db)?;
-        let target = commit;
-        let commit = get_record(db, "commit_id", target)?.unwrap_or_default();
-        let kind = commit["kind"].as_str().unwrap_or_default();
-        let job = if matches!(kind, scan_history::KIND | scan_history::BATCH_KIND) {
-            commit["result"]["jobId"].as_str()
-        } else if commit.is_null()
-            && db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM cli_jobs WHERE id=? AND kind=?)",
-                params![target, scan_history::KIND],
-                |row| row.get::<_, bool>(0),
-            )?
-        {
-            Some(target)
-        } else {
-            None
-        };
-        if let Some(job) = job {
-            return Ok(Plan {
-                base_revision: current,
-                root_id: instance_id(root)?,
-                expires_at: now()? + PLAN_DURATION,
-                kind: scan_history::REVERT_KIND.to_owned(),
-                confirm: true,
-                change: Change::Scan {
-                    scan: scan_history::Revert::prepare(root, db, job)?,
-                },
-            });
-        }
-        if commit.is_null() {
-            return Err(Error::not_found("The commit or scan task does not exist."));
-        }
-        if matches!(kind, "metadata.confirm" | "metadata.confirm-revert") {
-            return Ok(Plan {
-                base_revision: current,
-                root_id: instance_id(root)?,
-                expires_at: now()? + PLAN_DURATION,
-                kind: "metadata.confirm-revert".to_owned(),
-                confirm: false,
-                change: Change::Review {
-                    review: ReviewChange::reverse(db, &commit)?,
-                },
-            });
-        }
-        if matches!(kind, "metadata.correct" | "metadata.correct-revert") {
-            return Ok(Plan {
-                base_revision: current,
-                root_id: instance_id(root)?,
-                expires_at: now()? + PLAN_DURATION,
-                kind: "metadata.correct-revert".to_owned(),
-                confirm: false,
-                change: Change::Correction {
-                    correction: Box::new(Correction::reverse(db, &commit)?),
-                },
-            });
-        }
-        if matches!(kind, relation::KIND | relation::REVERT_KIND) {
-            return Ok(Plan {
-                base_revision: current,
-                root_id: instance_id(root)?,
-                expires_at: now()? + PLAN_DURATION,
-                kind: relation::REVERT_KIND.to_owned(),
-                confirm: false,
-                change: Change::Relations {
-                    relations: relation::Batch::reverse(db, &commit)?,
-                },
-            });
-        }
-        if matches!(
-            kind,
-            "favorite.update" | "favorite.revert" | "collection.update" | "collection.revert"
-        ) {
-            let organize = organize::Batch::reverse(db, &commit)?;
-            return Ok(Plan {
-                base_revision: current,
-                root_id: instance_id(root)?,
-                expires_at: now()? + PLAN_DURATION,
-                kind: if kind.starts_with("favorite.") {
-                    "favorite.revert"
-                } else {
-                    "collection.revert"
-                }
-                .to_owned(),
-                confirm: organize.deletes_collection(),
-                change: Change::Organize { organize },
-            });
-        }
-        if matches!(
-            kind,
-            "source.create" | "source.update" | "source.revert" | "root.update" | "root.revert"
-        ) {
-            let change = source_edit::reverse(root, db, &commit)?;
-            let kind = if change.is_source() {
-                "source.revert"
+    revert_checked(root, timeout, commit, dry_run, None)
+}
+
+pub(crate) fn revert_checked(
+    root: &Root,
+    timeout: Duration,
+    commit: &str,
+    dry_run: bool,
+    verify: PlanCheck<'_>,
+) -> Result<Response> {
+    save_or_preview(
+        root,
+        timeout,
+        dry_run,
+        |db| {
+            let current = current_revision(db)?;
+            let target = commit;
+            let commit = get_record(db, "commit_id", target)?.unwrap_or_default();
+            let kind = commit["kind"].as_str().unwrap_or_default();
+            let job = if matches!(kind, scan_history::KIND | scan_history::BATCH_KIND) {
+                commit["result"]["jobId"].as_str()
+            } else if commit.is_null()
+                && db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM cli_jobs WHERE id=? AND kind=?)",
+                    params![target, scan_history::KIND],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                Some(target)
             } else {
-                "root.revert"
+                None
             };
-            return Ok(Plan {
+            if let Some(job) = job {
+                return Ok(Plan {
+                    base_revision: current,
+                    root_id: instance_id(root)?,
+                    expires_at: now()? + PLAN_DURATION,
+                    kind: scan_history::REVERT_KIND.to_owned(),
+                    confirm: true,
+                    change: Change::Scan {
+                        scan: scan_history::Revert::prepare(root, db, job)?,
+                    },
+                });
+            }
+            if commit.is_null() {
+                return Err(Error::not_found("The commit or scan task does not exist."));
+            }
+            if matches!(kind, "metadata.confirm" | "metadata.confirm-revert") {
+                return Ok(Plan {
+                    base_revision: current,
+                    root_id: instance_id(root)?,
+                    expires_at: now()? + PLAN_DURATION,
+                    kind: "metadata.confirm-revert".to_owned(),
+                    confirm: false,
+                    change: Change::Review {
+                        review: ReviewChange::reverse(db, &commit)?,
+                    },
+                });
+            }
+            if matches!(kind, "metadata.correct" | "metadata.correct-revert") {
+                return Ok(Plan {
+                    base_revision: current,
+                    root_id: instance_id(root)?,
+                    expires_at: now()? + PLAN_DURATION,
+                    kind: "metadata.correct-revert".to_owned(),
+                    confirm: false,
+                    change: Change::Correction {
+                        correction: Box::new(Correction::reverse(db, &commit)?),
+                    },
+                });
+            }
+            if matches!(kind, relation::KIND | relation::REVERT_KIND) {
+                return Ok(Plan {
+                    base_revision: current,
+                    root_id: instance_id(root)?,
+                    expires_at: now()? + PLAN_DURATION,
+                    kind: relation::REVERT_KIND.to_owned(),
+                    confirm: false,
+                    change: Change::Relations {
+                        relations: relation::Batch::reverse(db, &commit)?,
+                    },
+                });
+            }
+            if matches!(
+                kind,
+                "favorite.update" | "favorite.revert" | "collection.update" | "collection.revert"
+            ) {
+                let organize = organize::Batch::reverse(db, &commit)?;
+                return Ok(Plan {
+                    base_revision: current,
+                    root_id: instance_id(root)?,
+                    expires_at: now()? + PLAN_DURATION,
+                    kind: if kind.starts_with("favorite.") {
+                        "favorite.revert"
+                    } else {
+                        "collection.revert"
+                    }
+                    .to_owned(),
+                    confirm: organize.deletes_collection(),
+                    change: Change::Organize { organize },
+                });
+            }
+            if matches!(
+                kind,
+                "source.create" | "source.update" | "source.revert" | "root.update" | "root.revert"
+            ) {
+                let change = source_edit::reverse(root, db, &commit)?;
+                let kind = if change.is_source() {
+                    "source.revert"
+                } else {
+                    "root.revert"
+                };
+                return Ok(Plan {
+                    base_revision: current,
+                    root_id: instance_id(root)?,
+                    expires_at: now()? + PLAN_DURATION,
+                    kind: kind.to_owned(),
+                    confirm: false,
+                    change: Change::Edit(change),
+                });
+            }
+            if !kind.starts_with("playlist.") && kind != "history.revert" {
+                return Err(Error::new(
+                    "UNSUPPORTED",
+                    2,
+                    "This commit has no supported semantic inverse.",
+                ));
+            }
+            let playlist_id = commit
+                .pointer("/result/playlistId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::integrity("The commit has no playlist ID."))?;
+            let parse = |field: &str| {
+                serde_json::from_value::<Option<Snapshot>>(commit[field].clone()).map_err(|_| {
+                    Error::integrity("A stored commit has an invalid playlist snapshot.")
+                })
+            };
+            let change = playlist::Change::reverse(
+                playlist_id.to_owned(),
+                parse("before")?,
+                parse("after")?,
+            );
+            change.verify(db)?;
+            Ok(Plan {
                 base_revision: current,
                 root_id: instance_id(root)?,
                 expires_at: now()? + PLAN_DURATION,
-                kind: kind.to_owned(),
-                confirm: false,
-                change: Change::Edit(change),
-            });
-        }
-        if !kind.starts_with("playlist.") && kind != "history.revert" {
-            return Err(Error::new(
-                "UNSUPPORTED",
-                2,
-                "This commit has no supported semantic inverse.",
-            ));
-        }
-        let playlist_id = commit
-            .pointer("/result/playlistId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| Error::integrity("The commit has no playlist ID."))?;
-        let parse = |field: &str| {
-            serde_json::from_value::<Option<Snapshot>>(commit[field].clone())
-                .map_err(|_| Error::integrity("A stored commit has an invalid playlist snapshot."))
-        };
-        let change =
-            playlist::Change::reverse(playlist_id.to_owned(), parse("before")?, parse("after")?);
-        change.verify(db)?;
-        Ok(Plan {
-            base_revision: current,
-            root_id: instance_id(root)?,
-            expires_at: now()? + PLAN_DURATION,
-            kind: "history.revert".to_owned(),
-            confirm: change.after.is_none(),
-            change: Change::Playlist(Box::new(change)),
-        })
-    })
+                kind: "history.revert".to_owned(),
+                confirm: change.after.is_none(),
+                change: Change::Playlist(Box::new(change)),
+            })
+        },
+        verify,
+    )
 }
 
 fn save_or_preview(
@@ -287,6 +320,7 @@ fn save_or_preview(
     timeout: Duration,
     dry_run: bool,
     build: impl FnOnce(&Connection) -> Result<Plan>,
+    verify: PlanCheck<'_>,
 ) -> Result<Response> {
     if dry_run {
         let mut db = root.catalog(timeout)?;
@@ -298,6 +332,9 @@ fn save_or_preview(
     // 预检先持有读快照，避免大扫描组在校验期间挡住 GUI 写入。
     let tx = db.transaction()?;
     let plan = build(&tx)?;
+    if let Some(verify) = verify {
+        verify(&plan_response(None, &plan, None, "validated"))?;
+    }
     let plan_id = request_id(None)?;
     let body = encode(&plan)?;
     let created = now()?;
@@ -347,6 +384,70 @@ pub fn plan(root: &Root, timeout: Duration, id: &str) -> Result<Response> {
     let mut result = plan_response(Some(id), &plan, Some(&digest(&body)), "planned");
     result.data["appliedRevision"] = json!(applied);
     Ok(result)
+}
+
+pub(crate) fn reviewed_mcp_plan(
+    root: &Root,
+    timeout: Duration,
+    id: &str,
+) -> Result<(Response, String)> {
+    let db = root.catalog(timeout)?;
+    let kind: Option<String> = db
+        .query_row("SELECT kind FROM cli_plans WHERE plan_id=?", [id], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    let Some(kind) = kind else {
+        return Err(Error::not_found("The plan does not exist."));
+    };
+    if !crate::mcp_write::supported_plan(&kind) {
+        return Err(crate::mcp_write::unsupported());
+    }
+    let (plan, body, applied) = load(&db, id)?;
+    if applied.is_some() || now()? >= plan.expires_at {
+        return Err(Error::new(
+            "CONFLICT",
+            4,
+            "This plan has expired or was already applied.",
+        ));
+    }
+    let matches_kind = match &plan.change {
+        Change::Playlist(_) => {
+            crate::mcp_write::supported_playlist(&kind) || kind == "history.revert"
+        }
+        Change::Review { .. } => matches!(
+            kind.as_str(),
+            "metadata.confirm" | "metadata.confirm-revert"
+        ),
+        Change::Correction { .. } => matches!(
+            kind.as_str(),
+            "metadata.correct" | "metadata.correct-revert"
+        ),
+        Change::Relations { .. } => matches!(kind.as_str(), "relation.update" | "relation.revert"),
+        Change::Organize { .. } => matches!(
+            kind.as_str(),
+            "favorite.update" | "favorite.revert" | "collection.update" | "collection.revert"
+        ),
+        Change::Scan { .. } => kind == "library.scan.revert",
+        Change::Edit(change) if change.is_source() => matches!(
+            kind.as_str(),
+            "source.create" | "source.update" | "source.revert"
+        ),
+        Change::Edit(_) => matches!(kind.as_str(), "root.update" | "root.revert"),
+    };
+    if !matches_kind || plan.kind != kind {
+        return Err(Error::integrity("The stored plan does not match its kind."));
+    }
+    if plan.root_id != instance_id(root)? {
+        return Err(Error::new(
+            "CONFLICT",
+            4,
+            "The plan belongs to a different data root.",
+        ));
+    }
+    verify_revision(&db, plan.base_revision)?;
+    let hash = digest(&body);
+    Ok((plan_response(Some(id), &plan, Some(&hash), "planned"), hash))
 }
 
 pub fn apply(

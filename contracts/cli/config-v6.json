@@ -6,6 +6,7 @@
   "activeProfileId": "",
   "credentialStorageMode": "windowsCredential",
   "language": "zh-CN",
+  "mcp": { "autonomyLevel": "balanced" },
   "serverUrl": "",
   "username": "",
   "password": "",

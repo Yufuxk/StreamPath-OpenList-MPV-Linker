@@ -52,6 +52,8 @@
 
 [StreamPath CLI](docs/cli/README.md) 提供本地和 WebDAV 影视库管理命令。使用 `spc playlist list --output table` 查看终端表格，或用 `--json` 把结果交给脚本。
 
+StreamPath MCP 供支持本地 stdio 的 AI 客户端查询影视库和整理片单。在客户端指定 `streampath-mcp.exe` 的绝对路径，保留同包的 CLI 和 DLL，首次调用 `get_context` 核对数据根。随包的 `mcp/README.md` 提供配置和授权说明。
+
 「设置 → 通用 → 窗口行为」可开启托盘模式。保存后，点击标题栏或任务栏缩略图的叉号会将窗口收进 Windows 托盘，影视库定时扫描继续运行。双击托盘图标可恢复窗口。右键菜单提供普通扫描、全速扫描、设置和退出。普通扫描在后台执行，全速扫描会打开主窗口确认，任务运行时托盘菜单的「设置」不可用。
 
 ## 快速开始

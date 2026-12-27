@@ -8,6 +8,7 @@ import '../../core/utils/file_sort.dart';
 import '../../data/models/appearance_config.dart';
 import '../../data/models/accent_color_preset.dart';
 import '../../data/models/app_language.dart';
+import '../../data/models/mcp_autonomy_level.dart';
 import '../../data/models/media_library_config.dart';
 import '../../data/models/openlist_index_config.dart';
 import '../../data/models/openlist_recovery_config.dart';
@@ -133,6 +134,7 @@ class SettingsConfigDraft {
   DirectoryMemoryMode directoryMemoryMode = DirectoryMemoryMode.temporary;
   bool trayModeEnabled = false;
   AppLanguage language = AppLanguage.simplifiedChinese;
+  McpAutonomyLevel? mcpAutonomyLevel = McpAutonomyLevel.balanced;
 
   void loadFrom({
     required StreamPathConfig fullConfig,
@@ -257,6 +259,7 @@ class SettingsConfigDraft {
     directoryMemoryMode = fullConfig.appearance.directoryMemoryMode;
     trayModeEnabled = fullConfig.appearance.trayModeEnabled;
     language = fullConfig.language;
+    mcpAutonomyLevel = fullConfig.mcpAutonomyLevel;
     directoryFreshnessController.text = expirationConfig
         .directoryFreshnessMinutes
         .toString();

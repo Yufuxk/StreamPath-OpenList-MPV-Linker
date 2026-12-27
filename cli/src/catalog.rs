@@ -537,13 +537,11 @@ pub fn roots(
     page.finish(values, "id", ROOT_COLUMNS)
 }
 
-pub fn works(
+pub(crate) fn works(
     root: &Root,
     timeout: Duration,
     text: Option<&str>,
-    source: Option<&str>,
-    root_id: Option<i64>,
-    args: &PageArgs,
+    filter: &crate::WorkFilter,
 ) -> Result<Response> {
     let mut db = root.catalog(timeout)?;
     let db = db.transaction()?;
@@ -552,28 +550,55 @@ pub fn works(
     } else {
         "library list"
     };
-    let page = Page::start(
-        root,
-        &db,
-        query_name,
-        json!({"sourceId":source,"rootId":root_id,"text":text}),
-        args,
-    )?;
+    let source = filter.library.source.as_deref();
+    let root_id = filter.library.root;
+    let mut scope = json!({"sourceId":source,"rootId":root_id,"text":text});
+    if let Some(kind) = &filter.kind {
+        scope["kind"] = json!(kind);
+    }
+    if let Some(year) = filter.year {
+        scope["year"] = json!(year);
+    }
+    let page = Page::start(root, &db, query_name, scope, &filter.library.page)?;
+    let available = format!(
+        "r.work_id=w.id AND r.availability='present' AND {ROOT_ENABLED}
+         AND (?3 IS NULL OR c.source_id=?3) AND (?4 IS NULL OR c.id=?4)"
+    );
     let mut query = db.prepare(&format!(
-        "SELECT w.id,w.identity_key,w.media_type,w.title,w.original_title,w.year,w.metadata_origin
+        "SELECT w.id,w.identity_key,w.media_type,w.title,w.original_title,w.year,w.metadata_origin,
+         CASE WHEN ?8 THEN (SELECT json_group_array(json_object('sourceId',source_id,'rootId',id))
+           FROM (SELECT DISTINCT c.source_id,c.id FROM resources r JOIN catalog_roots c ON c.id=r.root_id
+                 WHERE {available} ORDER BY c.source_id,c.id)) END
          FROM works w WHERE w.id>?1 AND (?2 IS NULL OR instr(lower(w.title),lower(?2))>0
             OR instr(lower(w.original_title),lower(?2))>0)
+         AND (?6 IS NULL OR w.media_type=?6) AND (?7 IS NULL OR w.year=?7)
          AND EXISTS(SELECT 1 FROM resources r JOIN catalog_roots c ON c.id=r.root_id
-           WHERE r.work_id=w.id AND r.availability='present' AND {ROOT_ENABLED}
-             AND (?3 IS NULL OR c.source_id=?3) AND (?4 IS NULL OR c.id=?4))
+           WHERE {available})
          ORDER BY w.id LIMIT ?5",
     ))?;
     let values = query
         .query_map(
-            params![page.after_id()?, text, source, root_id, page.limit()],
-            work_record,
+            params![
+                page.after_id()?,
+                text,
+                source,
+                root_id,
+                page.limit(),
+                filter.kind,
+                filter.year,
+                filter.include_sources
+            ],
+            |row| Ok((work_record(row)?, row.get::<_, Option<String>>(7)?)),
         )?
-        .collect::<rusqlite::Result<_>>()?;
+        .map(|row| {
+            let (mut work, locations) = row?;
+            if let Some(locations) = locations {
+                work["locations"] = serde_json::from_str(&locations)
+                    .map_err(|_| Error::integrity("A work has invalid source locations."))?;
+            }
+            Ok(work)
+        })
+        .collect::<Result<Vec<_>>>()?;
     page.finish(values, "id", WORK_COLUMNS)
 }
 
@@ -673,6 +698,18 @@ pub fn export(
     root_id: Option<i64>,
     file: &Path,
 ) -> Result<Response> {
+    let (response, bytes) = prepare_export(root, timeout, source, root_id, file)?;
+    create_file(file, &bytes)?;
+    Ok(response)
+}
+
+pub(crate) fn prepare_export(
+    root: &Root,
+    timeout: Duration,
+    source: Option<&str>,
+    root_id: Option<i64>,
+    file: &Path,
+) -> Result<(Response, Vec<u8>)> {
     let mut db = root.catalog(timeout)?;
     let db = db.transaction()?;
     let head = revision(&db)?;
@@ -701,21 +738,22 @@ pub fn export(
     let mut bytes = serde_json::to_vec(&json!({"schemaVersion":1,"revision":head,"sourceId":source,"rootId":root_id,"items":items}))
         .map_err(|_| Error::integrity("The catalog inventory could not be encoded."))?;
     bytes.push(b'\n');
-    create_file(file, &bytes)?;
-    Ok(Response {
-        revision: head,
-        ..Response::item(json!({"file":shown_path(file),"itemCount":count}))
-    })
+    Ok((
+        Response {
+            revision: head,
+            ..Response::item(json!({"file":shown_path(file),"itemCount":count}))
+        },
+        bytes,
+    ))
 }
 
-pub fn resources(
+pub(crate) fn resources(
     root: &Root,
     timeout: Duration,
     identity: Option<&str>,
-    source: Option<&str>,
-    root_id: Option<i64>,
+    filter: &crate::LibraryFilter,
     pending: bool,
-    args: &PageArgs,
+    episodes: &crate::EpisodeFilter,
 ) -> Result<Response> {
     let mut db = root.catalog(timeout)?;
     let db = db.transaction()?;
@@ -729,6 +767,15 @@ pub fn resources(
             return Err(Error::not_found("The work does not exist."));
         }
     }
+    let source = filter.source.as_deref();
+    let root_id = filter.root;
+    let mut scope = json!({"identity":identity,"sourceId":source,"rootId":root_id});
+    if let Some(season) = episodes.season {
+        scope["season"] = json!(season);
+    }
+    if let Some(episode) = episodes.episode {
+        scope["episode"] = json!(episode);
+    }
     let page = Page::start(
         root,
         &db,
@@ -737,27 +784,31 @@ pub fn resources(
         } else {
             "resource list"
         },
-        json!({"identity":identity,"sourceId":source,"rootId":root_id}),
-        args,
+        scope,
+        &filter.page,
     )?;
     let mut query = db.prepare(&format!(
         "SELECT r.id,r.root_id,c.source_id,r.name,r.relative_path,r.media_kind,r.availability,
-            w.identity_key,r.season_number,r.episode_number,r.binding_origin,r.review_required
+            w.identity_key,r.season_number,r.episode_number,r.binding_origin,r.review_required,
+            r.extra_status,r.extra_kind,CASE WHEN NOT ({ROOT_ENABLED}) THEN 'disabled' ELSE r.availability END
          FROM resources r JOIN catalog_roots c ON c.id=r.root_id LEFT JOIN works w ON w.id=r.work_id
          WHERE r.id>?1 AND (?2 IS NULL OR w.identity_key=?2) AND (?3 IS NULL OR c.source_id=?3)
            AND (?4 IS NULL OR c.id=?4)
+           AND (?7 IS NULL OR r.season_number=?7) AND (?8 IS NULL OR r.episode_number=?8)
            AND (?5=0 OR ({ROOT_ENABLED} AND r.availability='present' AND
               (r.work_id IS NULL OR r.review_required=1 OR
                (COALESCE(w.media_type,c.media_type)='tv' AND r.season_number IS NULL))))
          ORDER BY r.id LIMIT ?6",
     ))?;
-    let values = query.query_map(params![page.after_id()?,identity,source,root_id,pending,page.limit()], |row| {
+    let values = query.query_map(params![page.after_id()?,identity,source,root_id,pending,page.limit(),episodes.season,episodes.episode], |row| {
         Ok(json!({
             "id":row.get::<_,i64>(0)?,"rootId":row.get::<_,i64>(1)?,"sourceId":row.get::<_,String>(2)?,
             "name":row.get::<_,String>(3)?,"path":row.get::<_,String>(4)?,"kind":row.get::<_,String>(5)?,
             "availability":row.get::<_,String>(6)?,"workIdentity":row.get::<_,Option<String>>(7)?,
             "season":row.get::<_,Option<i64>>(8)?,"episode":row.get::<_,Option<i64>>(9)?,
             "bindingOrigin":row.get::<_,String>(10)?,"reviewRequired":row.get::<_,bool>(11)?,
+            "extraStatus":row.get::<_,String>(12)?,"extraKind":row.get::<_,Option<String>>(13)?,
+            "catalogAvailability":row.get::<_,String>(14)?,
         }))
     })?.collect::<rusqlite::Result<_>>()?;
     page.finish(values, "id", RESOURCE_COLUMNS)

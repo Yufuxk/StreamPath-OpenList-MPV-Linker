@@ -10,6 +10,7 @@ import 'package:streampath/data/models/appearance_config.dart';
 import 'package:streampath/data/models/app_language.dart';
 import 'package:streampath/data/models/connection_config.dart';
 import 'package:streampath/data/models/media_library_config.dart';
+import 'package:streampath/data/models/mcp_autonomy_level.dart';
 import 'package:streampath/data/models/openlist_recovery_config.dart';
 import 'package:streampath/data/models/openlist_index_config.dart';
 import 'package:streampath/data/models/player_config.dart';
@@ -32,6 +33,45 @@ void main() {
   );
 
   group('StreamPathConfig 模型', () {
+    test('MCP 权限在旧版缺项时默认分级，保留有效值与无效配置', () {
+      final defaults = StreamPathConfig.defaults();
+      expect(defaults.mcpAutonomyLevel, McpAutonomyLevel.balanced);
+      for (final level in McpAutonomyLevel.values) {
+        final raw = {
+          ...defaults.toJson(),
+          'mcp': {'autonomyLevel': level.configValue, 'reserved': 'keep'},
+        };
+        final config = StreamPathConfig.fromJson(raw);
+        expect(config.mcpAutonomyLevel, level);
+        expect(
+          config.copyWithParts().withLocalRoots([]).toJson()['mcp'],
+          raw['mcp'],
+        );
+      }
+      for (final invalid in [
+        null,
+        11,
+        {'autonomyLevel': null},
+        {'autonomyLevel': 'invalid'},
+      ]) {
+        final config = StreamPathConfig.fromJson({
+          ...defaults.toJson(),
+          'mcp': invalid,
+        });
+        expect(config.mcpAutonomyLevel, isNull);
+        expect(config.copyWithParts().toJson()['mcp'], invalid);
+        final repaired = config.copyWithGlobalSettings(
+          player: config.toPlayerConfig(),
+          appearance: config.appearance,
+          mediaLibrary: config.mediaLibrary,
+          mcpAutonomyLevel: McpAutonomyLevel.confirmAllWrites,
+        );
+        expect(repaired.toJson()['mcp'], {
+          'autonomyLevel': 'confirm-all-writes',
+        });
+      }
+    });
+
     test('默认配置与组合转换', () {
       final def = StreamPathConfig.defaults();
       expect(def.playerExecutable, 'mpv');

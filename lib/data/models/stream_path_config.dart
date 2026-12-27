@@ -2,6 +2,7 @@ import '../../core/utils/extension_filter.dart';
 import '../../core/utils/file_sort.dart';
 import '../../core/constants.dart';
 import 'app_language.dart';
+import 'mcp_autonomy_level.dart';
 import 'appearance_config.dart';
 import 'connection_config.dart';
 import 'local_root_config.dart';
@@ -67,6 +68,7 @@ class StreamPathConfig {
     this.activeProfileId = '',
     this.credentialStorageMode = CredentialStorageMode.windowsCredential,
     this.language = AppLanguage.simplifiedChinese,
+    this.mcpConfig = const <String, Object?>{},
     this.serverUrl = '',
     this.username = '',
     this.password = '',
@@ -140,6 +142,9 @@ class StreamPathConfig {
   final String activeProfileId;
   final CredentialStorageMode credentialStorageMode;
   final AppLanguage language;
+  final Object? mcpConfig;
+  McpAutonomyLevel? get mcpAutonomyLevel =>
+      McpAutonomyLevel.fromConfig(mcpConfig);
   final String serverUrl;
   final String username;
   final String password;
@@ -292,6 +297,7 @@ class StreamPathConfig {
     CredentialStorageMode credentialStorageMode =
         CredentialStorageMode.windowsCredential,
     AppLanguage language = AppLanguage.simplifiedChinese,
+    Object? mcpConfig = const <String, Object?>{},
   }) {
     return StreamPathConfig(
       serverUrl: connection.baseUrl,
@@ -344,6 +350,7 @@ class StreamPathConfig {
       activeProfileId: activeProfileId,
       credentialStorageMode: credentialStorageMode,
       language: language,
+      mcpConfig: mcpConfig,
     );
   }
 
@@ -382,6 +389,7 @@ class StreamPathConfig {
       activeProfileId: activeProfileId,
       credentialStorageMode: credentialStorageMode,
       language: language,
+      mcpConfig: mcpConfig,
     );
   }
 
@@ -478,6 +486,7 @@ class StreamPathConfig {
     required AppearanceConfig appearance,
     required MediaLibraryConfig mediaLibrary,
     AppLanguage? language,
+    McpAutonomyLevel? mcpAutonomyLevel,
   }) => StreamPathConfig(
     schemaVersion: currentSchemaVersion,
     profiles: profiles,
@@ -487,6 +496,12 @@ class StreamPathConfig {
     activeProfileId: activeProfileId,
     credentialStorageMode: credentialStorageMode,
     language: language ?? this.language,
+    mcpConfig: mcpAutonomyLevel == null
+        ? mcpConfig
+        : <String, Object?>{
+            if (mcpConfig case final Map<String, Object?> fields) ...fields,
+            'autonomyLevel': mcpAutonomyLevel.configValue,
+          },
     serverUrl: serverUrl,
     username: username,
     password: password,
@@ -549,6 +564,7 @@ class StreamPathConfig {
     activeProfileId: nextActiveId,
     credentialStorageMode: credentialStorageMode ?? this.credentialStorageMode,
     language: language,
+    mcpConfig: mcpConfig,
     serverUrl: nextActive?.serverUrl ?? '',
     username: nextActive?.username ?? '',
     password: nextActive?.password ?? '',
@@ -607,6 +623,7 @@ class StreamPathConfig {
     'activeProfileId': activeProfileId,
     'credentialStorageMode': credentialStorageMode.jsonValue,
     'language': language.configValue,
+    if (mcpConfig is! Map || (mcpConfig as Map).isNotEmpty) 'mcp': mcpConfig,
     'serverUrl': serverUrl,
     'username': username,
     'password': password,
@@ -712,6 +729,9 @@ class StreamPathConfig {
         json['credentialStorageMode'],
       ),
       language: AppLanguage.fromJson(json['language']),
+      mcpConfig: json.containsKey('mcp')
+          ? json['mcp']
+          : const <String, Object?>{},
       serverUrl:
           selectedProfile?.serverUrl ?? (json['serverUrl'] as String?) ?? '',
       username:
@@ -828,6 +848,7 @@ class StreamPathConfig {
         activeProfileId: activeProfileId,
         credentialStorageMode: credentialStorageMode,
         language: language,
+        mcpConfig: mcpConfig,
         serverUrl: serverUrl,
         username: username,
         password: password,

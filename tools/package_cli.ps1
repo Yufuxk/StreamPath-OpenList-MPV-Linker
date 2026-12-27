@@ -6,6 +6,8 @@
     [switch]$PromptForVersion,
     [switch]$ZipOnly,
     [switch]$SkipAnalyze,
+    [switch]$IncludeMcp,
+    [string]$McpCargoTargetDirectory,
     [switch]$PassThru
 )
 
@@ -191,7 +193,13 @@ try {
             throw "The packaged CLI failed the version check: $Name"
         }
     }
-    $Zip = Join-Path $OutputDirectory "StreamPath.CLI.$Version.windows-x64.zip"
+    if ($IncludeMcp) {
+        . (Join-Path $PSScriptRoot 'mcp_release.ps1')
+        $McpVersion = Add-StreamPathMcpPayload -ProjectRoot $ProjectRoot -Payload $Payload -CliVersion $Version -CargoTargetDirectory $McpCargoTargetDirectory -SkipAnalyze:$SkipAnalyze
+        $Zip = Join-Path $OutputDirectory "StreamPath.MCP.$McpVersion.windows-x64.zip"
+    } else {
+        $Zip = Join-Path $OutputDirectory "StreamPath.CLI.$Version.windows-x64.zip"
+    }
     # 将许可文件的暂存副本限制在 ZIP 日期范围内。
     Get-ChildItem -LiteralPath $Payload -Recurse -File | ForEach-Object {
         if ($_.LastWriteTime.Year -lt 1980 -or $_.LastWriteTime.Year -gt 2107) {
@@ -201,7 +209,7 @@ try {
     Compress-Archive -Path (Join-Path $Payload '*') -DestinationPath $Zip
     $Hash = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash.ToLowerInvariant()
     "$Hash  $([IO.Path]::GetFileName($Zip))" | Set-Content -LiteralPath "$Zip.sha256" -Encoding ascii
-    Write-Host "CLI package: $Zip"
+    Write-Host "Package: $Zip"
 } finally {
     if ($ZipOnly) {
         Remove-Item -LiteralPath $Payload -Recurse -Force

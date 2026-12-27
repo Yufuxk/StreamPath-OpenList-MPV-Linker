@@ -1440,6 +1440,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\package_setup.ps1
 `-Compiler` 指定 `ISCC.exe`。统一入口先生成独立 CLI ZIP，并复用其中的文件生成桌面便携包。用 `-CliVersion`、`-CliOutputDirectory` 指定 CLI 版本及新建输出目录，
 以 `-SkipAnalyze` 和 `-SkipCliAnalyze` 分别跳过 GUI 和 CLI 分析。直接运行 `package_cli.ps1 -OutputDirectory <目录>`
 还会保留 `payload` 目录，可用于 `package_setup.ps1 -CliPayloadDirectory`。
+
+使用 `package_cli.ps1 -IncludeMcp` 生成 Windows x64 独立 MCP ZIP，或使用 `package.ps1 -IncludeMcp` 将同一套程序并入桌面便携包。安装器从 `-CliPayloadDirectory` 中识别 MCP。MCP 可执行文件、CLI 双入口和桥接 DLL 位于程序根目录，`mcp/` 存放客户端配置、使用说明、依赖清单、许可证与 SBOM。便携 ZIP 和安装版的程序更新清单同时记录这些文件。
+
+同次发行可使用 `package.ps1 -PrebuiltCliArchive` 复用已验证的独立包 ZIP，并将该包的 `payload` 用作安装器输入。这样独立包、便携包和安装器的 MCP、CLI 与共享 DLL 可按 SHA-256 逐项比对。
+使用 `-UseExistingGuiBuild` 复用已构建的桌面 Release 时，脚本核对版本、构建号和程序文件清单。
+
+MCP `1.0.0` 使用本地 stdio，配对 CLI `1.2.0`／API `1`，通过绝对路径调用同目录 CLI。线上写入提交给占用同一数据根的 GUI。离线独占须明确选择并确认。MCP 不占用长期数据根锁，不参与播放队列、MPV IPC 或续播状态写入。三档自主权限由用户在 GUI 或直接 CLI 设置，客户端确认或独立 Windows 窗口按同一操作摘要请求授权。
 根 `analysis_options.yaml` 将 `build/**` 构建产物排除在静态分析之外，当前源码、正式测试和工具仍接受检查。
 测试由开发者单独执行 `flutter test --no-pub`；构建与打包入口保留 `-SkipTest` 以兼容旧命令，该参数不影响当前流程。
 共用更新清单的 GUI 便携包和安装包须使用一致的版本显示、构建号与日期。发布时把资产和生成的
@@ -1447,6 +1454,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\package_setup.ps1
 开发构建的 `streampath-release.json` 是程序文件清单，不能替代上传的 `StreamPath.release.json`。
 
 旧版更新助手的程序路径清单没有 CLI 双入口和 `cli/`。首次迁移到附带 CLI 的便携包时，手动替换程序文件并保留原有 `stream_path_data/`。新版本的更新助手按程序清单校验和替换配套 CLI 文件。
+
+旧版更新助手的程序路径清单没有 `streampath-mcp.exe` 与 `mcp/`。首次迁移到附带 MCP 的便携包时，解压并替换程序文件，保留数据目录。安装版运行新版 Setup 覆盖安装。含 MCP 版本的更新助手按程序清单校验和替换 MCP 文件。
 
 安装器采用稳定 AppId、`PrivilegesRequired=lowest` 和当前用户卸载注册信息，默认路径为
 `%LOCALAPPDATA%\Programs\StreamPath`；开始菜单、可选桌面入口和安装向导提供四语言。

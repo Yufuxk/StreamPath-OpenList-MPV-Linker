@@ -62,6 +62,16 @@ pub fn read_draft(file: &Path) -> Result<Vec<u8>> {
 }
 
 pub fn make(root: &Root, timeout: Duration, bytes: &[u8], dry_run: bool) -> Result<Response> {
+    make_checked(root, timeout, bytes, dry_run, None)
+}
+
+pub(crate) fn make_checked(
+    root: &Root,
+    timeout: Duration,
+    bytes: &[u8],
+    dry_run: bool,
+    verify: crate::history::PlanCheck<'_>,
+) -> Result<Response> {
     if bytes.len() > 65536 {
         return Err(Error::invalid(
             "file",
@@ -82,7 +92,7 @@ pub fn make(root: &Root, timeout: Duration, bytes: &[u8], dry_run: bool) -> Resu
             "This command accepts config.update plans in schema version 1.",
         ));
     }
-    prepare(root, timeout, dry_run, |db, config| {
+    prepare(root, timeout, dry_run, verify, |db, config| {
         let head = revision(db)?
             .ok_or_else(|| Error::new("ADOPTION_REQUIRED", 8, "This root has no CLI revision."))?;
         if head != draft.base_revision {
@@ -113,6 +123,16 @@ pub fn revert(
     commit: &str,
     dry_run: bool,
 ) -> Result<Option<Response>> {
+    revert_checked(root, timeout, commit, dry_run, None)
+}
+
+pub(crate) fn revert_checked(
+    root: &Root,
+    timeout: Duration,
+    commit: &str,
+    dry_run: bool,
+    verify: crate::history::PlanCheck<'_>,
+) -> Result<Option<Response>> {
     let read = root.catalog(timeout)?;
     if revision(&read)?.is_none() {
         return Ok(None);
@@ -127,7 +147,7 @@ pub fn revert(
     if !matches!(expected.as_deref(), Some("config.update" | "config.revert")) {
         return Ok(None);
     }
-    let response = prepare(root, timeout, dry_run, |db, config| {
+    let response = prepare(root, timeout, dry_run, verify, |db, config| {
         let (before, after): (String, String) = db.query_row(
             "SELECT before_json,after_json FROM cli_commits WHERE commit_id=?",
             [commit],
@@ -161,9 +181,28 @@ pub fn get(root: &Root, timeout: Duration, id: &str) -> Result<Option<Response>>
 }
 
 pub fn apply(root: &Root, timeout: Duration, id: &str, request: &str) -> Result<Option<Response>> {
+    apply_checked(root, timeout, id, request, false)
+}
+
+pub(crate) fn apply_checked(
+    root: &Root,
+    timeout: Duration,
+    id: &str,
+    request: &str,
+    guarded: bool,
+) -> Result<Option<Response>> {
     let Some((plan, _)) = load(root, timeout, id)? else {
         return Ok(None);
     };
+    if guarded
+        && plan
+            .before
+            .iter()
+            .chain(&plan.after)
+            .any(|change| change.key == "mcp.autonomyLevel")
+    {
+        return Err(crate::mcp_write::unsupported());
+    }
     let descriptor = json!({"planId":id,"changes":plan.after});
     let result = config_tx::edit_with_plan(
         root,
@@ -217,6 +256,7 @@ fn prepare(
     root: &Root,
     timeout: Duration,
     dry_run: bool,
+    verify: crate::history::PlanCheck<'_>,
     make: impl FnOnce(&Connection, &Value) -> Result<Proposal>,
 ) -> Result<Response> {
     if dry_run {
@@ -232,6 +272,9 @@ fn prepare(
     let config = root.read_config()?;
     let plan = make(&tx, &config)?;
     validate(&config, &plan.after)?;
+    if let Some(verify) = verify {
+        verify(&describe(&plan, None, None, "validated"))?;
+    }
     let id = request_id(None)?;
     let raw = serde_json::to_string(&plan)
         .map_err(|_| Error::integrity("Could not encode the settings plan."))?;
@@ -315,6 +358,14 @@ fn apply_fields(config: &mut Value, changes: &[Change]) -> Result<()> {
             "enum" if matches!(change.value.as_str(), Some("zh-CN" | "zh-TW" | "ja" | "en")) => {
                 change.value.clone()
             }
+            "mcp_autonomy"
+                if matches!(
+                    change.value.as_str(),
+                    Some("balanced" | "confirm-all-writes" | "high")
+                ) =>
+            {
+                change.value.clone()
+            }
             "boolean" if change.value.is_boolean() => change.value.clone(),
             "font"
                 if change.value.is_null()
@@ -347,7 +398,9 @@ fn apply_fields(config: &mut Value, changes: &[Change]) -> Result<()> {
         match parts.as_slice() {
             [field] => config[*field] = value,
             [group, field] => {
-                if config.get(*group).is_none() {
+                if config.get(*group).is_none()
+                    || (setting.kind == "mcp_autonomy" && !config[*group].is_object())
+                {
                     config[*group] = json!({});
                 }
                 let fields = config[*group]

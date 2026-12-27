@@ -109,6 +109,13 @@ pub enum Action {
         plan: String,
         confirm: Option<String>,
     },
+    McpWrite {
+        invocation: crate::mcp_contract::Invocation,
+    },
+    McpCredential {
+        invocation: crate::mcp_contract::Invocation,
+        sealed: String,
+    },
     Revert {
         commit: String,
     },
@@ -187,14 +194,20 @@ pub fn forward(
         Err(pipe_error) => return Err(pipe_error.into()),
     };
     let action = action()?;
-    let applying = matches!(
-        action,
-        Action::Apply { .. }
-            | Action::AddSource { .. }
-            | Action::AddRoot { .. }
-            | Action::SetSecret { .. }
-    );
-    let starting_task = matches!(action, Action::RunTask { .. });
+    let starting_task = matches!(action, Action::RunTask { .. })
+        || matches!(
+            &action, Action::McpWrite { invocation } if invocation.proposal.operation.is_task()
+        );
+    let applying = !starting_task
+        && matches!(
+            action,
+            Action::Apply { .. }
+                | Action::McpWrite { .. }
+                | Action::McpCredential { .. }
+                | Action::AddSource { .. }
+                | Action::AddRoot { .. }
+                | Action::SetSecret { .. }
+        );
     let creating_backup = matches!(action, Action::Backup { .. } | Action::Checkpoint { .. });
     let unknown = || {
         if applying {
@@ -283,7 +296,12 @@ fn handle(root: &Root, request: Request) -> Reply {
             _ => None,
         };
         let config_change = match &request.action {
-            Action::AddSource { .. } | Action::SetSecret { .. } => true,
+            Action::AddSource { .. } | Action::SetSecret { .. } | Action::McpCredential { .. } => {
+                true
+            }
+            Action::McpWrite { invocation } => {
+                crate::mcp_write::syncs_config(root, timeout, invocation)?
+            }
             Action::Apply { plan, .. } => {
                 matches!(
                     edit_kind.as_deref(),
@@ -292,16 +310,22 @@ fn handle(root: &Root, request: Request) -> Reply {
             }
             _ => false,
         };
-        let _guard = if config_change
-            || edit_kind.is_some()
-            || matches!(
-                request.action,
-                Action::ConfigPlan { .. }
-                    | Action::AddRoot { .. }
-                    | Action::Revert { .. }
-                    | Action::SourcePlan { .. }
-                    | Action::RootPlan { .. }
-            ) {
+        let guarded_snapshot = matches!(&request.action, Action::McpWrite { invocation }
+            if matches!(invocation.proposal.operation, crate::mcp_contract::Operation::Manage { command:
+                crate::mcp_contract::administration::Administration::CreateBackup { .. } |
+                crate::mcp_contract::administration::Administration::Checkpoint { .. } }));
+        let _guard = if !guarded_snapshot
+            && (config_change
+                || edit_kind.is_some()
+                || matches!(
+                    request.action,
+                    Action::ConfigPlan { .. }
+                        | Action::AddRoot { .. }
+                        | Action::Revert { .. }
+                        | Action::SourcePlan { .. }
+                        | Action::RootPlan { .. }
+                        | Action::McpWrite { .. }
+                )) {
             Some(config_guard()?)
         } else {
             None
@@ -354,6 +378,16 @@ fn handle(root: &Root, request: Request) -> Reply {
                 let plan = request_id(Some(&plan))?;
                 crate::apply_plan(root, timeout, &plan, confirm.as_deref(), &id, false)?
             }
+            Action::McpWrite { invocation } => crate::mcp_write::execute(
+                root,
+                timeout,
+                &id,
+                invocation,
+                crate::mcp_policy::Route::OnlineOnly,
+            )?,
+            Action::McpCredential { invocation, sealed } => {
+                crate::mcp_admin::credential_online(root, timeout, &id, &invocation, &sealed)?
+            }
             Action::Revert { commit } => {
                 let commit = request_id(Some(&commit))?;
                 crate::revert_plan(root, timeout, &commit, false)?
@@ -384,7 +418,12 @@ fn handle(root: &Root, request: Request) -> Reply {
     }
 }
 
-fn start_task(work: task::Work, timeout: Duration, id: &str, resume: bool) -> Result<Response> {
+pub(crate) fn start_task(
+    work: task::Work,
+    timeout: Duration,
+    id: &str,
+    resume: bool,
+) -> Result<Response> {
     if TASK_BUSY.swap(true, Ordering::AcqRel) {
         return Err(Error::busy("A CLI task is already running in the GUI."));
     }

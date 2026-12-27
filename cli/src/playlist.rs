@@ -441,6 +441,17 @@ const RESOURCE_COLUMNS: &str =
      WHERE r.availability='present'";
 
 pub fn export(root: &Root, timeout: Duration, id: &str, output: &Path) -> Result<Response> {
+    let (response, contents) = prepare_export(root, timeout, id, output)?;
+    create_file(output, &contents)?;
+    Ok(response)
+}
+
+pub(crate) fn prepare_export(
+    root: &Root,
+    timeout: Duration,
+    id: &str,
+    output: &Path,
+) -> Result<(Response, Vec<u8>)> {
     let mut db = root.catalog(timeout)?;
     let tx = db.transaction()?;
     let head = revision(&tx)?.ok_or_else(|| {
@@ -487,13 +498,15 @@ pub fn export(root: &Root, timeout: Duration, id: &str, output: &Path) -> Result
         ));
     }
     tx.commit()?;
-    create_file(output, &contents)?;
-    Ok(Response {
-        revision: Some(head),
-        ..Response::item(
-            json!({"playlistId":id,"file":shown_path(output),"itemCount":items.len(),"followsFutureEpisodes":false}),
-        )
-    })
+    Ok((
+        Response {
+            revision: Some(head),
+            ..Response::item(
+                json!({"playlistId":id,"file":shown_path(output),"itemCount":items.len(),"followsFutureEpisodes":false}),
+            )
+        },
+        contents,
+    ))
 }
 
 fn export_item(db: &Connection, source: &str, item: &Item) -> Result<Value> {

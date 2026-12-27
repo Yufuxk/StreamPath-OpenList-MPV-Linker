@@ -31,6 +31,27 @@ pub fn run(command: App, timeout: Duration) -> Result<Response> {
     }
 }
 
+pub(crate) fn mcp_desktop(
+    root: &crate::store::Root,
+    executable: &std::path::Path,
+    action: crate::mcp_contract::administration::DesktopAction,
+    pid: Option<u32>,
+    timeout: Duration,
+    execute: bool,
+) -> Result<Response> {
+    #[cfg(windows)]
+    return windows::mcp_desktop(root, executable, action, pid, timeout, execute);
+    #[cfg(not(windows))]
+    {
+        let _ = (root, executable, action, pid, timeout, execute);
+        Err(crate::protocol::Error::new(
+            "UNSUPPORTED",
+            2,
+            "Desktop process control requires Windows.",
+        ))
+    }
+}
+
 #[cfg(windows)]
 mod windows {
     use std::{
@@ -68,7 +89,9 @@ mod windows {
     use crate::{
         App,
         gui_pipe::user_sid,
+        mcp_contract::administration::DesktopAction,
         protocol::{Error, Response, Result},
+        store::{Root, shown_path},
     };
 
     const DESKTOP_EXE: &str = "streampath.exe";
@@ -122,7 +145,7 @@ mod windows {
             }
             close(&active, deadline)?;
             if restart {
-                return launch(&active.exe);
+                return launch(&active.exe, false);
             }
             return Ok(Response::item(
                 json!({"state":"stopped","pid":active.pid,"executable":active.exe}),
@@ -135,7 +158,92 @@ mod windows {
             Some(path) => path,
             None => locate_exe()?,
         };
-        launch(&exe)
+        launch(&exe, false)
+    }
+
+    pub(super) fn mcp_desktop(
+        root: &Root,
+        executable: &Path,
+        action: DesktopAction,
+        pid: Option<u32>,
+        timeout: Duration,
+        execute: bool,
+    ) -> Result<Response> {
+        let exe = explicit_exe(executable)?;
+        let parent = exe.parent().expect("desktop executable directory");
+        let resolved = if parent.join("streampath-installed").is_file() {
+            env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .ok_or_else(|| Error::invalid("dataDir", "Windows LOCALAPPDATA is unavailable."))?
+                .join("StreamPath")
+                .join("stream_path_data")
+        } else {
+            let mut home = PathBuf::new();
+            for component in parent.components() {
+                if component.as_os_str().eq_ignore_ascii_case("build") && home.parent().is_some() {
+                    break;
+                }
+                home.push(component);
+            }
+            home.join("stream_path_data")
+        };
+        if !equal(resolved.canonicalize()?.as_os_str(), root.path.as_os_str()) {
+            return Err(Error::invalid(
+                "dataDir",
+                "The selected executable uses a different StreamPath directory.",
+            ));
+        }
+        let deadline = Instant::now() + timeout;
+        let active = desktop()?;
+        if active.as_ref().map(|value| value.pid) != pid
+            || active
+                .as_ref()
+                .is_some_and(|value| !equal(value.exe.as_os_str(), exe.as_os_str()))
+            || (active.is_none() && instance_exists()?)
+            || (active.is_none() && action != DesktopAction::Start)
+        {
+            return Err(Error::new(
+                "CONFLICT",
+                4,
+                "The desktop instance does not match the selected executable and process. Refresh get_context.",
+            ));
+        }
+        if !execute {
+            return Ok(Response::item(
+                json!({"action":action,"pid":pid,"executable":shown_path(&exe)}),
+            ));
+        }
+        match (action, active) {
+            (DesktopAction::Start, Some(active)) => {
+                activate(&active)?;
+                Ok(Response::item(
+                    json!({"state":"activated","pid":active.pid,"executable":shown_path(&active.exe)}),
+                ))
+            }
+            (DesktopAction::Start, None) => {
+                drop(root.lock()?);
+                launch(&exe, true)
+            }
+            (DesktopAction::Stop | DesktopAction::Restart, Some(active)) => {
+                close(&active, deadline)?;
+                if action == DesktopAction::Restart {
+                    if instance_exists()? {
+                        return Err(Error::new(
+                            "CONFLICT",
+                            4,
+                            "A desktop instance appeared before the restart.",
+                        ));
+                    }
+                    drop(root.lock()?);
+                    return launch(&exe, true);
+                }
+                Ok(Response::item(
+                    json!({"state":"stopped","pid":active.pid,"executable":shown_path(&active.exe)}),
+                ))
+            }
+            _ => unreachable!("shutdown requires a reviewed running instance"),
+        }
     }
 
     fn desktop() -> Result<Option<Desktop>> {
@@ -240,7 +348,7 @@ mod windows {
         )
     }
 
-    fn launch(exe: &Path) -> Result<Response> {
+    fn launch(exe: &Path, guarded: bool) -> Result<Response> {
         // 更新助手的 Windows PowerShell 文件系统提供程序需要普通路径。
         let launch_path = dunce::simplified(exe);
         let application: Vec<u16> = launch_path.as_os_str().encode_wide().chain([0]).collect();
@@ -251,10 +359,15 @@ mod windows {
             .encode_wide()
             .chain([0])
             .collect();
+        let switches = if guarded {
+            "\" --cli-launch --cli-start-new"
+        } else {
+            "\" --cli-launch"
+        };
         let mut command: Vec<u16> = "\""
             .encode_utf16()
             .chain(launch_path.as_os_str().encode_wide())
-            .chain("\" --cli-launch".encode_utf16())
+            .chain(switches.encode_utf16())
             .chain([0])
             .collect();
         let startup = STARTUPINFOW {

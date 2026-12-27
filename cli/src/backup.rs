@@ -7,7 +7,7 @@ use std::{
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, backup::Backup, params};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -75,22 +75,43 @@ impl Drop for Scratch {
 }
 
 pub fn create(root: &Root, timeout: Duration, output: &Path) -> Result<Response> {
-    let (_owner, mut db) = root.writable_catalog(timeout)?;
-    write_archive(root, &mut db, output)
+    create_checked(root, timeout, output, None)
 }
 
-fn write_archive(root: &Root, db: &mut Connection, output: &Path) -> Result<Response> {
+pub(crate) fn create_checked(
+    root: &Root,
+    timeout: Duration,
+    output: &Path,
+    verify: Option<&dyn Fn() -> Result<()>>,
+) -> Result<Response> {
+    let (_owner, mut db) = root.writable_catalog(timeout)?;
+    write_archive(root, &mut db, output, false, verify)
+}
+
+fn write_archive(
+    root: &Root,
+    db: &mut Connection,
+    output: &Path,
+    checkpoint: bool,
+    verify: Option<&dyn Fn() -> Result<()>>,
+) -> Result<Response> {
+    #[cfg(windows)]
+    let guard = root
+        .is_gui_owned()
+        .then(crate::gui_bridge::config_guard)
+        .transpose()?;
+    if let Some(verify) = verify {
+        verify()?;
+    }
+    if checkpoint {
+        fs::create_dir_all(output.parent().expect("checkpoint directory"))?;
+    }
     if output.exists() {
         return Err(Error::new("CONFLICT", 4, "Choose a new backup file."));
     }
     let scratch = Scratch::beside(output)?;
     let catalog = scratch.0.join(CATALOG);
     let mut local = Connection::open(&catalog)?;
-    #[cfg(windows)]
-    let guard = root
-        .is_gui_owned()
-        .then(crate::gui_bridge::config_guard)
-        .transpose()?;
     let view = db.transaction()?;
     let head =
         revision(&view)?.ok_or_else(|| Error::integrity("The catalog revision is missing."))?;
@@ -374,6 +395,15 @@ struct RestorePlan {
 }
 
 pub fn checkpoint(root: &Root, timeout: Duration, name: &str) -> Result<Response> {
+    checkpoint_checked(root, timeout, name, None)
+}
+
+pub(crate) fn checkpoint_checked(
+    root: &Root,
+    timeout: Duration,
+    name: &str,
+    verify: Option<&dyn Fn() -> Result<()>>,
+) -> Result<Response> {
     if name.is_empty()
         || name.len() > 80
         || !name
@@ -387,11 +417,12 @@ pub fn checkpoint(root: &Root, timeout: Duration, name: &str) -> Result<Response
     }
     let (_owner, mut db) = root.writable_catalog(timeout)?;
     let destination = root.control().join("checkpoints");
-    fs::create_dir_all(&destination)?;
     write_archive(
         root,
         &mut db,
         &destination.join(format!("{name}-{}.zip", request_id(None)?)),
+        true,
+        verify,
     )
 }
 
@@ -401,9 +432,23 @@ pub fn plan_restore(
     archive: &Path,
     dry_run: bool,
 ) -> Result<Response> {
+    plan_restore_checked(root, timeout, archive, dry_run, false, None)
+}
+
+pub(crate) fn plan_restore_checked(
+    root: &Root,
+    timeout: Duration,
+    archive: &Path,
+    dry_run: bool,
+    guarded: bool,
+    verify: crate::history::PlanCheck<'_>,
+) -> Result<Response> {
     let archive = std::path::absolute(archive)?;
     let scratch = Scratch::beside(&root.control().join("restore"))?;
     let (snapshot, checksum) = inspect_bundle(&archive, &scratch)?;
+    if guarded {
+        same_mcp_policy(root, &scratch)?;
+    }
     let id = root.marker()?["rootId"]
         .as_str()
         .map(str::to_owned)
@@ -442,6 +487,9 @@ pub fn plan_restore(
     }
     let (_owner, db) = root.writable_catalog(timeout)?;
     let plan = prepare(&db)?;
+    if let Some(verify) = verify {
+        verify(&restore_preview(None, &plan, None, "validated"))?;
+    }
     let plan_id = request_id(None)?;
     let body = serde_json::to_string(&plan)
         .map_err(|_| Error::integrity("Could not encode the restore plan."))?;
@@ -480,6 +528,17 @@ pub fn apply_plan(
     id: &str,
     confirm: Option<&str>,
     request: &str,
+) -> Result<Option<Response>> {
+    apply_plan_checked(root, timeout, id, confirm, request, false)
+}
+
+pub(crate) fn apply_plan_checked(
+    root: &Root,
+    timeout: Duration,
+    id: &str,
+    confirm: Option<&str>,
+    request: &str,
+    guarded: bool,
 ) -> Result<Option<Response>> {
     let inspection = root.catalog(timeout)?;
     if revision(&inspection)?.is_none() || load_plan(&inspection, id)?.is_none() {
@@ -563,13 +622,16 @@ pub fn apply_plan(
             "The backup changed after restore was planned.",
         ));
     }
+    if guarded {
+        same_mcp_policy(root, &scratch)?;
+    }
     let commit = request_id(None)?;
     let before_archive = root
         .control()
         .join("checkpoints")
         .join(format!("before-restore-{commit}.zip"));
     fs::create_dir_all(before_archive.parent().unwrap())?;
-    write_archive(root, &mut db, &before_archive)?;
+    write_archive(root, &mut db, &before_archive, false, None)?;
     let old = String::from_utf8(before)
         .map_err(|_| Error::integrity("The current configuration is not UTF-8."))?;
     let new = fs::read_to_string(scratch.0.join(CONFIG))?;
@@ -674,10 +736,24 @@ fn restore_preview(
         revision: Some(plan.base_revision),
         ..Response::item(json!({
             "planId":id,"kind":"backup.restore","requiresConfirmation":true,"confirmationDigest":confirm,
-            "archive":crate::store::shown_path(&plan.archive),"sourceRevision":plan.snapshot_revision,
+            "archive":crate::store::shown_path(&plan.archive),"archiveSha256":plan.archive_sha256,"sourceRevision":plan.snapshot_revision,
             "scope":scope(plan.current_media_sha256.is_some()),"expiresAtEpochSeconds":plan.expires_at,
         }))
     }
+}
+
+fn same_mcp_policy(root: &Root, scratch: &Scratch) -> Result<()> {
+    let raw = read_bounded(&scratch.0.join(CONFIG), CONFIG_LIMIT)?;
+    let saved: Value = serde_json::from_slice(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw))
+        .map_err(|_| Error::integrity("The backup configuration could not be validated."))?;
+    if root.read_config()?.get("mcp") != saved.get("mcp") {
+        return Err(Error::new(
+            "MCP_POLICY_MANUAL_ONLY",
+            7,
+            "Use direct StreamPath management for an archive that changes the MCP settings.",
+        ));
+    }
+    Ok(())
 }
 
 fn inspect_bundle(archive: &Path, scratch: &Scratch) -> Result<(Manifest, String)> {

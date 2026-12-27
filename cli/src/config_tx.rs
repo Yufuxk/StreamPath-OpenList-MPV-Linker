@@ -14,7 +14,7 @@ use crate::{
     store::{CONFIG_LIMIT, Root, config_version, create_file, read_bounded, revision},
 };
 
-const JOURNAL_LIMIT: u64 = CONFIG_LIMIT * 9;
+pub(crate) const JOURNAL_LIMIT: u64 = CONFIG_LIMIT * 9;
 
 #[derive(Clone, Copy)]
 pub enum Document {
@@ -369,6 +369,15 @@ pub fn durable_move(from: &Path, to: &Path) -> Result<()> {
 }
 
 pub fn recovery(root: &Root, timeout: Duration, run: bool) -> Result<Response> {
+    recovery_checked(root, timeout, run, false)
+}
+
+pub(crate) fn recovery_checked(
+    root: &Root,
+    timeout: Duration,
+    run: bool,
+    guarded: bool,
+) -> Result<Response> {
     let path = root.control().join("recovery.json");
     let incomplete = root.control().join("init.pending");
     if incomplete.exists() {
@@ -383,14 +392,20 @@ pub fn recovery(root: &Root, timeout: Duration, run: bool) -> Result<Response> {
     }
     if run {
         let (_lock, db) = root.locked_catalog(timeout, true)?;
-        complete_recovery(root, &db, &path, true)
+        complete_recovery(root, &db, &path, true, guarded)
     } else {
         let db = root.catalog(timeout)?;
-        complete_recovery(root, &db, &path, false)
+        complete_recovery(root, &db, &path, false, guarded)
     }
 }
 
-fn complete_recovery(root: &Root, db: &Connection, path: &Path, run: bool) -> Result<Response> {
+fn complete_recovery(
+    root: &Root,
+    db: &Connection,
+    path: &Path,
+    run: bool,
+    guarded: bool,
+) -> Result<Response> {
     let intent: Intent = serde_json::from_slice(&read_bounded(path, JOURNAL_LIMIT)?)
         .map_err(|_| Error::integrity("The configuration recovery journal is invalid."))?;
     let valid_id = request_id(Some(&intent.commit_id))?;
@@ -413,6 +428,23 @@ fn complete_recovery(root: &Root, db: &Connection, path: &Path, run: bool) -> Re
         (Document::Main, main),
         (Document::MediaSources, intent.media_sources),
     ];
+    if guarded && let Some(swap) = &documents[0].1 {
+        let policy = |raw: Option<&str>| -> Result<Value> {
+            let config: Value =
+                serde_json::from_str(raw.ok_or_else(|| {
+                    Error::integrity("Missing configuration in recovery record.")
+                })?)
+                .map_err(|_| Error::integrity("Invalid configuration in recovery record."))?;
+            Ok(config["mcp"].clone())
+        };
+        if policy(swap.before.as_deref())? != policy(swap.after.as_deref())? {
+            return Err(Error::new(
+                "MCP_POLICY_MANUAL_ONLY",
+                7,
+                "This interrupted change affects the MCP policy. Use direct recovery.",
+            ));
+        }
+    }
     let mut pending = Vec::new();
     for (file, swap) in documents {
         if let Some(swap) = swap {

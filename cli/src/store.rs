@@ -52,6 +52,12 @@ pub const REGISTRY: &[Setting] = &[
         effect: "next_playback",
         kind: "boolean",
     },
+    Setting {
+        key: "mcp.autonomyLevel",
+        pointer: "/mcp/autonomyLevel",
+        effect: "next_mcp_operation",
+        kind: "mcp_autonomy",
+    },
 ];
 
 pub struct Setting {
@@ -64,7 +70,13 @@ pub struct Setting {
 pub struct Root {
     pub path: PathBuf,
     pub mode: &'static str,
-    gui_lease: Option<Arc<fs::File>>,
+    lease: Option<(LeaseOwner, Arc<fs::File>)>,
+}
+
+#[derive(PartialEq, Eq)]
+enum LeaseOwner {
+    Gui,
+    Exclusive,
 }
 
 impl Root {
@@ -97,7 +109,7 @@ impl Root {
             return Ok(Self {
                 path,
                 mode: "explicit",
-                gui_lease: None,
+                lease: None,
             });
         }
         let mut candidates = Vec::new();
@@ -137,7 +149,7 @@ impl Root {
                     found.push(Self {
                         path,
                         mode,
-                        gui_lease: None,
+                        lease: None,
                     });
                 }
             }
@@ -208,9 +220,19 @@ impl Root {
     }
 
     pub fn status(&self) -> Result<Value> {
-        let config_version = self
-            .read_config()
-            .and_then(|config| config_version(&config));
+        let config = self.read_config();
+        let autonomy = config
+            .as_ref()
+            .ok()
+            .and_then(crate::mcp_policy::Autonomy::read);
+        let autonomy_state = if config.is_err() {
+            "unavailable"
+        } else if autonomy.is_some() {
+            "configured"
+        } else {
+            "invalid"
+        };
+        let config_version = config.and_then(|config| config_version(&config));
         let catalog_version = if self.catalog_path().is_file() {
             Connection::open_with_flags(self.catalog_path(), OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .map_err(Error::from)
@@ -225,6 +247,7 @@ impl Root {
             "catalogStatus": catalog_version.err().map_or("ok".into(), |error| error.code),
             "coordinated": self.marker_path().is_file(),
             "pendingRecovery": self.recovery_pending(),
+            "mcpAutonomy": {"level":autonomy,"state":autonomy_state},
         }))
     }
 
@@ -287,13 +310,24 @@ impl Root {
     #[cfg(windows)]
     pub fn attach_gui(path: &Path) -> Result<Self> {
         let mut root = Self::resolve(Some(path))?;
-        root.gui_lease = Some(Arc::new(root.lock()?));
+        root.lease = Some((LeaseOwner::Gui, Arc::new(root.lock()?)));
         Ok(root)
+    }
+
+    pub(crate) fn claim_exclusive(&self) -> Result<Self> {
+        self.marker()?;
+        Ok(Self {
+            path: self.path.clone(),
+            mode: self.mode,
+            lease: Some((LeaseOwner::Exclusive, Arc::new(self.lock()?))),
+        })
     }
 
     #[cfg(windows)]
     pub fn is_gui_owned(&self) -> bool {
-        self.gui_lease.is_some()
+        self.lease
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == LeaseOwner::Gui)
     }
 
     pub fn writable_catalog(&self, timeout: Duration) -> Result<(Arc<fs::File>, Connection)> {
@@ -306,8 +340,8 @@ impl Root {
         recovering: bool,
     ) -> Result<(Arc<fs::File>, Connection)> {
         self.marker()?;
-        let lock = match &self.gui_lease {
-            Some(lease) => Arc::clone(lease),
+        let lock = match &self.lease {
+            Some((_, lease)) => Arc::clone(lease),
             None => Arc::new(self.lock()?),
         };
         if !recovering && self.recovery_pending() {
@@ -413,6 +447,11 @@ pub fn config_values(config: &Value) -> Result<Vec<Value>> {
     let defaults: Value = serde_json::from_str(include_str!("../../contracts/cli/config-v6.json"))
         .map_err(|_| Error::integrity("The built-in configuration seed is invalid."))?;
     REGISTRY.iter().map(|setting| {
+        if setting.kind == "mcp_autonomy" {
+            let level = crate::mcp_policy::Autonomy::read(config);
+            return Ok(json!({"key":setting.key,"value":level,"default":"balanced",
+                "type":setting.kind,"effect":setting.effect,"status":if level.is_some() {"ok"} else {"invalid"}}));
+        }
         let value = config.pointer(setting.pointer).or_else(|| defaults.pointer(setting.pointer))
             .ok_or_else(|| Error::integrity("A registry setting is missing from the default configuration."))?;
         let fallback = defaults.pointer(setting.pointer);

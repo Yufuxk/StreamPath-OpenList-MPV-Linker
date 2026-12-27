@@ -41,6 +41,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                                    command_line_arguments.end(), "--cli-launch");
   const bool attach_console = cli_launch == command_line_arguments.end();
   if (!attach_console) command_line_arguments.erase(cli_launch);
+  const auto cli_start_new = std::find(command_line_arguments.begin(),
+                                      command_line_arguments.end(), "--cli-start-new");
+  const bool require_new_instance = cli_start_new != command_line_arguments.end();
+  if (require_new_instance) command_line_arguments.erase(cli_start_new);
   // Attach to console when present (e.g., 'flutter run') or create a
   // new console when running with a debugger.
   if (attach_console && !::AttachConsole(ATTACH_PARENT_PROCESS) &&
@@ -56,6 +60,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     return EXIT_FAILURE;
   }
   if (app_instance.ownership == WAIT_TIMEOUT) {
+    if (require_new_instance) return EXIT_FAILURE;
     const HWND existing = FindWindowW(Win32Window::kWindowClassName, nullptr);
     if (existing) {
       DWORD process_id = 0;

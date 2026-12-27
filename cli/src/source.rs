@@ -124,6 +124,28 @@ pub fn account_state(
     resource: i64,
     update: Option<(StateField, bool, bool)>,
 ) -> Result<Response> {
+    account_state_checked(root, timeout, id, resource, update, None)
+}
+
+pub(crate) fn account_state_guarded(
+    root: &Root,
+    timeout: Duration,
+    id: &str,
+    resource: i64,
+    update: (StateField, bool, bool),
+    reviewed: &Value,
+) -> Result<Response> {
+    account_state_checked(root, timeout, id, resource, Some(update), Some(reviewed))
+}
+
+fn account_state_checked(
+    root: &Root,
+    timeout: Duration,
+    id: &str,
+    resource: i64,
+    update: Option<(StateField, bool, bool)>,
+    reviewed: Option<&Value>,
+) -> Result<Response> {
     let source = find_configured(root, &root.read_config()?, id)?;
     if !source["kind"]
         .as_str()
@@ -207,6 +229,16 @@ pub fn account_state(
         item
     };
     let before = account.state(&item)?;
+    if let Some(reviewed) = reviewed
+        && (reviewed["state"] != before.report()
+            || find_configured(root, &root.read_config()?, id)? != source)
+    {
+        return Err(Error::new(
+            "MCP_REVIEW_CHANGED",
+            4,
+            "The remote account state or source changed after review.",
+        ));
+    }
     let mut report = json!({
         "sourceId":id, "resourceId":resource, "state":before.report()
     });

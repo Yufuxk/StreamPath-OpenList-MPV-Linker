@@ -75,10 +75,10 @@ Name: clipath; Description: "{cm:CliPath}"; Flags: unchecked; Check: not IsStagi
 
 [Files]
 #ifdef ProgramManifest
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,streampath-installed,stream_path_data\*,stream-path.exe,spc.exe,streampath_cli.dll,\cli\*,\streampath-release.json"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,streampath-installed,stream_path_data\*,stream-path.exe,spc.exe,streampath_cli.dll,streampath-mcp.exe,\cli\*,\mcp\*,\streampath-release.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#ProgramManifest}"; DestDir: "{app}"; DestName: "streampath-release.json"; Flags: ignoreversion
 #else
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,streampath-installed,stream_path_data\*,stream-path.exe,spc.exe,streampath_cli.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,streampath-installed,stream_path_data\*,stream-path.exe,spc.exe,streampath_cli.dll,streampath-mcp.exe,\cli\*,\mcp\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 #endif
 #ifdef CliDir
 Source: "{#CliDir}\stream-path.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -88,6 +88,10 @@ Source: "{#CliDir}\docs\*"; DestDir: "{app}\cli\docs"; Flags: ignoreversion recu
 Source: "{#CliDir}\licenses\*"; DestDir: "{app}\cli\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#CliDir}\dependencies.json"; DestDir: "{app}\cli"; Flags: ignoreversion
 Source: "{#CliDir}\sbom.cdx.json"; DestDir: "{app}\cli"; Flags: ignoreversion
+#ifdef IncludeMcp
+Source: "{#CliDir}\streampath-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#CliDir}\mcp\*"; DestDir: "{app}\mcp"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 #endif
 
 [Icons]

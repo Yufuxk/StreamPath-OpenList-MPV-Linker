@@ -9,6 +9,10 @@
     [string]$CliOutputDirectory,
     [string]$CliVersion,
     [string]$CargoTargetDirectory,
+    [switch]$IncludeMcp,
+    [string]$McpCargoTargetDirectory,
+    [string]$PrebuiltCliArchive,
+    [switch]$UseExistingGuiBuild,
     [switch]$SkipCliAnalyze
 )
 
@@ -35,15 +39,28 @@ function New-StreamPathGuiRelease {
     $AssetPath = Join-Path $OutputDirectory $AssetName
     if (Test-Path -LiteralPath $AssetPath) { throw "Release asset already exists: $AssetPath" }
     Initialize-StreamPathReleaseDirectory -Path $OutputDirectory -ProjectRoot $ProjectRoot
-    & (Join-Path $PSScriptRoot 'build.ps1') -Mode release -SkipPackage -Version $Options.Version.Name -BuildNumber $Options.Version.Build -SkipAnalyze:$SkipAnalyze
-    if ($LASTEXITCODE -ne 0) { throw "GUI build failed (exit code $LASTEXITCODE)." }
+    if (-not $UseExistingGuiBuild) {
+        & (Join-Path $PSScriptRoot 'build.ps1') -Mode release -SkipPackage -Version $Options.Version.Name -BuildNumber $Options.Version.Build -SkipAnalyze:$SkipAnalyze
+        if ($LASTEXITCODE -ne 0) { throw "GUI build failed (exit code $LASTEXITCODE)." }
+    }
 
     # 便携包的程序清单同时记录本次构建的 GUI 和 CLI。
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $Manifest = Get-Content -LiteralPath (Join-Path $Source 'streampath-release.json') -Raw -Encoding utf8 | ConvertFrom-Json
-    $CliBinaries = @('stream-path.exe', 'spc.exe', 'streampath_cli.dll')
-    $Manifest.files = @($Manifest.files | Where-Object { $_.path.Split('/')[0] -notin ($CliBinaries + @('cli')) })
+    if ($UseExistingGuiBuild) {
+        if ($Manifest.version -ne $Options.Version.Name -or $Manifest.build -ne $Options.Version.Build) {
+            throw 'Existing GUI build does not match the requested version and build number.'
+        }
+        foreach ($Entry in $Manifest.files) {
+            $File = Get-Item -LiteralPath (Join-Path $Source $Entry.path)
+            if ($File.Length -ne $Entry.size -or (Get-FileHash -LiteralPath $File.FullName).Hash -ne $Entry.sha256) {
+                throw "Existing GUI build failed its program manifest check: $($Entry.path)"
+            }
+        }
+    }
+    $CliBinaries = @('stream-path.exe', 'spc.exe', 'streampath_cli.dll', 'streampath-mcp.exe')
+    $Manifest.files = @($Manifest.files | Where-Object { $_.path.Split('/')[0] -notin ($CliBinaries + @('cli', 'mcp')) })
     $CliArchive = [System.IO.Compression.ZipFile]::OpenRead($CliArchivePath)
     try {
         $Archive = [System.IO.Compression.ZipFile]::Open($AssetPath, [System.IO.Compression.ZipArchiveMode]::Create)
@@ -54,7 +71,7 @@ function New-StreamPathGuiRelease {
             $CliFiles = @(foreach ($Entry in $CliArchive.Entries) {
                 if (-not $Entry.Name) { continue }
                 $Name = $Entry.FullName.Replace('\', '/')
-                if ($Name -notin $CliBinaries) { $Name = "cli/$Name" }
+                if ($Name -notin $CliBinaries -and -not $Name.StartsWith('mcp/')) { $Name = "cli/$Name" }
                 $InputStream = $Entry.Open()
                 try { $Hash = (Get-FileHash -InputStream $InputStream -Algorithm SHA256).Hash.ToLowerInvariant() }
                 finally { $InputStream.Dispose() }
@@ -87,12 +104,17 @@ foreach ($Product in 'CLI', 'GUI') {
     try {
         if ($Product -eq 'GUI') {
             New-StreamPathGuiRelease -CliArchivePath $CliArchivePath
+        } elseif ($PrebuiltCliArchive) {
+            $CliArchivePath = (Resolve-Path -LiteralPath $PrebuiltCliArchive).ProviderPath
+            Write-Host "Using CLI ZIP: $CliArchivePath"
         } else {
             $CliOptions = @{
                 Version = $CliVersion
                 OutputDirectory = $CliOutputDirectory
                 CargoTargetDirectory = $CargoTargetDirectory
                 SkipAnalyze = $SkipCliAnalyze
+                IncludeMcp = $IncludeMcp
+                McpCargoTargetDirectory = $McpCargoTargetDirectory
                 PromptForVersion = $true
                 ZipOnly = $true
                 PassThru = $true

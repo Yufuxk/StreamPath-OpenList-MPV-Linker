@@ -9,6 +9,14 @@ mod gui_bridge;
 #[cfg(windows)]
 mod gui_pipe;
 mod history;
+mod mcp_admin;
+#[path = "../../contracts/mcp/write.rs"]
+mod mcp_contract;
+#[cfg(windows)]
+mod mcp_credential_window;
+#[path = "../../contracts/mcp/policy.rs"]
+mod mcp_policy;
+mod mcp_write;
 mod media_server;
 mod media_sources;
 mod metadata;
@@ -95,6 +103,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Domain {
+    #[command(hide = true)]
+    Mcp {
+        #[command(subcommand)]
+        command: mcp_write::Command,
+    },
     /// Report data root, compatibility, and recovery state.
     Doctor,
     /// Initialize an empty data directory.
@@ -482,13 +495,36 @@ struct LibraryFilter {
     page: PageArgs,
 }
 
+#[derive(Args)]
+struct WorkFilter {
+    #[command(flatten)]
+    library: LibraryFilter,
+    /// Match a film or TV series before paginating the results.
+    #[arg(long, value_parser = ["movie", "tv"])]
+    kind: Option<String>,
+    #[arg(long, value_parser = clap::value_parser!(i64).range(1..=9999))]
+    year: Option<i64>,
+    /// Include the source IDs and scan roots contributing present versions.
+    #[arg(long)]
+    include_sources: bool,
+}
+
+#[derive(Args, Default)]
+struct EpisodeFilter {
+    /// Match a catalog season. Season 0 is used for specials.
+    #[arg(long, value_parser = clap::value_parser!(i64).range(0..))]
+    season: Option<i64>,
+    #[arg(long, requires = "season", value_parser = clap::value_parser!(i64).range(0..))]
+    episode: Option<i64>,
+}
+
 #[derive(Subcommand)]
 enum Library {
-    List(LibraryFilter),
+    List(WorkFilter),
     Search {
         text: String,
         #[command(flatten)]
-        filter: LibraryFilter,
+        filter: WorkFilter,
     },
     Get {
         identity: String,
@@ -561,6 +597,8 @@ enum Resource {
         identity: String,
         #[command(flatten)]
         filter: LibraryFilter,
+        #[command(flatten)]
+        episodes: EpisodeFilter,
     },
 }
 
@@ -740,6 +778,15 @@ fn run(cli: Cli, id: &str) -> Result<Response> {
     let root = || Root::resolve(cli.data_dir.as_deref());
     let timeout = Duration::from_secs(cli.timeout);
     match cli.command {
+        Domain::Mcp { command } => {
+            let explicit = cli.data_dir.as_deref().ok_or_else(|| {
+                Error::invalid(
+                    "dataDir",
+                    "MCP invocation requires an explicit data directory.",
+                )
+            })?;
+            mcp_write::run(&Root::resolve(Some(explicit))?, timeout, id, command)
+        }
         Domain::Doctor => {
             let status = match root() {
                 Ok(root) => root.status()?,
@@ -863,31 +910,18 @@ fn run(cli: Cli, id: &str) -> Result<Response> {
             local
         }
         Domain::Library { command } => match command {
-            Library::List(filter) => catalog::works(
-                &root()?,
-                timeout,
-                None,
-                filter.source.as_deref(),
-                filter.root,
-                &filter.page,
-            ),
-            Library::Search { text, filter } => catalog::works(
-                &root()?,
-                timeout,
-                Some(&text),
-                filter.source.as_deref(),
-                filter.root,
-                &filter.page,
-            ),
+            Library::List(filter) => catalog::works(&root()?, timeout, None, &filter),
+            Library::Search { text, filter } => {
+                catalog::works(&root()?, timeout, Some(&text), &filter)
+            }
             Library::Get { identity } => catalog::work(&root()?, timeout, &identity),
             Library::Pending(filter) => catalog::resources(
                 &root()?,
                 timeout,
                 None,
-                filter.source.as_deref(),
-                filter.root,
+                &filter,
                 true,
-                &filter.page,
+                &EpisodeFilter::default(),
             ),
             Library::Stats => scan::stats(&root()?, timeout),
             Library::Audit { filter, all, live } => catalog::audit(
@@ -943,15 +977,19 @@ fn run(cli: Cli, id: &str) -> Result<Response> {
             command: Metadata::Search { text, kind },
         } => tmdb::search(&root()?, timeout, &text, kind.as_deref()),
         Domain::Resource {
-            command: Resource::List { identity, filter },
+            command:
+                Resource::List {
+                    identity,
+                    filter,
+                    episodes,
+                },
         } => catalog::resources(
             &root()?,
             timeout,
             Some(&identity),
-            filter.source.as_deref(),
-            filter.root,
+            &filter,
             false,
-            &filter.page,
+            &episodes,
         ),
         Domain::Episode {
             command:
@@ -1283,6 +1321,7 @@ fn command_schema(domain: Option<&str>, verb: Option<&str>) -> Result<Value> {
     let selected = match domain {
         Some(domain) => root
             .find_subcommand(domain)
+            .filter(|child| !child.is_hide_set())
             .ok_or_else(|| Error::not_found("The command domain is not implemented."))?,
         None => &root,
     };
@@ -1309,6 +1348,6 @@ fn describe_command(command: &Command) -> Value {
     })).collect();
     json!({
         "name":command.get_name(),"description":command.get_about().map(ToString::to_string),"arguments":args,
-        "commands":command.get_subcommands().filter(|child| child.get_name()!="help").map(describe_command).collect::<Vec<_>>(),
+        "commands":command.get_subcommands().filter(|child| child.get_name()!="help" && !child.is_hide_set()).map(describe_command).collect::<Vec<_>>(),
     })
 }

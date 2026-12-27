@@ -22,6 +22,7 @@ import 'package:streampath/data/models/accent_color_preset.dart';
 import 'package:streampath/data/models/app_language.dart';
 import 'package:streampath/data/models/episode_network_failure_mode.dart';
 import 'package:streampath/data/models/media_library_config.dart';
+import 'package:streampath/data/models/mcp_autonomy_level.dart';
 import 'package:streampath/data/models/openlist_recovery_config.dart';
 import 'package:streampath/data/models/server_profile.dart';
 import 'package:streampath/data/models/stream_path_config.dart';
@@ -2220,6 +2221,59 @@ void main() {
     expect(persisted!['language'], 'en');
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('MCP 权限草稿冲突时采用最新值，用户重新选择后可保存', (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(buildSettings());
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('settings-section-general')));
+    await tester.pumpAndSettle();
+    final field = find.byKey(const Key('mcp-autonomy-level-field'));
+    await tester.ensureVisible(field);
+    SPDropdownButtonFormField<McpAutonomyLevel> dropdown() =>
+        tester.widget(field);
+    expect(dropdown().initialValue, McpAutonomyLevel.balanced);
+    dropdown().onChanged!(McpAutonomyLevel.high);
+    await tester.pump();
+    await tester.runAsync(() async {
+      final current = configStore.current;
+      await configStore.save(
+        current.copyWithGlobalSettings(
+          player: current.toPlayerConfig(),
+          appearance: current.appearance,
+          mediaLibrary: current.mediaLibrary,
+          mcpAutonomyLevel: McpAutonomyLevel.confirmAllWrites,
+        ),
+      );
+    });
+    FilledButton save() =>
+        tester.widget(find.byKey(const Key('save-settings-button')));
+    save().onPressed!();
+    await tester.pump();
+    expect(dropdown().initialValue, McpAutonomyLevel.confirmAllWrites);
+    expect(
+      configStore.current.mcpAutonomyLevel,
+      McpAutonomyLevel.confirmAllWrites,
+    );
+    dropdown().onChanged!(McpAutonomyLevel.high);
+    await tester.pump();
+    await tester.runAsync(() async {
+      save().onPressed!();
+      for (
+        var i = 0;
+        i < 200 &&
+            configStore.current.mcpAutonomyLevel != McpAutonomyLevel.high;
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    });
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(configStore.current.mcpAutonomyLevel, McpAutonomyLevel.high);
+  }, skip: !Platform.isWindows);
 
   testWidgets('内嵌播放器默认关闭，设置入口可开启、保存并重新关闭', (tester) async {
     tester.view.physicalSize = const Size(1200, 900);

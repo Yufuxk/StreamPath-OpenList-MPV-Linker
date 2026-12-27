@@ -31,6 +31,7 @@ import '../../data/local/film_catalog_store.dart' show FilmCatalogPhase5;
 import '../../data/models/appearance_config.dart';
 import '../../data/models/accent_color_preset.dart';
 import '../../data/models/app_language.dart';
+import '../../data/models/mcp_autonomy_level.dart';
 import '../../data/models/film_directory_exclusions.dart';
 import '../../data/models/media_library_config.dart';
 import '../../data/models/openlist_index_config.dart';
@@ -297,6 +298,7 @@ class SettingsPageState extends State<SettingsPage> {
   late SettingsSection _selectedSection;
   bool _loaded = false;
   late StreamPathConfig _draftBase;
+  McpAutonomyLevel? _mcpPolicyBase;
   late AppearanceConfig _draftBaseAppearance;
   bool _saving = false;
   bool _resettingSettings = false;
@@ -360,6 +362,7 @@ class SettingsPageState extends State<SettingsPage> {
       if (!mounted) return false;
       setState(() {
         _draftBase = fullConfig;
+        _mcpPolicyBase = fullConfig.mcpAutonomyLevel;
         _draftBaseAppearance = appearance;
         _draft.loadFrom(
           fullConfig: fullConfig,
@@ -413,6 +416,20 @@ class SettingsPageState extends State<SettingsPage> {
       return;
     }
     final currentConfig = context.read<AppState>().configStore.current;
+    final requestedPolicy = _draft.mcpAutonomyLevel;
+    final changedPolicy = requestedPolicy != _mcpPolicyBase;
+    if (changedPolicy &&
+        currentConfig.mcpAutonomyLevel != _mcpPolicyBase &&
+        currentConfig.mcpAutonomyLevel != requestedPolicy) {
+      setState(() {
+        _mcpPolicyBase = currentConfig.mcpAutonomyLevel;
+        _draft.mcpAutonomyLevel = _mcpPolicyBase;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SPNotice(content: AppText('MCP 权限已更新，请核对当前选项后重新保存。')),
+      );
+      return;
+    }
     final config = _draft.buildPlayerConfig(
       audioInjection:
           _draft.externalAudioInjectionEnabled ==
@@ -481,6 +498,7 @@ class SettingsPageState extends State<SettingsPage> {
             language: _language == _draftBase.language
                 ? currentConfig.language
                 : _language,
+            mcpAutonomyLevel: changedPolicy ? requestedPolicy : null,
           );
       final hasCompleteConnection =
           profile.serverUrl.trim().isNotEmpty &&
@@ -508,6 +526,8 @@ class SettingsPageState extends State<SettingsPage> {
         _draftBase = savedConfig;
         _draftBaseAppearance = appearance;
         _draft.language = savedConfig.language;
+        _mcpPolicyBase = savedConfig.mcpAutonomyLevel;
+        _draft.mcpAutonomyLevel = _mcpPolicyBase;
         _draft.interfaceFontFamily = appearance.fontFamily;
         _draft.accentColor = appearance.accentColor;
         _draft.externalAudioInjectionEnabled =
@@ -4201,6 +4221,54 @@ class SettingsPageState extends State<SettingsPage> {
             ),
           ),
         ),
+        if (Platform.isWindows) ...[
+          const SizedBox(height: 16),
+          SettingsGroupCard(
+            key: const Key('mcp-settings-section'),
+            icon: Icons.shield_outlined,
+            title: 'MCP 自主权限',
+            description: '控制 MCP 写入前何时确认，高风险及独占操作始终需要确认。',
+            child: _SettingsLabeledField(
+              label: context.l10n.text('权限级别'),
+              child: SPDropdownButtonFormField<McpAutonomyLevel>(
+                key: const Key('mcp-autonomy-level-field'),
+                initialValue: _draft.mcpAutonomyLevel,
+                dropdownColor: _dropdownMenuColor,
+                borderRadius: AppTheme.dropdownBorderRadius,
+                decoration: InputDecoration(
+                  border: const OutlineInputBorder(),
+                  helperText: context.l10n.text(
+                    switch (_draft.mcpAutonomyLevel) {
+                      McpAutonomyLevel.balanced => '低风险写入自动执行，重要批量修改需要确认。',
+                      McpAutonomyLevel.confirmAllWrites => '所有写入在执行前均需要确认。',
+                      McpAutonomyLevel.high => '明确要求的低风险写入与重要批量修改可自动执行。',
+                      null => '已保存的权限值无效。选择一个选项后保存，以恢复 MCP 写入权限判断。',
+                    },
+                  ),
+                  helperMaxLines: 3,
+                ),
+                items: const [
+                  DropdownMenuItem(
+                    value: McpAutonomyLevel.balanced,
+                    child: AppText('分级授权'),
+                  ),
+                  DropdownMenuItem(
+                    value: McpAutonomyLevel.confirmAllWrites,
+                    child: AppText('所有写入均确认'),
+                  ),
+                  DropdownMenuItem(
+                    value: McpAutonomyLevel.high,
+                    child: AppText('高自主执行'),
+                  ),
+                ],
+                onChanged: _saving || _resettingSettings
+                    ? null
+                    : (level) =>
+                          setState(() => _draft.mcpAutonomyLevel = level),
+              ),
+            ),
+          ),
+        ],
       ],
     );
   }

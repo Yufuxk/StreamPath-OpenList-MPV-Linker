@@ -66,16 +66,27 @@ try {
         $ManifestPath = Join-Path $OutputDirectory ('.program-manifest-' + [guid]::NewGuid().ToString('N') + '.json')
         $Manifest = Get-Content -LiteralPath (Join-Path $Source 'streampath-release.json') -Raw -Encoding utf8 | ConvertFrom-Json
         $CliBinaries = @('stream-path.exe', 'spc.exe', 'streampath_cli.dll')
-        $Manifest.files = @($Manifest.files | Where-Object { $_.path.Split('/')[0] -notin ($CliBinaries + @('cli')) })
+        $HasMcp = Test-Path -LiteralPath (Join-Path $CliPayloadDirectory 'streampath-mcp.exe') -PathType Leaf
+        if ($HasMcp) {
+            foreach ($Name in 'release.json','README.md','client-example.toml','sbom.cdx.json','dependencies.json') {
+                if (-not (Test-Path -LiteralPath (Join-Path $CliPayloadDirectory "mcp/$Name") -PathType Leaf)) {
+                    throw "MCP payload is missing $Name"
+                }
+            }
+            $CliBinaries += 'streampath-mcp.exe'
+            $CliDefine += '/DIncludeMcp=1'
+        }
+        $Manifest.files = @($Manifest.files | Where-Object { $_.path.Split('/')[0] -notin ($CliBinaries + @('cli','mcp','streampath-mcp.exe')) })
         $CliFiles = @(foreach ($Name in $CliBinaries + @('dependencies.json', 'sbom.cdx.json')) {
             Get-Item -LiteralPath (Join-Path $CliPayloadDirectory $Name)
         })
         $CliFiles += @(foreach ($Folder in 'docs', 'licenses') {
             Get-ChildItem -LiteralPath (Join-Path $CliPayloadDirectory $Folder) -Recurse -File
         })
+        if ($HasMcp) { $CliFiles += @(Get-ChildItem -LiteralPath (Join-Path $CliPayloadDirectory 'mcp') -Recurse -File) }
         $Manifest.files += @(foreach ($File in $CliFiles) {
             $Name = $File.FullName.Substring($CliPayloadDirectory.TrimEnd('\').Length + 1).Replace('\', '/')
-            if ($Name -notin $CliBinaries) { $Name = "cli/$Name" }
+            if ($Name -notin $CliBinaries -and -not $Name.StartsWith('mcp/')) { $Name = "cli/$Name" }
             [ordered]@{
                 path = $Name
                 size = $File.Length
