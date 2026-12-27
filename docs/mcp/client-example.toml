@@ -1,0 +1,4 @@
+[mcp_servers.streampath]
+command = 'D:/Apps/StreamPath/streampath-mcp.exe'
+startup_timeout_sec = 20
+tool_timeout_sec = 200
