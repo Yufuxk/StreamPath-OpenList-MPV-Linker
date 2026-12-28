@@ -327,29 +327,26 @@ class _FilmDetailDropdownState<T> extends State<FilmDetailDropdown<T>> {
     );
 
     if (pill) {
-      // 胶囊复用季切换控件的裁剪、模糊和描边结构。
-      result = ClipRRect(
-        borderRadius: BorderRadius.circular(999),
-        child: BackdropFilter(
-          enabled: true,
-          filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-          child: AnimatedContainer(
-            duration: _duration,
-            curve: Curves.easeOutCubic,
-            width: fieldWidth,
-            height: height,
-            decoration: BoxDecoration(
+      result = AnimatedContainer(
+        duration: _duration,
+        curve: Curves.easeOutCubic,
+        width: fieldWidth,
+        height: height,
+        // 描边在裁剪外绘制，避免圆弧边缘被重复裁剪。
+        foregroundDecoration: BoxDecoration(
+          borderRadius: radius,
+          border: Border.all(color: foreground.withValues(alpha: borderAlpha)),
+        ),
+        child: ClipRRect(
+          borderRadius: radius,
+          child: BackdropFilter(
+            filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+            child: AnimatedContainer(
+              duration: _duration,
+              curve: Curves.easeOutCubic,
               color: fill,
-              borderRadius: BorderRadius.circular(999),
+              child: Material(type: MaterialType.transparency, child: result),
             ),
-            foregroundDecoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: borderAlpha),
-              ),
-            ),
-            // 水波纹画在自带底色之上，否则会被底色盖住。
-            child: Material(type: MaterialType.transparency, child: result),
           ),
         ),
       );

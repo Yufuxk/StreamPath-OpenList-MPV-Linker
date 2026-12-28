@@ -120,21 +120,29 @@ void main() {
     }
   });
 
-  testWidgets('特典胶囊沿用季切换控件的玻璃材质和默认描边', (tester) async {
+  testWidgets('特典胶囊保留磨砂材质并在圆角裁剪外绘制描边', (tester) async {
     await pump(tester);
     expect(
       find.descendant(of: dropdown, matching: find.byType(BackdropFilter)),
       findsOneWidget,
     );
-    final shell = tester.widget<AnimatedContainer>(
-      find
-          .descendant(of: dropdown, matching: find.byType(AnimatedContainer))
-          .first,
+    final clip = find.descendant(
+      of: dropdown,
+      matching: find.byType(ClipRRect),
     );
-    final decoration = shell.decoration! as BoxDecoration;
-    expect(decoration.color, Colors.black.withValues(alpha: .6));
-    expect(decoration.borderRadius, BorderRadius.circular(999));
+    final shell = tester.widget<AnimatedContainer>(
+      find.ancestor(of: clip, matching: find.byType(AnimatedContainer)),
+    );
+    final pillFill = tester.widget<AnimatedContainer>(
+      find.descendant(of: clip, matching: find.byType(AnimatedContainer)),
+    );
+    expect(
+      (pillFill.decoration! as BoxDecoration).color,
+      Colors.black.withValues(alpha: .6),
+    );
+    expect(tester.widget<ClipRRect>(clip).borderRadius, AppTheme.pillRadius);
     final foreground = shell.foregroundDecoration! as BoxDecoration;
+    expect(foreground.borderRadius, AppTheme.pillRadius);
     final border = foreground.border! as Border;
     expect(border.top.color, Colors.white.withValues(alpha: .15));
     expect(border.top.width, 1);
