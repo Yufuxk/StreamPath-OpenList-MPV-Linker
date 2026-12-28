@@ -1,5 +1,4 @@
 import 'package:streampath/presentation/widgets/film_extra_controls.dart';
-import 'package:streampath/presentation/widgets/film_segmented_control.dart';
 import 'package:streampath/presentation/widgets/film_detail_backdrop.dart';
 import 'package:streampath/presentation/widgets/sp_menu.dart';
 import 'package:flutter/services.dart';
@@ -830,8 +829,7 @@ void main() {
     );
     await tester.pump();
     expect(find.text('特别篇 (2)'), findsWidgets);
-    await tester.pump();
-    await tester.pump(FilmSegmentedControl.slideDuration);
+    await settle();
     expect(find.text('1. 特别篇第一集'), findsOneWidget);
     expect(find.text('41. 剧集作品'), findsOneWidget);
     expect(

@@ -28,6 +28,8 @@ import 'package:streampath/presentation/widgets/film_artwork.dart';
 import 'package:streampath/presentation/widgets/film_continue_card.dart';
 import 'package:streampath/presentation/widgets/film_detail_dropdown.dart';
 import 'package:streampath/presentation/widgets/film_segmented_control.dart';
+import 'package:streampath/presentation/widgets/glass_surface.dart';
+import 'package:streampath/presentation/widgets/skeleton_scope.dart';
 import 'package:streampath/presentation/widgets/sp_menu.dart';
 import 'package:streampath/presentation/widgets/transition_content.dart';
 import 'helpers/shell_test_app_state.dart';
@@ -508,10 +510,34 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(b.name), findsOneWidget);
     expect(find.text('本季版本'), findsWidgets);
+    final continueCardFinder = find.byType(FilmContinueCard);
+    final continueRegion = find
+        .ancestor(of: continueCardFinder, matching: find.byType(SkeletonRegion))
+        .first;
+    final continueSkeleton = find.descendant(
+      of: continueRegion,
+      matching: find.byType(CinematicSkeleton),
+    );
     await tester.tap(find.text(b.name));
+    var coveredContinue = false;
     await settleVersions(
       tester,
       afterFrame: () {
+        final foreground = find.descendant(
+          of: continueCardFinder,
+          matching: find.byType(SkeletonContentOpacity),
+        );
+        if (tester.widget<SkeletonContentOpacity>(foreground).opacity == 0) {
+          final surface = find.descendant(
+            of: continueCardFinder,
+            matching: find.byType(GlassSurface),
+          );
+          final glass = tester.widget<GlassSurface>(surface);
+          expect(glass.blur, isTrue);
+          expect(continueSkeleton, findsOneWidget);
+          expect(glass.color!.a, 0);
+          coveredContinue = true;
+        }
         expect(
           tester.state(continueArt),
           same(continueArtState),
@@ -536,6 +562,7 @@ void main() {
         );
       },
     );
+    expect(coveredContinue, isTrue);
     expect(cards().map((c) => c.resource.episode), [1, 3]);
     expect(tester.state(find.byType(FilmDetailPage)), same(pageState));
     expect(tester.state(art), same(artState));
@@ -631,6 +658,16 @@ void main() {
       find.byType(FilmSegmentedControl<int?>),
     );
     seasons.onSelectionChanged(2);
+    await tester.pump();
+    expect(continueSkeleton, findsOneWidget);
+    expect(
+      tester.getRect(continueSkeleton),
+      tester.getRect(continueCardFinder),
+    );
+    expect(
+      tester.widget<CinematicSkeleton>(continueSkeleton).borderRadius,
+      AppTheme.stillRadius,
+    );
     await settleVersions(tester);
     expect(cards(), isEmpty);
     expect(find.text('第 2 季 (0)'), findsOneWidget);

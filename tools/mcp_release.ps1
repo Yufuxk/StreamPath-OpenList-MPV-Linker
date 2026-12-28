@@ -40,8 +40,8 @@ function Add-StreamPathMcpPayload {
     $Mcp = Join-Path $Payload 'mcp'
     $Licenses = Join-Path $Mcp 'licenses'
     $null = New-Item -ItemType Directory -Path $Licenses -Force
-    Copy-Item -LiteralPath (Join-Path $ProjectRoot 'docs/mcp-local/USER.md') -Destination (Join-Path $Mcp 'README.md')
-    Copy-Item -LiteralPath (Join-Path $ProjectRoot 'docs/mcp-local/client-example.toml') -Destination $Mcp
+    Copy-Item -LiteralPath (Join-Path $ProjectRoot 'docs/mcp/USER.md') -Destination (Join-Path $Mcp 'README.md')
+    Copy-Item -LiteralPath (Join-Path $ProjectRoot 'docs/mcp/client-example.toml') -Destination $Mcp
     $Refs = @{}
     $Resolved = @{}
     foreach ($Node in $Metadata.resolve.nodes) { $Resolved[$Node.id] = $true }

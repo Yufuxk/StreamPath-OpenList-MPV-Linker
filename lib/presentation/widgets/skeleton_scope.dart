@@ -67,7 +67,7 @@ class _SkeletonScopeState extends State<SkeletonScope>
       if (widget.ready &&
           widget.enabled &&
           _minimumElapsed &&
-          _controller.pending.isEmpty) {
+          _controller.loads.isReady) {
         _controller.revealed = true;
         _reveal.duration = MediaQuery.disableAnimationsOf(context)
             ? Duration.zero
@@ -99,21 +99,58 @@ class _SkeletonScopeState extends State<SkeletonScope>
 }
 
 class _SkeletonController {
-  _SkeletonController(this.reveal, this.changed, this.waitForArtwork);
+  _SkeletonController(this.reveal, VoidCallback changed, this.waitForArtwork)
+    : loads = SkeletonLoadTracker(onChanged: changed);
   final Animation<double> reveal;
-  final VoidCallback changed;
   final bool Function() waitForArtwork;
-  final pending = <Object>{};
+  final SkeletonLoadTracker loads;
   bool revealed = false;
 
   VoidCallback? hold({required bool artwork}) {
     if (revealed || (artwork && !waitForArtwork())) return null;
+    return loads._hold();
+  }
+}
+
+/// 跟踪已挂载区域的异步内容，供同页局部交接复用。
+class SkeletonLoadTracker {
+  SkeletonLoadTracker({required this.onChanged});
+
+  final VoidCallback onChanged;
+  final _pending = <Object>{};
+
+  bool get isReady => _pending.isEmpty;
+
+  VoidCallback _hold() {
     final token = Object();
-    pending.add(token);
+    _pending.add(token);
     return () {
-      if (pending.remove(token)) changed();
+      if (_pending.remove(token) && isReady) onChanged();
     };
   }
+}
+
+class _SkeletonLocalData extends InheritedWidget {
+  const _SkeletonLocalData({
+    required this.tracker,
+    required this.reveal,
+    required super.child,
+  });
+  final SkeletonLoadTracker tracker;
+  final Animation<double>? reveal;
+
+  @override
+  bool updateShouldNotify(_SkeletonLocalData oldWidget) =>
+      tracker != oldWidget.tracker || reveal != oldWidget.reveal;
+}
+
+class _SkeletonCardData extends InheritedWidget {
+  const _SkeletonCardData({required this.opacity, required super.child});
+  final double opacity;
+
+  @override
+  bool updateShouldNotify(_SkeletonCardData oldWidget) =>
+      opacity != oldWidget.opacity;
 }
 
 class _SkeletonData extends InheritedWidget {
@@ -147,13 +184,22 @@ class SkeletonLoadBoundary extends StatefulWidget {
   final bool ready, artwork;
   final Widget child;
 
+  static bool isLocallyCoveredOf(BuildContext context) =>
+      context
+          .getInheritedWidgetOfExactType<_SkeletonLocalData>()
+          ?.reveal
+          ?.isDismissed ??
+      false;
+
   @override
   State<SkeletonLoadBoundary> createState() => _SkeletonLoadBoundaryState();
 }
 
 class _SkeletonLoadBoundaryState extends State<SkeletonLoadBoundary> {
   _SkeletonController? _controller;
+  SkeletonLoadTracker? _localLoads;
   VoidCallback? _release;
+  VoidCallback? _releaseLocal;
 
   @override
   void didChangeDependencies() {
@@ -163,6 +209,14 @@ class _SkeletonLoadBoundaryState extends State<SkeletonLoadBoundary> {
       _release?.call();
       _release = null;
       _controller = controller;
+    }
+    final localLoads = context
+        .dependOnInheritedWidgetOfExactType<_SkeletonLocalData>()
+        ?.tracker;
+    if (localLoads != _localLoads) {
+      _releaseLocal?.call();
+      _releaseLocal = null;
+      _localLoads = localLoads;
     }
     _update();
   }
@@ -177,14 +231,18 @@ class _SkeletonLoadBoundaryState extends State<SkeletonLoadBoundary> {
     if (widget.ready) {
       _release?.call();
       _release = null;
+      _releaseLocal?.call();
+      _releaseLocal = null;
     } else {
       _release ??= _controller?.hold(artwork: widget.artwork);
+      _releaseLocal ??= _localLoads?._hold();
     }
   }
 
   @override
   void dispose() {
     _release?.call();
+    _releaseLocal?.call();
     super.dispose();
   }
 
@@ -200,16 +258,28 @@ class SkeletonRegion extends StatelessWidget {
     this.borderRadius = AppTheme.controlRadius,
     this.placeholder,
     this.localReveal,
+    this.localLoads,
+    this.glassCard = false,
   });
+  static const localPrepaintProgress = .002;
+
   final Widget child;
   final BorderRadius borderRadius;
   final Widget? placeholder;
   final Animation<double>? localReveal;
+  final SkeletonLoadTracker? localLoads;
+
+  /// 卡片底板独立采样，入场和同页切换共用上方的骨架。
+  final bool glassCard;
+
+  static double? cardContentOpacityOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_SkeletonCardData>()?.opacity;
 
   @override
   Widget build(BuildContext context) {
     final reveal = _SkeletonData.of(context)?.reveal;
     final local = localReveal;
+    final loads = localLoads;
     if (reveal == null && local == null) return child;
     return AnimatedBuilder(
       animation: local == null
@@ -217,18 +287,29 @@ class SkeletonRegion extends StatelessWidget {
           : reveal == null
           ? local
           : Listenable.merge([reveal, local]),
-      child: child,
+      child: loads == null
+          ? child
+          : _SkeletonLocalData(tracker: loads, reveal: local, child: child),
       builder: (_, child) {
         final initial = reveal?.value ?? 1.0;
         final progress = local != null && local.value < initial
             ? local.value
             : initial;
         final opacity = Curves.easeOutCubic.transform(progress);
+        final skeleton = progress == 1
+            ? null
+            : placeholder ??
+                  CinematicSkeleton(
+                    showLines: false,
+                    borderRadius: borderRadius,
+                  );
         final content = ExcludeSemantics(
           excluding: progress != 1,
           child: IgnorePointer(
             ignoring: progress != 1,
-            child: _SkeletonOpacity(opacity: opacity, child: child),
+            child: glassCard
+                ? _SkeletonCardData(opacity: opacity, child: child!)
+                : SkeletonContentOpacity(opacity: opacity, child: child),
           ),
         );
         return Stack(
@@ -238,17 +319,9 @@ class SkeletonRegion extends StatelessWidget {
               content
             else
               ExcludeFocus(excluding: progress != 1, child: content),
-            if (progress != 1)
+            if (skeleton != null)
               Positioned.fill(
-                child: Opacity(
-                  opacity: 1 - opacity,
-                  child:
-                      placeholder ??
-                      CinematicSkeleton(
-                        showLines: false,
-                        borderRadius: borderRadius,
-                      ),
-                ),
+                child: Opacity(opacity: 1 - opacity, child: skeleton),
               ),
           ],
         );
@@ -257,8 +330,12 @@ class SkeletonRegion extends StatelessWidget {
   }
 }
 
-class _SkeletonOpacity extends Opacity {
-  const _SkeletonOpacity({required super.opacity, super.child});
+class SkeletonContentOpacity extends Opacity {
+  const SkeletonContentOpacity({
+    super.key,
+    required super.opacity,
+    super.child,
+  });
 
   @override
   RenderOpacity createRenderObject(BuildContext context) =>

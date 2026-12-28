@@ -961,6 +961,22 @@ void main() {
 
   testWidgets('详情季切换复用滑动选择框，含特别篇和未映射资源，并保持剧集等高', (tester) async {
     await prepare(tester, count: 1);
+    final imageCache = _SeasonSwitchImageCache(
+      catalog.images.directory,
+      catalog.tmdb,
+    );
+    final detailCatalog = FilmCatalogController(
+      store: catalog.store,
+      tmdb: catalog.tmdb,
+      images: imageCache,
+      sourceFor: catalog.sourceFor,
+      ownsResources: false,
+    );
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await detailCatalog.close();
+      imageCache.close();
+    });
     final synopsis = 'Detailed episode overview with full context. ' * 120;
     var playCalls = 0;
     final workId = (await tester.runAsync(() async {
@@ -1026,6 +1042,15 @@ void main() {
           },
         ],
       });
+      await catalog.store.saveSeason(workId, 0, 'zh-CN', {
+        'episodes': [
+          {
+            'episode_number': 1,
+            'name': 'Cold special',
+            'still_path': _SeasonSwitchImageCache.specialPath,
+          },
+        ],
+      });
       await catalog.store.saveProbe(resources.first.id, {
         'duration': 1470,
         'width': 1920,
@@ -1046,7 +1071,7 @@ void main() {
               ).copyWith(textScaler: TextScaler.linear(scale)),
               child: FilmDetailPage(
                 key: ValueKey(scale),
-                catalog: catalog,
+                catalog: detailCatalog,
                 workId: workId,
                 onOpenItem: (_) async {
                   playCalls++;
@@ -1188,15 +1213,79 @@ void main() {
       );
       final beforeSwitch =
           tester.getCenter(indicator).dx - tester.getTopLeft(control).dx;
+      double cardOpacity() => tester
+          .widget<SkeletonContentOpacity>(
+            find
+                .descendant(
+                  of: cards.first,
+                  matching: find.byType(SkeletonContentOpacity),
+                )
+                .first,
+          )
+          .opacity;
+      void expectFrostedPlaceholder(Finder card) {
+        final region = find
+            .ancestor(of: card, matching: find.byType(SkeletonRegion))
+            .first;
+        final skeleton = find.descendant(
+          of: region,
+          matching: find.byType(CinematicSkeleton),
+        );
+        expect(skeleton, findsOneWidget);
+        expect(
+          tester.widget<CinematicSkeleton>(skeleton).borderRadius,
+          AppTheme.panelRadius,
+        );
+        final surface = find
+            .descendant(of: card, matching: find.byType(GlassSurface))
+            .first;
+        final glass = tester.widget<GlassSurface>(surface);
+        expect(glass.blur, isTrue);
+        expect(glass.color!.a, 0);
+      }
+
       await tester.tap(find.text('特别篇 (1)'));
       await tester.pump();
       expect(tester.element(slider), same(sliderElement));
       expect(tester.widget<FilmSegmentedControl<int?>>(control).selected, 0);
-      expect(find.byType(CinematicSkeleton), findsWidgets);
+      expectFrostedPlaceholder(cards.first);
+      expect(cardOpacity(), 0);
       await tester.pump(const Duration(milliseconds: 85));
       final midSwitch =
           tester.getCenter(indicator).dx - tester.getTopLeft(control).dx;
+      expect(cards, findsNWidgets(2));
+      expect(
+        tester
+            .widgetList<FilmEpisodeCard>(cards)
+            .map((card) => card.resource.season),
+        everyElement(1),
+      );
+      expectFrostedPlaceholder(cards.first);
+      await tester.pump(const Duration(milliseconds: 240));
+      expectFrostedPlaceholder(cards.first);
+      expect(
+        tester
+            .widgetList<FilmEpisodeCard>(cards)
+            .map((card) => card.resource.season),
+        everyElement(1),
+      );
+      await tester.pump();
+      expect(tester.widget<FilmEpisodeCard>(cards).resource.season, 0);
+      expect(cardOpacity(), 0);
+      if (scale == 1) {
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(cardOpacity(), 0);
+        expect(find.text('1. Cold special').hitTestable(), findsNothing);
+        final file = File(
+          p.join(
+            imageCache.directory.path,
+            '${FilmCatalogImageCache.cacheKey(works.first.posterPath!, 'w500')}.img',
+          ),
+        );
+        imageCache.special.complete(file);
+      }
       await settle(tester);
+      expect(cardOpacity(), 1);
       final afterSwitch =
           tester.getCenter(indicator).dx - tester.getTopLeft(control).dx;
       expect(midSwitch, greaterThan(beforeSwitch));
@@ -1215,8 +1304,14 @@ void main() {
       expect(find.text('标记已看完'), findsOneWidget);
       await tester.tapAt(const Offset(700, 20));
       await tester.pumpAndSettle();
+      // 运动过程中改选时，只挂载最后一次选择对应的卡片。
+      tester.widget<FilmSegmentedControl<int?>>(control).onSelectionChanged(1);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 85));
       await tester.ensureVisible(find.text('集号待确认 (1)'));
       await tester.tap(find.text('集号待确认 (1)'));
+      await tester.pump();
+      expect(tester.widget<FilmEpisodeCard>(cards).resource.season, 0);
       await settle(tester);
       expect(
         tester
@@ -1229,6 +1324,39 @@ void main() {
         find.byKey(const Key('film-season-version-selector')),
         findsNothing,
       );
+      if (scale == 2) {
+        final dispatcher = tester.platformDispatcher;
+        dispatcher.accessibilityFeaturesTestValue =
+            const FakeAccessibilityFeatures(disableAnimations: true);
+        addTearDown(dispatcher.clearAccessibilityFeaturesTestValue);
+        await tester.pump();
+        expect(tester.widget<AnimatedAlign>(slider).duration, Duration.zero);
+        tester
+            .widget<FilmSegmentedControl<int?>>(control)
+            .onSelectionChanged(1);
+        await tester.pump();
+        await tester.pump();
+        await tester.pump();
+        await tester.pump();
+        expect(
+          tester
+              .widgetList<FilmEpisodeCard>(cards)
+              .map((card) => card.resource.season),
+          everyElement(1),
+        );
+        expect(cardOpacity(), 0);
+        await settle(tester);
+        expect(cardOpacity(), 1);
+
+        final selectSeason = tester
+            .widget<FilmSegmentedControl<int?>>(control)
+            .onSelectionChanged;
+        selectSeason(0);
+        selectSeason(1);
+        selectSeason(null);
+        await tester.pump();
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
       expect(tester.takeException(), isNull);
     }
   });
@@ -4819,4 +4947,15 @@ class _ServerTestAppState extends ShellTestAppState {
     refreshes++;
     await serverRefresh.future;
   }
+}
+
+class _SeasonSwitchImageCache extends FilmCatalogImageCache {
+  _SeasonSwitchImageCache(super.directory, super.tmdb);
+
+  static const specialPath = '/season-switch-delayed.png';
+  final special = Completer<File>();
+
+  @override
+  Future<File> get(String path, {String target = 'w342'}) =>
+      path == specialPath ? special.future : super.get(path, target: target);
 }

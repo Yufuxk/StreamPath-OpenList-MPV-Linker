@@ -326,7 +326,10 @@ Widget filmCoverFrameBuilder(
   bool synchronouslyLoaded,
 ) => TweenAnimationBuilder<double>(
   tween: Tween(begin: 0, end: frame == null ? 0 : 1),
-  duration: const Duration(milliseconds: 280),
+  // 局部骨架已经负责渐显，已解码封面直接参与交接。
+  duration: SkeletonLoadBoundary.isLocallyCoveredOf(context)
+      ? Duration.zero
+      : const Duration(milliseconds: 280),
   curve: Curves.easeOut,
   child: child,
   // 全显后撤掉透明图层，避免悬停变换仍进入整数像素对齐路径。

@@ -14,6 +14,7 @@ class FilmSegmentedControl<T> extends StatelessWidget {
     this.onSecondaryTapDown,
     this.compact = false,
     this.blur = true,
+    this.onSlideEnd,
   }) : assert(segments.length > 0);
 
   static const slideDuration = Duration(milliseconds: 300);
@@ -28,6 +29,7 @@ class FilmSegmentedControl<T> extends StatelessWidget {
 
   /// 背后没有画面内容时关闭，省去每帧一次的背景模糊。
   final bool blur;
+  final VoidCallback? onSlideEnd;
 
   @override
   Widget build(BuildContext context) {
@@ -142,8 +144,12 @@ class FilmSegmentedControl<T> extends StatelessWidget {
         Positioned.fill(
           child: IgnorePointer(
             child: AnimatedAlign(
-              duration: slideDuration,
+              duration:
+                  onSlideEnd != null && MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : slideDuration,
               curve: Curves.easeOutCubic,
+              onEnd: onSlideEnd,
               alignment: AlignmentDirectional(
                 vertical ? 0 : position,
                 vertical ? position : 0,

@@ -180,8 +180,15 @@ class _FilmDetailPageState extends State<FilmDetailPage>
     value: 1,
     duration: AppTheme.hoverDuration,
   );
-  bool _changingSelection = false;
-  ({int? number})? _pendingSeason;
+  late final _selectionLoads = SkeletonLoadTracker(
+    onChanged: _checkSelectionReveal,
+  );
+  final _pendingSeason = ValueNotifier<({int? number})?>(null);
+  bool _changingVersion = false, _committingSeason = false;
+  bool _selectionMinimumElapsed = false, _selectionCheckScheduled = false;
+  Timer? _selectionTimer;
+  bool get _changingSelection =>
+      _changingVersion || _committingSeason || _pendingSeason.value != null;
   final _workVersionField = GlobalKey<FormFieldState<String>>();
   final _seasonVersionFields = <int, GlobalKey<FormFieldState<String>>>{};
   List<FilmResource>? _visibleSnapshot;
@@ -240,39 +247,103 @@ class _FilmDetailPageState extends State<FilmDetailPage>
           ),
         );
 
-  Future<void> _openVersionItem(MediaLibraryItem item) =>
-      widget.onOpenItem(_versionItem(item));
-
-  Future<void> _changeSeason(int? number) async {
+  Future<void> _openVersionItem(MediaLibraryItem item) async {
     if (_changingSelection) return;
-    _selectionReveal.value = 0;
-    setState(() {
-      _changingSelection = true;
-      _pendingSeason = (number: number);
-    });
-    // 先提交选中指示器，再替换剧集区域。
-    await WidgetsBinding.instance.endOfFrame;
-    if (!mounted) return;
-    setState(() {
-      if (_seasonNumbers.contains(number)) _activeSeason = number;
-      _pendingSeason = null;
-      _changingSelection = false;
-    });
-    _revealSelection();
+    await widget.onOpenItem(_versionItem(item));
   }
 
-  void _revealSelection() {
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _selectionReveal.value = 1;
-    } else {
-      _selectionReveal.forward();
+  void _changeSeason(int? number) {
+    if (_changingVersion || _committingSeason) return;
+    final wasMoving = _pendingSeason.value != null;
+    _pendingSeason.value = number == _activeSeason ? null : (number: number);
+    if (_pendingSeason.value == null) {
+      _checkSelectionReveal();
+    } else if (!wasMoving) {
+      _coverSelection();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_changingVersion) _waitForSelection();
+      });
     }
   }
 
-  Future<void> _changeVersion(String key, {int? season}) async {
-    if (_changingSelection) return;
+  Future<void> _commitSeasonAfterSlide(({int? number})? target) async {
+    if (target == null || target != _pendingSeason.value) return;
+    _committingSeason = true;
+    // 运动末帧提交后，再在已显示的骨架下挂载目标季。
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    setState(() {
+      if (_seasonNumbers.contains(target.number)) _activeSeason = target.number;
+      _pendingSeason.value = null;
+      _committingSeason = false;
+    });
+    _checkSelectionReveal();
+  }
+
+  void _coverSelection() {
+    _selectionTimer?.cancel();
+    _selectionMinimumElapsed = false;
     _selectionReveal.value = 0;
-    setState(() => _changingSelection = true);
+  }
+
+  void _waitForSelection() {
+    _selectionTimer?.cancel();
+    _selectionTimer = Timer(const Duration(milliseconds: 300), () {
+      _selectionMinimumElapsed = true;
+      _checkSelectionReveal();
+    });
+  }
+
+  bool get _canRevealSelection =>
+      _selectionMinimumElapsed &&
+      !_changingSelection &&
+      _selectionLoads.isReady;
+
+  void _checkSelectionReveal() {
+    if (!mounted || !_canRevealSelection || _selectionCheckScheduled) return;
+    _selectionCheckScheduled = true;
+    final binding = WidgetsBinding.instance;
+    binding.addPostFrameCallback((_) {
+      if (!mounted || !_canRevealSelection) {
+        _selectionCheckScheduled = false;
+        return;
+      }
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _selectionCheckScheduled = false;
+        _selectionMinimumElapsed = false;
+        _selectionReveal.value = 1;
+        return;
+      }
+      const prepaintProgress = SkeletonRegion.localPrepaintProgress;
+      _selectionReveal.value = prepaintProgress;
+      binding.addPostFrameCallback((_) {
+        _selectionCheckScheduled = false;
+        if (!mounted || _selectionReveal.value != prepaintProgress) return;
+        if (_canRevealSelection) {
+          _selectionMinimumElapsed = false;
+          _selectionReveal.forward();
+        } else {
+          _selectionReveal.value = 0;
+        }
+      });
+      binding.scheduleFrame();
+    });
+    binding.ensureVisualUpdate();
+  }
+
+  Future<void> _changeVersion(String key, {int? season}) async {
+    final field = season == null
+        ? _workVersionField
+        : _seasonVersionFields[season];
+    final previous = season == null
+        ? _versionSelection?.defaultKey
+        : _versionSelection?.forSeason(season);
+    if (_changingSelection) {
+      field?.currentState?.didChange(previous);
+      return;
+    }
+    _coverSelection();
+    setState(() => _changingVersion = true);
     try {
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted) return;
@@ -293,23 +364,15 @@ class _FilmDetailPageState extends State<FilmDetailPage>
         });
         await _load(playbackOnly: true);
       } else {
-        if (season == null) {
-          _workVersionField.currentState?.didChange(
-            _versionSelection?.defaultKey,
-          );
-        } else {
-          _seasonVersionFields[season]?.currentState?.didChange(
-            _versionSelection?.forSeason(season),
-          );
-        }
+        field?.currentState?.didChange(previous);
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(const SPNotice(content: AppText('版本选择保存失败')));
       }
     } finally {
       if (mounted) {
-        setState(() => _changingSelection = false);
-        _revealSelection();
+        setState(() => _changingVersion = false);
+        _waitForSelection();
       }
     }
   }
@@ -369,6 +432,8 @@ class _FilmDetailPageState extends State<FilmDetailPage>
     _playbackStore?.removeListener(_scheduleContinue);
     _scroll.dispose();
     _textColors.dispose();
+    _selectionTimer?.cancel();
+    _pendingSeason.dispose();
     _selectionReveal.dispose();
     super.dispose();
   }
@@ -906,6 +971,13 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                 numbers.whereType<int>().where((n) => n > 0).firstOrNull ??
                 numbers.firstOrNull;
           }
+          final pending = _pendingSeason.value;
+          if (pending != null &&
+              (work?.type != FilmMediaType.tv ||
+                  !numbers.contains(pending.number))) {
+            _pendingSeason.value = null;
+            _checkSelectionReveal();
+          }
           _loading = false;
         });
         if (continueGeneration != _continueGeneration) _scheduleContinue();
@@ -1068,6 +1140,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                 : context.l10n.format('第 {season} 季', {'season': number}));
 
   Future<void> _playDefault(FilmResource resource) async {
+    if (_changingSelection) return;
     if (resource.type == FilmMediaType.tv && !resource.isDisc) {
       await _openVersionItem(resource.playbackItem);
       return;
@@ -1109,16 +1182,19 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                 width: width,
                 child: SkeletonRegion(
                   borderRadius: AppTheme.panelRadius,
-                  child: Column(
-                    children: [
-                      const AspectRatio(aspectRatio: 16 / 9),
-                      Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: SizedBox(
-                          height: MediaQuery.textScalerOf(context).scale(40),
+                  glassCard: true,
+                  child: FilmCardGlass(
+                    child: Column(
+                      children: [
+                        const AspectRatio(aspectRatio: 16 / 9),
+                        Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: SizedBox(
+                            height: MediaQuery.textScalerOf(context).scale(40),
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -1200,6 +1276,8 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                     child: SkeletonRegion(
                       borderRadius: AppTheme.panelRadius,
                       localReveal: _selectionReveal,
+                      localLoads: _selectionLoads,
+                      glassCard: true,
                       child: FilmEpisodeCard(
                         resource: resources[i],
                         stableEpisodeIdentity: true,
@@ -1330,9 +1408,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
 
   Widget _seasonSelector(FilmWork work) => LayoutBuilder(
     builder: (context, constraints) {
-      final season = _pendingSeason == null
-          ? _activeSeason
-          : _pendingSeason!.number;
+      final season = _activeSeason;
       final versionFamilies = season == null
           ? const <FilmVersionFamily>[]
           : _versions.families
@@ -1364,36 +1440,40 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                   builder: (controller) => SingleChildScrollView(
                     controller: controller,
                     scrollDirection: Axis.horizontal,
-                    child: FilmSegmentedControl<int?>(
-                      compact: true,
-                      selected: season,
-                      onSelectionChanged: _changeSeason,
-                      onSecondaryTapDown: (number, position) {
-                        if (_changingSelection || number == null) return;
-                        showFilmWatchMenu(
-                          context,
-                          catalog: widget.catalog,
-                          playlistScope: FilmPlaylistScope.work(
-                            work.id,
-                            season: number,
-                          ),
-                          title:
-                              '${work.title} S${number.toString().padLeft(2, '0')}',
-                          position: position,
-                          resources: _resources
-                              .where((r) => r.season == number)
-                              .toList(),
-                        );
-                      },
-                      segments: [
-                        for (final number in _seasonNumbers)
-                          ButtonSegment<int?>(
-                            value: number,
-                            label: Text(
-                              '${_seasonLabel(number)} (${_seasonResources(number).length})',
+                    child: ValueListenableBuilder(
+                      valueListenable: _pendingSeason,
+                      builder: (context, target, _) => FilmSegmentedControl<int?>(
+                        compact: true,
+                        selected: target == null ? season : target.number,
+                        onSelectionChanged: _changeSeason,
+                        onSlideEnd: () => _commitSeasonAfterSlide(target),
+                        onSecondaryTapDown: (number, position) {
+                          if (_changingSelection || number == null) return;
+                          showFilmWatchMenu(
+                            context,
+                            catalog: widget.catalog,
+                            playlistScope: FilmPlaylistScope.work(
+                              work.id,
+                              season: number,
                             ),
-                          ),
-                      ],
+                            title:
+                                '${work.title} S${number.toString().padLeft(2, '0')}',
+                            position: position,
+                            resources: _resources
+                                .where((r) => r.season == number)
+                                .toList(),
+                          );
+                        },
+                        segments: [
+                          for (final number in _seasonNumbers)
+                            ButtonSegment<int?>(
+                              value: number,
+                              label: Text(
+                                '${_seasonLabel(number)} (${_seasonResources(number).length})',
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -1502,7 +1582,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
       tooltip: customized ? context.l10n.text('全剧版本（部分季已单独设置）') : null,
       value: selection.defaultKey,
       onChanged:
-          !_changingSelection && (_versions.families.length > 1 || customized)
+          !_changingVersion && (_versions.families.length > 1 || customized)
           ? (key) {
               if (key != null) _changeVersion(key);
             }
@@ -1749,6 +1829,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SkeletonRegion(
+          localReveal: _selectionReveal,
           child: AppText(
             _continueRecord == null ? '开始播放' : '继续播放',
             style: Theme.of(context).textTheme.titleMedium,
@@ -1759,10 +1840,15 @@ class _FilmDetailPageState extends State<FilmDetailPage>
           width: FilmContinueCard.landscapeWidth,
           height: FilmContinueCard.landscapeHeight,
           child: SkeletonRegion(
-            borderRadius: AppTheme.panelRadius,
+            borderRadius: AppTheme.stillRadius,
             localReveal: _selectionReveal,
+            localLoads: _selectionLoads,
+            glassCard: true,
             child: record == null
-                ? const SizedBox.expand()
+                ? const FilmCardGlass(
+                    borderRadius: AppTheme.stillRadius,
+                    child: SizedBox.expand(),
+                  )
                 : FilmContinueCard(
                     catalog: widget.catalog,
                     record: record,
@@ -1772,11 +1858,15 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                         ? null
                         : (position) =>
                               widget.onContinueMenu!(record, position),
-                    onTap: () =>
-                        _continueRecord != null &&
-                            widget.onContinueSelected != null
-                        ? widget.onContinueSelected!(record)
-                        : widget.onOpenItem(record.item),
+                    onTap: () {
+                      if (_changingSelection) return;
+                      if (_continueRecord != null &&
+                          widget.onContinueSelected != null) {
+                        widget.onContinueSelected!(record);
+                      } else {
+                        widget.onOpenItem(record.item);
+                      }
+                    },
                   ),
           ),
         ),
@@ -2091,7 +2181,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                                                                 _loading)
                                                               FilmDetailPlayButton(
                                                                 onPressed:
-                                                                    _changingSelection ||
+                                                                    _changingVersion ||
                                                                         playable ==
                                                                             null
                                                                     ? null
