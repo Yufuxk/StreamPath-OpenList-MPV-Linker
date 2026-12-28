@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 import '../theme/glass_tokens.dart';
 import 'film_detail_buttons.dart';
+import 'skeleton_scope.dart';
 import 'sp_icons.dart';
 import 'sp_menu.dart';
 
@@ -327,27 +328,50 @@ class _FilmDetailDropdownState<T> extends State<FilmDetailDropdown<T>> {
     );
 
     if (pill) {
+      final opacity = SkeletonRegion.surfaceContentOpacityOf(context) ?? 1;
       result = AnimatedContainer(
         duration: _duration,
         curve: Curves.easeOutCubic,
         width: fieldWidth,
         height: height,
-        // 描边在裁剪外绘制，避免圆弧边缘被重复裁剪。
-        foregroundDecoration: BoxDecoration(
-          borderRadius: radius,
-          border: Border.all(color: foreground.withValues(alpha: borderAlpha)),
-        ),
-        child: ClipRRect(
-          borderRadius: radius,
-          child: BackdropFilter(
-            filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-            child: AnimatedContainer(
-              duration: _duration,
-              curve: Curves.easeOutCubic,
-              color: fill,
-              child: Material(type: MaterialType.transparency, child: result),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            ClipRRect(
+              borderRadius: radius,
+              child: BackdropFilter(
+                filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                child: SkeletonContentOpacity(
+                  opacity: opacity,
+                  child: AnimatedContainer(
+                    duration: _duration,
+                    curve: Curves.easeOutCubic,
+                    color: fill,
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: result,
+                    ),
+                  ),
+                ),
+              ),
             ),
-          ),
+            IgnorePointer(
+              child: SkeletonContentOpacity(
+                opacity: opacity,
+                child: AnimatedContainer(
+                  duration: _duration,
+                  curve: Curves.easeOutCubic,
+                  // 描边独立于圆角裁剪，保留完整的圆弧边缘。
+                  decoration: BoxDecoration(
+                    borderRadius: radius,
+                    border: Border.all(
+                      color: foreground.withValues(alpha: borderAlpha),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       );
     } else {

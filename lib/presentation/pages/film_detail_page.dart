@@ -1182,7 +1182,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                 width: width,
                 child: SkeletonRegion(
                   borderRadius: AppTheme.panelRadius,
-                  glassCard: true,
+                  separateSurface: true,
                   child: FilmCardGlass(
                     child: Column(
                       children: [
@@ -1277,7 +1277,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
                       borderRadius: AppTheme.panelRadius,
                       localReveal: _selectionReveal,
                       localLoads: _selectionLoads,
-                      glassCard: true,
+                      separateSurface: true,
                       child: FilmEpisodeCard(
                         resource: resources[i],
                         stableEpisodeIdentity: true,
@@ -1323,6 +1323,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
   Widget _extraFilterControl(List<FilmResource> resources) => SkeletonRegion(
     borderRadius: AppTheme.pillRadius,
     localReveal: _selectionReveal,
+    separateSurface: true,
     child: FilmExtraFilter(
       store: widget.catalog.store,
       resources: resources,
@@ -1517,10 +1518,17 @@ class _FilmDetailPageState extends State<FilmDetailPage>
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Expanded(child: controls),
-          if (season == 0) ...[
-            const SizedBox(width: 16),
-            _extraFilterControl(_seasonResources(0)),
-          ],
+          ValueListenableBuilder(
+            valueListenable: _pendingSeason,
+            builder: (context, target, _) {
+              final filterSeason = target == null ? season : target.number;
+              if (filterSeason != 0) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsetsDirectional.only(start: 16),
+                child: _extraFilterControl(_seasonResources(0)),
+              );
+            },
+          ),
         ],
       );
     },
@@ -1843,7 +1851,7 @@ class _FilmDetailPageState extends State<FilmDetailPage>
             borderRadius: AppTheme.stillRadius,
             localReveal: _selectionReveal,
             localLoads: _selectionLoads,
-            glassCard: true,
+            separateSurface: true,
             child: record == null
                 ? const FilmCardGlass(
                     borderRadius: AppTheme.stillRadius,

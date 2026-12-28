@@ -64,7 +64,7 @@ void main() {
                           valueListenable: reveal,
                           builder: (_, progress, child) => SkeletonRegion(
                             localReveal: AlwaysStoppedAnimation(progress),
-                            glassCard: true,
+                            separateSurface: true,
                             child: child!,
                           ),
                           child: const FilmCardGlass(child: SizedBox.expand()),

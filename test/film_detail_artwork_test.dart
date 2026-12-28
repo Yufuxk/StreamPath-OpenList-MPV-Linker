@@ -1213,6 +1213,18 @@ void main() {
       );
       final beforeSwitch =
           tester.getCenter(indicator).dx - tester.getTopLeft(control).dx;
+      final extraFilter = find.byKey(const Key('film-extra-filter'));
+      final extraRegion = find
+          .ancestor(of: extraFilter, matching: find.byType(SkeletonRegion))
+          .first;
+      final extraSkeleton = find.descendant(
+        of: extraRegion,
+        matching: find.byType(CinematicSkeleton),
+      );
+      final extraBlur = find.descendant(
+        of: extraFilter,
+        matching: find.byType(BackdropFilter),
+      );
       double cardOpacity() => tester
           .widget<SkeletonContentOpacity>(
             find
@@ -1248,6 +1260,14 @@ void main() {
       await tester.pump();
       expect(tester.element(slider), same(sliderElement));
       expect(tester.widget<FilmSegmentedControl<int?>>(control).selected, 0);
+      expect(extraFilter, findsOneWidget);
+      expect(extraSkeleton, findsOneWidget);
+      expect(extraFilter.hitTestable(), findsNothing);
+      expect(
+        find.ancestor(of: extraBlur, matching: find.bySubtype<Opacity>()),
+        findsNothing,
+      );
+      final extraBlurRender = tester.renderObject(extraBlur);
       expectFrostedPlaceholder(cards.first);
       expect(cardOpacity(), 0);
       await tester.pump(const Duration(milliseconds: 85));
@@ -1272,9 +1292,11 @@ void main() {
       await tester.pump();
       expect(tester.widget<FilmEpisodeCard>(cards).resource.season, 0);
       expect(cardOpacity(), 0);
+      expect(extraSkeleton, findsOneWidget);
       if (scale == 1) {
         await tester.pump(const Duration(milliseconds: 400));
         expect(cardOpacity(), 0);
+        expect(extraSkeleton, findsOneWidget);
         expect(find.text('1. Cold special').hitTestable(), findsNothing);
         final file = File(
           p.join(
@@ -1286,6 +1308,8 @@ void main() {
       }
       await settle(tester);
       expect(cardOpacity(), 1);
+      expect(extraSkeleton, findsNothing);
+      expect(tester.renderObject(extraBlur), same(extraBlurRender));
       final afterSwitch =
           tester.getCenter(indicator).dx - tester.getTopLeft(control).dx;
       expect(midSwitch, greaterThan(beforeSwitch));
@@ -1307,11 +1331,13 @@ void main() {
       // 运动过程中改选时，只挂载最后一次选择对应的卡片。
       tester.widget<FilmSegmentedControl<int?>>(control).onSelectionChanged(1);
       await tester.pump();
+      expect(extraFilter, findsNothing);
       await tester.pump(const Duration(milliseconds: 85));
       await tester.ensureVisible(find.text('集号待确认 (1)'));
       await tester.tap(find.text('集号待确认 (1)'));
       await tester.pump();
       expect(tester.widget<FilmEpisodeCard>(cards).resource.season, 0);
+      expect(extraFilter, findsNothing);
       await settle(tester);
       expect(
         tester

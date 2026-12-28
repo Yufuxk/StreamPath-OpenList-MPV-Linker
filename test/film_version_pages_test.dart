@@ -313,8 +313,11 @@ void main() {
         'TV/A/S01/E1.mkv',
         'TV/A/S01/E2.mkv',
         'TV/A/S02/E1.mkv',
+        'TV/A/Specials/E1.mkv',
         'TV/B/S01/E1.mkv',
         'TV/B/S01/E3.mkv',
+        'TV/B/Specials/E1.mkv',
+        'TV/B/Specials/E2.mkv',
       ];
       await catalog.store.stage(root, generation, [
         for (final path in paths)
@@ -363,7 +366,14 @@ void main() {
       final rows = await catalog.store.resources();
       await catalog.store.mapEpisodes({
         for (final r in rows)
-          r: (r.path.contains('/S02/') ? 2 : 1, int.parse(r.name[1])),
+          r: (
+            r.path.contains('/Specials/')
+                ? 0
+                : r.path.contains('/S02/')
+                ? 2
+                : 1,
+            int.parse(r.name[1]),
+          ),
       });
       workId = rows.first.workId!;
       versions = FilmVersionIndex(await catalog.store.resources());
@@ -774,6 +784,38 @@ void main() {
     await settleVersions(tester);
     expect(continueCard().record.item.targetPath, contains('/B/S01/E3.mkv'));
     expect(continueCard().positionMs, 20000);
+
+    tester
+        .widget<FilmSegmentedControl<int?>>(
+          find.byType(FilmSegmentedControl<int?>),
+        )
+        .onSelectionChanged(0);
+    await settleVersions(tester);
+    expect(find.text('全部特典 (2)'), findsOneWidget);
+    final extraFilter = find.byKey(const Key('film-extra-filter'));
+    final extraSkeleton = find.descendant(
+      of: find
+          .ancestor(of: extraFilter, matching: find.byType(SkeletonRegion))
+          .first,
+      matching: find.byType(CinematicSkeleton),
+    );
+    final extraBlur = find.descendant(
+      of: extraFilter,
+      matching: find.byType(BackdropFilter),
+    );
+    final extraBlurRender = tester.renderObject(extraBlur);
+    changeSeason(a.key);
+    await tester.pump();
+    expect(extraSkeleton, findsOneWidget);
+    expect(
+      find.ancestor(of: extraBlur, matching: find.bySubtype<Opacity>()),
+      findsNothing,
+    );
+    await settleVersions(tester);
+    expect(extraSkeleton, findsNothing);
+    expect(find.text('全部特典 (1)'), findsOneWidget);
+    expect(tester.renderObject(extraBlur), same(extraBlurRender));
+
     for (final locale in const [
       Locale('zh', 'CN'),
       Locale('zh', 'TW'),

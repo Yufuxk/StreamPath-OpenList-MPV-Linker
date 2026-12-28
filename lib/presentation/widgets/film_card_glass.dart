@@ -22,7 +22,7 @@ class FilmCardGlass extends StatelessWidget {
   Widget build(BuildContext context) {
     if (!enabled) return child;
     final theme = Theme.of(context);
-    final opacity = SkeletonRegion.cardContentOpacityOf(context);
+    final opacity = SkeletonRegion.surfaceContentOpacityOf(context);
     final tint = theme.colorScheme.surfaceContainerLow.withValues(
       alpha: .68 * (opacity ?? 1),
     );

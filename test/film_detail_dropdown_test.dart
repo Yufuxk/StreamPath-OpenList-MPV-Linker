@@ -130,8 +130,15 @@ void main() {
       of: dropdown,
       matching: find.byType(ClipRRect),
     );
-    final shell = tester.widget<AnimatedContainer>(
-      find.ancestor(of: clip, matching: find.byType(AnimatedContainer)),
+    final borderLayer = tester.widget<AnimatedContainer>(
+      find.descendant(
+        of: dropdown,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is AnimatedContainer &&
+              (widget.decoration as BoxDecoration?)?.border != null,
+        ),
+      ),
     );
     final pillFill = tester.widget<AnimatedContainer>(
       find.descendant(of: clip, matching: find.byType(AnimatedContainer)),
@@ -141,7 +148,7 @@ void main() {
       Colors.black.withValues(alpha: .6),
     );
     expect(tester.widget<ClipRRect>(clip).borderRadius, AppTheme.pillRadius);
-    final foreground = shell.foregroundDecoration! as BoxDecoration;
+    final foreground = borderLayer.decoration! as BoxDecoration;
     expect(foreground.borderRadius, AppTheme.pillRadius);
     final border = foreground.border! as Border;
     expect(border.top.color, Colors.white.withValues(alpha: .15));

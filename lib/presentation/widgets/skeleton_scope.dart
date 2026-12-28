@@ -144,12 +144,12 @@ class _SkeletonLocalData extends InheritedWidget {
       tracker != oldWidget.tracker || reveal != oldWidget.reveal;
 }
 
-class _SkeletonCardData extends InheritedWidget {
-  const _SkeletonCardData({required this.opacity, required super.child});
+class _SkeletonSurfaceData extends InheritedWidget {
+  const _SkeletonSurfaceData({required this.opacity, required super.child});
   final double opacity;
 
   @override
-  bool updateShouldNotify(_SkeletonCardData oldWidget) =>
+  bool updateShouldNotify(_SkeletonSurfaceData oldWidget) =>
       opacity != oldWidget.opacity;
 }
 
@@ -259,7 +259,7 @@ class SkeletonRegion extends StatelessWidget {
     this.placeholder,
     this.localReveal,
     this.localLoads,
-    this.glassCard = false,
+    this.separateSurface = false,
   });
   static const localPrepaintProgress = .002;
 
@@ -269,11 +269,12 @@ class SkeletonRegion extends StatelessWidget {
   final Animation<double>? localReveal;
   final SkeletonLoadTracker? localLoads;
 
-  /// 卡片底板独立采样，入场和同页切换共用上方的骨架。
-  final bool glassCard;
+  /// 毛玻璃底板独立采样，由内容控件应用前景透明度。
+  final bool separateSurface;
 
-  static double? cardContentOpacityOf(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<_SkeletonCardData>()?.opacity;
+  static double? surfaceContentOpacityOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<_SkeletonSurfaceData>()
+      ?.opacity;
 
   @override
   Widget build(BuildContext context) {
@@ -307,8 +308,8 @@ class SkeletonRegion extends StatelessWidget {
           excluding: progress != 1,
           child: IgnorePointer(
             ignoring: progress != 1,
-            child: glassCard
-                ? _SkeletonCardData(opacity: opacity, child: child!)
+            child: separateSurface
+                ? _SkeletonSurfaceData(opacity: opacity, child: child!)
                 : SkeletonContentOpacity(opacity: opacity, child: child),
           ),
         );
