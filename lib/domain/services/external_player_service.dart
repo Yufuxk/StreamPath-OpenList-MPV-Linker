@@ -43,6 +43,7 @@ import 'session_progress_sync_coordinator.dart';
 import 'webdav_font_localizer.dart';
 import 'webdav_font_cache.dart';
 import 'webdav_font_matcher.dart';
+import 'webdav_service.dart' show WebDavCredentialSnapshot;
 import 'webdav_subtitle_localizer.dart';
 
 /// 测试或平台适配可注入的 mpv 缓存属性更新器。
@@ -353,6 +354,11 @@ class _PlayerSessionRuntime {
   int queueSerial = 0;
   bool rollingQueue = false;
   bool restoreArtifactsFailed = false;
+  bool routesVideoSources = false;
+  MpvPropertySubscription? videoSourceEvents;
+  final videoSourcePlaylists = <String, (int, int)>{};
+  String? openedVideoSource;
+  int videoSourceRequest = 0;
 
   /// 隐式窗口包含当前项在内的最大集数。
   int get implicitWindowSize =>
@@ -384,6 +390,7 @@ class _PlayerSessionRuntime {
   final int progressGeneration;
   final int ownershipGeneration;
   String? currentTrackUrl;
+  String? currentReportedTrack;
   int? currentPlaylistPos;
   final List<MediaEntry> entries;
   final List<String> watchLaterUrls;
@@ -532,6 +539,13 @@ class ExternalPlayerService {
   /// 分类注入的影片元数据解析器；null 时按无元数据处理。
   PlaybackMediaInfoResolver? mediaInfoResolver;
   Future<void> Function()? beforeNetworkLoad;
+  Future<PreparedVideoItem?> Function(String sourceId, String path)?
+  cachedVideoSource;
+  Future<(PreparedVideoItem, WebDavCredentialSnapshot?)> Function(
+    String sourceId,
+    VideoQueueVersion version,
+  )?
+  prepareVideoSource;
 
   final PlaybackLinkRecoveryProvider _linkRecoveryProvider;
   final PlaybackServerRestarter _serverRestarter;
@@ -591,7 +605,9 @@ class ExternalPlayerService {
           index != null && index >= 0 && index < runtime.entries.length
           ? runtime.entries[index]
           : null;
-      final target = plan == null ? runtime.currentTrackUrl : entry?.url;
+      final target = plan == null
+          ? runtime.currentReportedTrack ?? runtime.currentTrackUrl
+          : entry?.url;
       if (target == null) continue;
       snapshots.add((
         sourceId: runtime.profileId,
@@ -619,8 +635,9 @@ class ExternalPlayerService {
       final entry = index >= 0 && index < runtime.entries.length
           ? runtime.entries[index]
           : null;
-      if ((entry != null &&
-                  ['http', 'https'].contains(Uri.tryParse(entry.url)?.scheme) ||
+      final source = runtime.openedVideoSource ?? entry?.url;
+      if ((source != null &&
+                  ['http', 'https'].contains(Uri.tryParse(source)?.scheme) ||
               entry == null &&
                   runtime.launchContext?.isLocal != true &&
                   !runtime.profileId.startsWith('local:')) &&
@@ -633,9 +650,12 @@ class ExternalPlayerService {
   }
 
   Set<String> get playbackFiles => {
-    for (final session in _sessions.values)
+    for (final session in _sessions.values) ...[
+      if (session.openedVideoSource case final path? when p.isAbsolute(path))
+        path,
       for (final entry in session.entries)
         if (entry.progressTarget != null) entry.url,
+    ],
   };
   final Map<String, _PlaybackRecoveryState> _recoveryStates = {};
   final Map<String, int> _launchOwnership = {};
@@ -937,11 +957,9 @@ class ExternalPlayerService {
     }
 
     // ── 2. 认证注入 ───────────────────────────────────────────
-    if (entries.any(
-      (entry) =>
-          entry.progressTarget == null &&
-          ['http', 'https'].contains(Uri.tryParse(entry.url)?.scheme),
-    )) {
+    final startEntry = entries[playlistStart];
+    if (startEntry.progressTarget == null &&
+        ['http', 'https'].contains(Uri.tryParse(startEntry.url)?.scheme)) {
       await beforeNetworkLoad?.call();
     }
     final isMpv = _isMpvExecutable(config.executable);
@@ -989,6 +1007,8 @@ class ExternalPlayerService {
     final recoveryNextSeason = hasNextSeason ? nextSeason : null;
     final listMode =
         isMpv && (implicit || entries.length > 1 || seasonTransition);
+    final routeVideoSources =
+        listMode && !launchContext.isLocal && cachedVideoSource != null;
     // 缓存来源的 WebDAV 客户端不带来源凭据，同源字幕必须先取回本地；
     // 可直接嵌入凭据的来源继续由 MPV 直接加载。
     final subtitleLocalizations = <String, Future<SubtitleItem?>>{};
@@ -1122,6 +1142,7 @@ class ExternalPlayerService {
     if (implicit) {
       args.addAll(['--idle=yes', '--keep-open=no', '--force-window=yes']);
     }
+    if (routeVideoSources) args.add('--prefetch-playlist=no');
     if (isMpv) {
       // 播放列表由 StreamPath 管理；关闭 mpv 常见的 autoload.lua 自动补全。
       args.addAll([
@@ -1308,7 +1329,8 @@ class ExternalPlayerService {
         seasonFontPaths = fontPaths;
         if (!seasonTransition &&
             !implicit &&
-            (currentDeferredFonts != null ||
+            (routeVideoSources ||
+                currentDeferredFonts != null ||
                 fontPaths.any((path) => path != null))) {
           final fontScript = fontPaths.length == 1 && fontPaths.first != null
               ? await MpvScripts.ensureFontDirectory(
@@ -1383,7 +1405,7 @@ class ExternalPlayerService {
       if (!seasonTransition &&
           !implicit &&
           subtitleInjectionEnabled &&
-          entries.any((e) => e.subtitle != null)) {
+          (routeVideoSources || entries.any((e) => e.subtitle != null))) {
         final subtitleScript = listMode
             ? await MpvScripts.ensurePlaylistSubtitles(
                 entries,
@@ -1456,9 +1478,10 @@ class ExternalPlayerService {
               id: '${artifactSessionId}_next',
             ),
         ]) {
-          if (!audioSeason.entries.any(
-            (entry) => entry.externalAudioTracks.isNotEmpty,
-          )) {
+          if (!routeVideoSources &&
+              !audioSeason.entries.any(
+                (entry) => entry.externalAudioTracks.isNotEmpty,
+              )) {
             continue;
           }
           final audioScript = await MpvScripts.ensureExternalAudioTracks(
@@ -1540,6 +1563,8 @@ class ExternalPlayerService {
           episodeFailureMode: episodeFailureMode,
           seasonPlanFile: seasonPlanFilePath,
           seasonMarkerFile: seasonMarkerFilePath,
+          routeVideoSources: routeVideoSources,
+          videoSourceResume: config.resumeEnabled,
         );
         await ensureOwned();
         artifactPaths.add(currentScript);
@@ -1795,12 +1820,25 @@ class ExternalPlayerService {
       webDavFontLoader: webDavFontLoader,
       webDavFontFileLoader: webDavFontFileLoader,
       artifactPaths:
-          (seasonTransition || implicit || deferredFontLists.isNotEmpty)
+          (seasonTransition ||
+              implicit ||
+              routeVideoSources ||
+              deferredFontLists.isNotEmpty)
           ? List<String>.of(artifactPaths)
           : List<String>.unmodifiable(artifactPaths),
     );
     runtime.persistentFontPaths.addAll(persistentFontPaths);
     runtime.subtitleLocalizations.addAll(subtitleLocalizations);
+    runtime.routesVideoSources = routeVideoSources;
+    if (routeVideoSources && !implicit) {
+      runtime.videoSourcePlaylists[playlistPath!] = (0, entries.length);
+      if (nextPlaylistPath != null) {
+        runtime.videoSourcePlaylists[nextPlaylistPath] = (
+          entries.length,
+          nextSeason!.entries.length,
+        );
+      }
+    }
     if (recoverySeason != null) {
       runtime.recoverySeasons[playlistPath!] = recoverySeason;
       if (nextPlaylistPath != null && recoveryNextSeason != null) {
@@ -1850,8 +1888,9 @@ class ExternalPlayerService {
         );
       }
     }
-    if (implicit) await _writeSeasonEntries(runtime);
+    if (implicit || routeVideoSources) await _writeSeasonEntries(runtime);
     _sessions[resolvedSessionId] = runtime;
+    if (routeVideoSources) _watchVideoSources(runtime);
     _preparingFontPaths.remove(ownershipGeneration);
     for (final fonts in deferredFontLists) {
       unawaited(_watchDeferredFonts(runtime, fonts, scriptBase!));
@@ -2011,7 +2050,7 @@ class ExternalPlayerService {
         // 与正在监控的曲目不同（URL 编码规范化比较）→ 新集：
         // 重新探测/计算缓存参数并推送，同时更新监控基准。
         if (lines.length >= 2) {
-          final track = stripUserInfo(lines[1].trim());
+          final track = _openedTrack(lines);
           final playlistPos = int.tryParse(lines.first.trim());
           final playlistEntryChanged =
               playlistPos != null &&
@@ -2025,6 +2064,7 @@ class ExternalPlayerService {
             // （前集探测 HEAD 可能 1.5s 超时，慢于轮询 1s），旧集完成
             // 后不得用旧基准覆盖新集的监控/推送。
             runtime.currentTrackUrl = track;
+            runtime.currentReportedTrack = stripUserInfo(lines[1].trim());
             runtime.currentPlaylistPos = playlistPos;
             final generation = ++runtime.trackGeneration;
             // 在同一后台 watcher 内等待策略完成，避免同轮 duration 先于
@@ -2266,7 +2306,7 @@ class ExternalPlayerService {
     try {
       final lines = await File(statusFilePath).readAsLines();
       if (lines.length < 2) return true;
-      final currentTrack = stripUserInfo(lines[1].trim());
+      final currentTrack = _openedTrack(lines);
       final currentPlaylistPos = int.tryParse(lines.first.trim());
       if (currentTrack.isEmpty) return true;
       return _sameTrack(currentTrack, expectedTrack) &&
@@ -2437,6 +2477,10 @@ class ExternalPlayerService {
     } catch (_) {}
     return false;
   }
+
+  static String _openedTrack(List<String> lines) => stripUserInfo(
+    lines.length > 26 && lines[26].isNotEmpty ? lines[26] : lines[1].trim(),
+  );
 
   /// 码率就绪回调（携带 sessionId：同 URL 双会话并发不串线）。
   ///
@@ -3519,13 +3563,21 @@ class ExternalPlayerService {
   Future<void> stopImplicitPlaybackControl() async {
     _queueControlEnabled = false;
     for (final runtime in _sessions.values.toList()) {
-      if (!runtime.rollingQueue || runtime.ipcPipeName == null) continue;
+      if ((!runtime.rollingQueue && !runtime.routesVideoSources) ||
+          runtime.ipcPipeName == null) {
+        continue;
+      }
       if (await runtime.livenessTracker.probe() ==
           PlayerProcessLiveness.exited) {
         continue;
       }
       try {
-        await _sendQueueMessage(runtime, ['streampath-queue-suspend']);
+        if (runtime.routesVideoSources) {
+          await _sendVideoSourceMessage(runtime, ['streampath-video-disable']);
+        }
+        if (runtime.rollingQueue) {
+          await _sendQueueMessage(runtime, ['streampath-queue-suspend']);
+        }
       } on StateError {
         // 播放器已退出时无需再撤回后继。
       } on TimeoutException {
@@ -4157,6 +4209,192 @@ class ExternalPlayerService {
     }
   }
 
+  void _watchVideoSources(_PlayerSessionRuntime runtime) {
+    final events = MpvPropertySubscription(runtime.ipcPipeName!, [
+      'playlist-count',
+    ]);
+    runtime.videoSourceEvents = events;
+    var ready = false;
+    events.events.listen(
+      (event) {
+        if (!identical(_sessions[runtime.sessionId], runtime)) return;
+        if (!ready && event.name == 'playlist-count') {
+          ready = true;
+          unawaited(
+            _sendVideoSourceMessage(runtime, ['streampath-video-ready']),
+          );
+        }
+        if (event.name != 'client-message') return;
+        final values = (event.value as List).cast<String>();
+        if (values.firstOrNull == 'streampath-video-opening' &&
+            values.length == 2) {
+          runtime.openedVideoSource = stripUserInfo(values[1]);
+        } else if (values.firstOrNull == 'streampath-video-request' &&
+            values.length == 6) {
+          unawaited(_replyVideoSource(runtime, values));
+        }
+      },
+      onError: (Object error) async {
+        if (runtime.terminationFuture == null &&
+            await runtime.livenessTracker.sample() ==
+                PlayerProcessLiveness.alive) {
+          debugPrint(
+            'MPV video source events unavailable (${error.runtimeType})',
+          );
+        }
+      },
+    );
+    events.start();
+  }
+
+  Future<void> _sendVideoSourceMessage(
+    _PlayerSessionRuntime runtime,
+    List<String> message,
+  ) async {
+    try {
+      await _sendQueueMessage(runtime, message);
+    } on StateError {
+      // 播放器可在等待响应期间关闭。
+    } on TimeoutException {
+      debugPrint('MPV video source response timed out');
+    }
+  }
+
+  Future<void> _replyVideoSource(
+    _PlayerSessionRuntime runtime,
+    List<String> request,
+  ) async {
+    final [_, token, generation, playlist, position, url] = request;
+    final serial = int.parse(token);
+    runtime.videoSourceRequest = serial;
+    final index = int.parse(position);
+    final physical = stripUserInfo(url);
+    MediaEntry? entry;
+    if (runtime.queueFilePath != null) {
+      final queued = runtime.queueEntries[int.tryParse(generation)];
+      if (queued != null && _sameTrack(stripUserInfo(queued.url), physical)) {
+        entry = runtime.entries[queued.index];
+      }
+    } else {
+      final range = runtime.videoSourcePlaylists[playlist];
+      final expected = range != null && index >= 0 && index < range.$2
+          ? runtime.entries[range.$1 + index]
+          : null;
+      if (expected != null && _sameTrack(expected.url, physical)) {
+        entry = expected;
+      } else {
+        // 旧版 MPV 缺少 playlist-path。原生重排后也仅按唯一地址识别。
+        final entries = range != null
+            ? runtime.entries.getRange(range.$1, range.$1 + range.$2)
+            : playlist.isEmpty
+            ? runtime.entries
+            : const <MediaEntry>[];
+        final matches = entries
+            .where((item) => _sameTrack(item.url, physical))
+            .take(2)
+            .toList();
+        if (matches.length == 1) entry = matches.single;
+      }
+    }
+    final result = <String, Object?>{};
+    final path = entry?.catalogPath;
+    if (entry != null && path != null) {
+      try {
+        final cached = await cachedVideoSource?.call(runtime.profileId, path);
+        var prepared = cached;
+        WebDavCredentialSnapshot? credentials;
+        if (cached == null &&
+            (entry.needsVideoSource ||
+                entry.progressTarget != null && p.isAbsolute(entry.url))) {
+          final version = VideoQueueVersion(
+            path: path,
+            name: p.posix.basename(path),
+          );
+          final resolved = await prepareVideoSource?.call(
+            runtime.profileId,
+            version,
+          );
+          if (resolved != null) (prepared, credentials) = resolved;
+        }
+        if (prepared != null &&
+            (cached != null || !_sameTrack(entry.url, prepared.entry.url))) {
+          final config =
+              runtime.launchContext?.player ??
+              _configStore.current.toPlayerConfig();
+          final origin =
+              runtime.launchContext?.serverUrl ?? credentials?.baseUrl;
+          final username = runtime.username ?? credentials?.username;
+          final password = runtime.password ?? credentials?.password;
+          String auth(String value) =>
+              username?.isNotEmpty == true &&
+                  origin != null &&
+                  isSameOrigin(origin, value)
+              ? embedCredentials(value, username!, password ?? '')
+              : value;
+          final subtitle = prepared.entry.subtitle;
+          result.addAll({
+            'url': auth(prepared.entry.url),
+            'progress': stripUserInfo(prepared.entry.persistentTarget),
+            if (cached != null) 'cached': true,
+            if (config.subtitleInjectionEnabled) ...{
+              'fonts': ?prepared.localFontDirectory,
+              if (subtitle != null)
+                'subtitle': {
+                  'url': auth(subtitle.url),
+                  'name': subtitle.name,
+                  'lang': subtitle.language == SubtitleLanguage.chinese
+                      ? 'chi'
+                      : 'und',
+                },
+            },
+            if (config.externalAudioInjectionEnabled)
+              'audio': [
+                for (final track in prepared.entry.externalAudioTracks)
+                  {'url': auth(track.url), 'name': track.name},
+              ],
+          });
+          if (config.resumeEnabled &&
+              (entry.needsVideoSource ||
+                  entry.persistentTarget != prepared.entry.persistentTarget)) {
+            final progress = await _progressService?.getResumeProgress(
+              prepared.entry.persistentTarget,
+              profileId: runtime.profileId,
+            );
+            result['start'] = progress != null && !progress.isFinishedNearEnd()
+                ? progress.resumeSeconds ?? 0
+                : 0;
+          }
+        }
+      } on AppException {
+        // 原来源准备失败时由 MPV 处理当前项的打开结果。
+      } on FileSystemException {
+        // 缓存盘离线时仍可打开原媒体地址。
+      }
+    }
+    if (!_queueControlEnabled ||
+        !identical(_sessions[runtime.sessionId], runtime) ||
+        runtime.videoSourceRequest != serial) {
+      return;
+    }
+    final opened = result['url'] as String? ?? url;
+    final network = ['http', 'https'].contains(Uri.tryParse(opened)?.scheme);
+    if (network) _networkPreparations++;
+    try {
+      if (network) await beforeNetworkLoad?.call();
+      if (!identical(_sessions[runtime.sessionId], runtime) ||
+          runtime.videoSourceRequest != serial) {
+        return;
+      }
+      await _sendVideoSourceMessage(runtime, [
+        'streampath-video-response',
+        token,
+        jsonEncode(result),
+      ]);
+    } finally {
+      if (network) _networkPreparations--;
+    }
+  }
+
   Future<void> _writeImplicitQueue(
     _PlayerSessionRuntime runtime,
     MpvSessionController controller,
@@ -4240,7 +4478,8 @@ class ExternalPlayerService {
       await _writeImplicitQueue(runtime, controller);
       await _writeSeasonEntries(runtime);
       final progress = await _progressService?.getResumeProgress(
-        runtime.entries[entry.index].persistentTarget,
+        record['progress_target'] as String? ??
+            runtime.entries[entry.index].persistentTarget,
         profileId: runtime.profileId,
       );
       final start =
@@ -4249,6 +4488,10 @@ class ExternalPlayerService {
               !progress.isFinishedNearEnd()
           ? (progress.resumeSeconds ?? 0)
           : 0;
+      if (!runtime.routesVideoSources &&
+          ['http', 'https'].contains(Uri.tryParse(entry.url)?.scheme)) {
+        await beforeNetworkLoad?.call();
+      }
       await _sendQueueMessage(runtime, [
         'streampath-queue-continue',
         '${entry.generation}',
@@ -4465,7 +4708,9 @@ class ExternalPlayerService {
       );
       if (append && !canAppend()) return false;
       final entry = prepared.entry;
-      if (entry.progressTarget == null &&
+      if (!append &&
+          !runtime.routesVideoSources &&
+          entry.progressTarget == null &&
           ['http', 'https'].contains(Uri.tryParse(entry.url)?.scheme)) {
         networkPreparation = true;
         _networkPreparations++;
@@ -4524,7 +4769,8 @@ class ExternalPlayerService {
         runtime.artifactPaths.addAll([playlist, resources]);
         await controller.command(['load-script', resources]);
         if (context.player.externalAudioInjectionEnabled &&
-            entry.externalAudioTracks.isNotEmpty) {
+            (runtime.routesVideoSources ||
+                entry.externalAudioTracks.isNotEmpty)) {
           final script = await MpvScripts.ensureExternalAudioTracks(
             [entry],
             auth,
@@ -4671,6 +4917,11 @@ class ExternalPlayerService {
         'stageNumber': runtime.seasonStageNumber,
         'queueFile': runtime.queueFilePath,
         'queueGeneration': runtime.queueGeneration,
+        if (runtime.routesVideoSources)
+          'videoSourcePlaylists': {
+            for (final row in runtime.videoSourcePlaylists.entries)
+              row.key: [row.value.$1, row.value.$2],
+          },
         'externalAudioInjectionEnabled':
             runtime.launchContext?.player.externalAudioInjectionEnabled ??
             runtime.restoredExternalAudioInjectionEnabled,
@@ -4730,6 +4981,26 @@ class ExternalPlayerService {
     );
     runtime.queueFilePath = json['queueFile'] as String?;
     runtime.queueGeneration = (json['queueGeneration'] as num?)?.toInt() ?? 0;
+    if (json['videoSourcePlaylists']
+        case final Map<String, dynamic> playlists) {
+      runtime.routesVideoSources = true;
+      for (final row in playlists.entries) {
+        final range = row.value;
+        if (range is! List ||
+            range.length != 2 ||
+            range[0] is! int ||
+            range[1] is! int ||
+            range[0] < 0 ||
+            range[1] < 1 ||
+            range[0] + range[1] > runtime.entries.length) {
+          throw const FormatException('Invalid video source playlist');
+        }
+        runtime.videoSourcePlaylists[row.key] = (
+          range[0] as int,
+          range[1] as int,
+        );
+      }
+    }
     runtime.queueSerial = runtime.queueGeneration;
     if (runtime.queueFilePath != null) {
       final queue = jsonDecode(
@@ -4885,7 +5156,10 @@ class ExternalPlayerService {
       if ((launchContext?.player.externalAudioInjectionEnabled ??
               runtime.restoredExternalAudioInjectionEnabled ??
               config.externalAudioInjectionEnabled) &&
-          seasonEntries.any((entry) => entry.externalAudioTracks.isNotEmpty)) {
+          (runtime.routesVideoSources ||
+              seasonEntries.any(
+                (entry) => entry.externalAudioTracks.isNotEmpty,
+              ))) {
         // Lua 初始化可晚于 loadlist，先固定旧列表身份。
         final currentPlaylist =
             await controller.getProperty('playlist') as List;
@@ -4913,6 +5187,12 @@ class ExternalPlayerService {
     if (!identical(_sessions[sessionId], runtime) ||
         runtime.currentSeasonPlaylistPath != currentPlaylistPath) {
       return null;
+    }
+    if (runtime.routesVideoSources) {
+      runtime.videoSourcePlaylists[playlist] = (
+        runtime.entries.length,
+        seasonEntries.length,
+      );
     }
     runtime.entries.addAll(seasonEntries);
     runtime.recoverySeasons[playlist] = season;
@@ -5085,6 +5365,12 @@ class ExternalPlayerService {
       debugPrint('Playback session artifacts could not be restored');
     }
     _sessions[sessionId] = runtime;
+    if (runtime.routesVideoSources &&
+        !runtime.restoreArtifactsFailed &&
+        runtime.ipcPipeName != null &&
+        cachedVideoSource != null) {
+      _watchVideoSources(runtime);
+    }
     _launchOwnership[sessionId] = runtime.ownershipGeneration;
     _lastSessionId = sessionId;
   }
@@ -5471,6 +5757,7 @@ class ExternalPlayerService {
   }
 
   void _cleanupCacheRuntime(_PlayerSessionRuntime runtime) {
+    unawaited(runtime.videoSourceEvents?.dispose());
     runtime.livenessTracker.stop();
     runtime.trackGeneration++;
     _cachePolicy?.stopMonitor(runtime.sessionId, clearSession: true);

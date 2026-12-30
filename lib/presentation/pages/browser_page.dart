@@ -4507,6 +4507,10 @@ class BrowserPageState extends State<BrowserPage> {
               notifyInvalid: true,
             ) !=
             null;
+    final deferLegacySources =
+        cachedStart &&
+        !_isLocal &&
+        p.basename(config.playerExecutable).toLowerCase().contains('mpv');
     final scan =
         playbackScope == VideoPlaybackScope.singleItem ||
             moviePlayback ||
@@ -4657,7 +4661,9 @@ class BrowserPageState extends State<BrowserPage> {
       final item = ordered[i];
       final v = item.entry;
       final cached = await appState.cachedTarget(_sourceId, item.path);
-      if (cachedStart && cached == null) {
+      final deferred =
+          deferLegacySources && cached == null && item.path != targetPath;
+      if (cachedStart && cached == null && !deferLegacySources) {
         playlistIncomplete = true;
         if (clickedIndex >= 0) break;
         continue;
@@ -4666,8 +4672,16 @@ class BrowserPageState extends State<BrowserPage> {
       try {
         url =
             cached?.path ??
-            (v is WebDavFile && v.isStrm
-                ? strmUrls[v.href]
+            (deferred
+                ? Uri(
+                    scheme: MediaEntry.deferredVideoScheme,
+                    host: 'entry',
+                    pathSegments: item.path.split('/'),
+                  ).toString()
+                : v is WebDavFile && v.isStrm
+                ? (cachedStart
+                      ? await _service.fetchStrmUrl(v)
+                      : strmUrls[v.href])
                 : await _resolvedMediaUrl(v));
       } on AppException {
         if (filmVersionContext != null) rethrow;
@@ -4697,18 +4711,26 @@ class BrowserPageState extends State<BrowserPage> {
       entries.add(
         MediaEntry(
           url: url,
-          progressTarget: cached?.progressTarget,
+          progressTarget:
+              cached?.progressTarget ??
+              (deferred ? _service.persistentUrl(v.entryKey) : null),
           title: titles[i],
           catalogPath: item.path,
-          webDavFile: cached == null && v is WebDavFile && !v.isStrm ? v : null,
-          externalAudioTracks: await resourcePreparer.audioFor(
-            v,
-            item.siblings,
-            cachedTracks: cachedItem?.entry.externalAudioTracks ?? const [],
-          ),
+          webDavFile:
+              !deferred && cached == null && v is WebDavFile && !v.isStrm
+              ? v
+              : null,
+          externalAudioTracks: deferred
+              ? const []
+              : await resourcePreparer.audioFor(
+                  v,
+                  item.siblings,
+                  cachedTracks:
+                      cachedItem?.entry.externalAudioTracks ?? const [],
+                ),
           subtitle:
               cachedItem?.entry.subtitle ??
-              (subtitleInjectionEnabled
+              (subtitleInjectionEnabled && !deferred
                   ? await _resolvedSubtitleFor(v, item.siblings)
                   : null),
         ),
@@ -4760,6 +4782,11 @@ class BrowserPageState extends State<BrowserPage> {
         }
       }
       for (final (index, item) in activeVideos.indexed) {
+        if (entries[index].needsVideoSource) {
+          localFonts.add(null);
+          remoteFonts.add(null);
+          continue;
+        }
         final cached = cachedItems[index];
         final cachedFonts = cached?.localFontDirectory;
         if (cachedFonts != null) {
@@ -5468,7 +5495,10 @@ class BrowserPageState extends State<BrowserPage> {
     String? videoSessionId,
   }) async {
     if (!running || lines.length < 5) return;
-    final url = lines[1].trim();
+    final url =
+        videoSessionId != null && lines.length > 27 && lines[27].isNotEmpty
+        ? lines[27]
+        : lines[1].trim();
     final position = double.tryParse(lines[3].trim());
     final duration = double.tryParse(lines[4].trim());
     if (url.isEmpty || position == null || position < 0) return;

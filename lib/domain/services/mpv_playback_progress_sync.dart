@@ -86,6 +86,7 @@ class MpvProgressJournalRecord {
     this.epoch,
     this.recordedAt,
     this.reason,
+    this.progressTarget,
     this.networkFailure = false,
   });
 
@@ -97,6 +98,7 @@ class MpvProgressJournalRecord {
   final String? epoch;
   final int? recordedAt;
   final String? reason;
+  final String? progressTarget;
   final bool networkFailure;
 
   static MpvProgressJournalRecord? tryParse(
@@ -124,6 +126,7 @@ class MpvProgressJournalRecord {
         epoch: epoch,
         recordedAt: (value['recorded_at'] as num?)?.toInt(),
         reason: value['reason'] as String?,
+        progressTarget: value['progress_target'] as String?,
         networkFailure:
             value['network_action'] == 'stop' ||
             value['network_action'] == 'autoSkip',
@@ -146,6 +149,7 @@ class MpvTemporaryProgressRecord {
     required this.durationSeconds,
     this.epoch,
     this.recordedAt,
+    this.progressTarget,
   });
 
   final MpvTemporaryProgressOutcome outcome;
@@ -155,6 +159,7 @@ class MpvTemporaryProgressRecord {
   final double? durationSeconds;
   final String? epoch;
   final int? recordedAt;
+  final String? progressTarget;
 
   static MpvTemporaryProgressRecord? tryParse(
     String line, {
@@ -180,6 +185,7 @@ class MpvTemporaryProgressRecord {
         durationSeconds: (value['duration'] as num?)?.toDouble(),
         epoch: epoch,
         recordedAt: (value['recorded_at'] as num?)?.toInt(),
+        progressTarget: value['progress_target'] as String?,
       );
     } on FormatException {
       return null;
@@ -295,8 +301,11 @@ class MpvPlaybackProgressSynchronizer {
       )) {
         final index = _entryIndexFor(record, entries);
         if (index == null) continue;
-        final cutoff =
-            ignoreBefore[stripUserInfo(entries[index].persistentTarget)];
+        final entry = entries[index];
+        final cleanUrl = stripUserInfo(
+          record.progressTarget ?? entry.persistentTarget,
+        );
+        final cutoff = ignoreBefore[cleanUrl];
         if (cutoff != null &&
             (record.recordedAt ?? 0) <= cutoff.millisecondsSinceEpoch) {
           continue;
@@ -307,11 +316,9 @@ class MpvPlaybackProgressSynchronizer {
                 record.reason == 'eof'
             ? index
             : null;
-        final entry = entries[index];
         final watchLaterUrl = index < watchLaterUrls.length
             ? watchLaterUrls[index]
             : entry.url;
-        final cleanUrl = stripUserInfo(entry.persistentTarget);
         if (record.outcome == MpvProgressOutcome.completed) {
           await progressService.deleteProgress(cleanUrl, profileId: profileId);
           await progressService.deleteTemporaryProgress(
@@ -361,7 +368,10 @@ class MpvPlaybackProgressSynchronizer {
       if (record?.startSeconds == null && watchLaterUrl != entry.url) {
         record = watchLaterIndex.recordFor(entry.url);
       }
-      final cutoff = ignoreBefore[stripUserInfo(entry.persistentTarget)];
+      final cleanUrl = stripUserInfo(
+        journal?.progressTarget ?? entry.persistentTarget,
+      );
+      final cutoff = ignoreBefore[cleanUrl];
       if (record != null && (cutoff != null || watchLaterNotBefore != null)) {
         final modifiedAt = await record.file.lastModified();
         if ((cutoff != null && !modifiedAt.isAfter(cutoff)) ||
@@ -374,7 +384,7 @@ class MpvPlaybackProgressSynchronizer {
       if (start == null) continue;
       final watchLaterDuration = record?.durationSeconds;
       await progressService.saveProgress(
-        url: stripUserInfo(entry.persistentTarget),
+        url: cleanUrl,
         positionMs: (start * 1000).round(),
         durationMs: _durationMs(watchLaterDuration ?? journal?.durationSeconds),
         profileId: profileId,
@@ -413,13 +423,14 @@ class MpvPlaybackProgressSynchronizer {
         entries,
       );
       if (entryIndex == null) continue;
-      final cutoff =
-          ignoreBefore[stripUserInfo(entries[entryIndex].persistentTarget)];
+      final cleanUrl = stripUserInfo(
+        record.progressTarget ?? entries[entryIndex].persistentTarget,
+      );
+      final cutoff = ignoreBefore[cleanUrl];
       if (cutoff != null &&
           (record.recordedAt ?? 0) <= cutoff.millisecondsSinceEpoch) {
         continue;
       }
-      final cleanUrl = stripUserInfo(entries[entryIndex].persistentTarget);
       if (record.outcome == MpvTemporaryProgressOutcome.cleared) {
         await progressService.deleteTemporaryProgress(
           cleanUrl,

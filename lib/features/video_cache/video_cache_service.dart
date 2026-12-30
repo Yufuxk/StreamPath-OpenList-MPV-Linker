@@ -315,22 +315,24 @@ class VideoCacheService {
     String path, {
     String? identity,
   }) async {
-    final candidates = bundles.values.where(
-      (b) =>
-          b['source'] == source &&
-          b['path'] == path &&
-          (identity == null || b['identity'] == identity) &&
-          complete(b),
-    );
-    for (final bundle in candidates) {
+    // 等待磁盘检查时，下载完成和删除仍可提交新的索引快照。
+    final candidates = [
+      for (final bundle in bundles.values)
+        if (bundle['source'] == source &&
+            bundle['path'] == path &&
+            (identity == null || bundle['identity'] == identity) &&
+            complete(bundle))
+          (bundle, [for (final id in videoCacheFileIds(bundle)) ?files[id]]),
+    ];
+    for (final (bundle, candidates) in candidates) {
       var valid = true;
       final selected = <String, VideoCacheFile>{};
       final fonts =
           (bundle['fonts'] as List?)?.cast<String>().toSet() ??
           const <String>{};
       final required = (bundle['files'] as List).cast<String>().toSet();
-      for (final id in videoCacheFileIds(bundle)) {
-        final file = files[id]!;
+      for (final file in candidates) {
+        final id = file.id;
         if (!file.complete) continue;
         final local = File(file.destination);
         try {
@@ -345,7 +347,12 @@ class VideoCacheService {
         valid = false;
         break;
       }
-      if (valid) return CachedPlaybackTarget(bundle, selected);
+      if (valid &&
+          bundles.containsKey(bundle['id']) &&
+          complete(bundle) &&
+          selected.containsKey(bundle['main'])) {
+        return CachedPlaybackTarget(bundle, selected);
+      }
     }
     return null;
   }

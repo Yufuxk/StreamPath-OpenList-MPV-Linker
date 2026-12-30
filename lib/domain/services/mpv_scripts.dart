@@ -64,6 +64,14 @@ end
 
   MpvScripts._();
 
+  static const _videoSourceOptions = r'''
+local route_utils = require 'mp.utils'
+local function video_source()
+    local options = mp.get_property_native('options/script-opts') or {}
+    return route_utils.parse_json(options['streampath-video-source'] or '{}') or {}
+end
+''';
+
   // ── 外挂字体目录注入 ───────────────────────────────────────
 
   /// 在每个播放项加载前绑定本次会话的字体目录。
@@ -79,12 +87,13 @@ end
         '''
 -- StreamPath: bind the isolated external-font directory for this session.
 local FONT_DIR = ${_luaQuote(fontDirectory)}
+$_videoSourceOptions
 local OPTION = "sub-fonts-dir"
 local _, option_error = mp.get_property(OPTION)
 if option_error then return end
 
 mp.add_hook("on_load", 5, function()
-    mp.set_property("file-local-options/" .. OPTION, FONT_DIR)
+    mp.set_property("file-local-options/" .. OPTION, video_source().fonts or FONT_DIR)
 end)
 ''';
     return _write(
@@ -107,6 +116,7 @@ end)
     final script =
         '''
 local FONT_DIRS = {$values}
+$_videoSourceOptions
 ${_deferredFontsLua(deferredFonts)}
 local PATHS = {${playlistUrls.map(_luaQuote).join(', ')}}
 local OPTION = "sub-fonts-dir"
@@ -115,13 +125,19 @@ if option_error then return end
 
 mp.add_hook("on_load", 5, function(hook)
     local pos = mp.get_property_number("playlist-pos", -1)
+    local route = video_source()
+    local cached_fonts = route.fonts
+    if cached_fonts then
+        mp.set_property("file-local-options/" .. OPTION, cached_fonts)
+        return
+    end
     if #PATHS > 0 then
         local list = mp.get_property_native("playlist") or {}
         if #list ~= #PATHS then return end
         for i, item in ipairs(list) do if item.filename ~= PATHS[i] then return end end
     end
     local directory = FONT_DIRS[pos + 1]
-    ${deferredFonts == null ? '' : 'if defer_fonts(hook, pos, directory) then return end'}
+    ${deferredFonts == null ? '' : 'if not route.cached and defer_fonts(hook, pos, directory) then return end'}
     if directory then
         mp.set_property("file-local-options/" .. OPTION, directory)
     end
@@ -254,16 +270,19 @@ end)
 local SUBS = {}
 local TITLES = {}
 local LANGS = {}
+$_videoSourceOptions
 local MODE = "${autoSelect ? 'select' : 'auto'}"
 ${subs.join('\n')}
 ${titles.join('\n')}
 ${langs.join('\n')}
 mp.register_event("file-loaded", function()
     local pos = mp.get_property_number("playlist-pos", -1)
-    local url = SUBS[pos]
+    local routed = video_source().subtitle
+    local url = routed and routed.url or SUBS[pos]
     if not url then return end
     local previous_sid = mp.get_property("sid", "no")
-    mp.commandv("sub-add", url, MODE, TITLES[pos], LANGS[pos])
+    mp.commandv("sub-add", url, MODE, routed and routed.name or TITLES[pos],
+        routed and routed.lang or LANGS[pos])
     if MODE == "auto" then
         mp.add_timeout(0, function()
             mp.set_property("sid", previous_sid)
@@ -312,6 +331,7 @@ end)
     final script =
         '''
 local FILES = {}
+$_videoSourceOptions
 ${rows.join('\n')}
 local PLAYLIST = ${_luaQuote(playlistPath ?? '')}
 local COUNT = ${entries.length}
@@ -379,11 +399,19 @@ mp.register_event('playback-restart', function()
     started = true
     local epoch = generation
     local entry = FILES[${matchEntryId ? '0' : "mp.get_property_number('playlist-pos', -1)"}]
+    local tracks, routed_names = {}, {}
+    for _, track in ipairs(video_source().audio or {}) do
+        table.insert(tracks, track)
+        routed_names[track.name] = true
+    end
+    for _, track in ipairs(entry.tracks) do
+        if not routed_names[track.name] then table.insert(tracks, track) end
+    end
     local index = 0
     local function load_next()
         if epoch ~= generation or not owns_file() then return end
         index = index + 1
-        local track = entry.tracks[index]
+        local track = tracks[index]
         if not track then return end
         local attempt = {timed_out=false}
         pending = attempt
@@ -525,6 +553,7 @@ local SUBS = {}
 local SUB_TITLES = {}
 local LANGS = {}
 local FONT_DIRS = {}
+$_videoSourceOptions
 ${_deferredFontsLua(deferredFonts)}
 local MODE = "${autoSelect ? 'select' : 'auto'}"
 ${titles.join('\n')}
@@ -553,8 +582,14 @@ end
 mp.add_hook("on_load", 5, function(hook)
     if not owns_playlist() then return end
     local pos = ${matchEntryId ? '0' : 'mp.get_property_number("playlist-pos", -1)'}
+    local route = video_source()
+    local cached_fonts = route.fonts
+    if cached_fonts and mp.get_property("sub-fonts-dir", nil) ~= nil then
+        mp.set_property("file-local-options/sub-fonts-dir", cached_fonts)
+        return
+    end
     local directory = FONT_DIRS[pos]
-    ${deferredFonts == null ? '' : 'if defer_fonts(hook, pos, directory) then return end'}
+    ${deferredFonts == null ? '' : 'if not route.cached and defer_fonts(hook, pos, directory) then return end'}
     if directory and mp.get_property("sub-fonts-dir", nil) ~= nil then
         mp.set_property("file-local-options/sub-fonts-dir", directory)
     end
@@ -564,10 +599,12 @@ mp.register_event("file-loaded", function()
     local pos = ${matchEntryId ? '0' : 'mp.get_property_number("playlist-pos", -1)'}
     local title = TITLES[pos]
     if title then mp.set_property("force-media-title", title) end
-    local subtitle = SUBS[pos]
+    local routed = ${subtitleInjectionEnabled ? 'video_source().subtitle' : 'nil'}
+    local subtitle = routed and routed.url or SUBS[pos]
     if not subtitle then return end
     local previous_sid = mp.get_property("sid", "no")
-    mp.commandv("sub-add", subtitle, MODE, SUB_TITLES[pos], LANGS[pos])
+    mp.commandv("sub-add", subtitle, MODE, routed and routed.name or SUB_TITLES[pos],
+        routed and routed.lang or LANGS[pos])
     if MODE == "auto" then
         mp.add_timeout(0, function() mp.set_property("sid", previous_sid) end)
     end
@@ -672,6 +709,8 @@ end)
     EpisodeNetworkFailureMode? episodeFailureMode,
     String? seasonPlanFile,
     String? seasonMarkerFile,
+    bool routeVideoSources = false,
+    bool videoSourceResume = false,
   }) async {
     final resolvedProgressFile = progressFile ?? '$outFile.progress.jsonl';
     // 旧版 MPV 可能没有该属性，自动配置也可能在加载文件时覆盖它。
@@ -748,6 +787,7 @@ local temporary_clear_written = false
 local healthy_since = nil
 local was_stalling = false
 local restart_serial = 0
+${routeVideoSources ? _videoSourceLua(videoSourceResume) : ''}
 
 local function append_progress(outcome, reason, file_error, network_action)
     -- 初次打开即失败时 path 在部分 mpv 版本中可能为空，但 playlist-pos
@@ -764,6 +804,7 @@ local function append_progress(outcome, reason, file_error, network_action)
         recorded_at = math.floor(wall_clock_base + mp.get_time() * 1000),
         path = last_path,
     }
+    ${routeVideoSources ? 'record["progress_target"] = opened_progress_target' : ''}
     if last_time_pos >= 0 then record["position"] = last_time_pos end
     if last_duration > 0 then record["duration"] = last_duration end
     if reason ~= nil and reason ~= "" then record["reason"] = reason end
@@ -974,7 +1015,8 @@ local function write_status(use_cached_progress, skip_diagnostics)
             "\\n" .. tostring(last_playlist_pos) ..
             "\\n" .. tostring(queue_generation or -1) ..
             "\\n" .. (catalog_path or "") ..
-            "\\n" .. (file_loaded_current and "1" or "0"))
+            "\\n" .. (file_loaded_current and "1" or "0")
+            ${routeVideoSources ? ' .. "\\n" .. opened_video_source .. "\\n" .. (opened_progress_target or "")' : ''})
         f:close()
     end
 end
@@ -1001,6 +1043,7 @@ local function matches_queue_entry(entry, item)
 end
 ${episodeFailureMode == null ? '' : _episodeNetworkFailureLua}
 mp.register_event("start-file", function(event)
+    ${routeVideoSources ? 'reset_video_source()' : ''}
     file_loaded_current = false
     file_generation = file_generation + 1
     playlist_entry_id = event.playlist_entry_id
@@ -1304,6 +1347,72 @@ end)
     );
   }
 
+  static String _videoSourceLua(bool resume) =>
+      '''
+local video_source_ready = false
+local video_request, video_timeout = nil, nil
+local opened_video_source = ""
+local opened_progress_target = nil
+local initial_video = true
+local function finish_video_source(route)
+    local waiting = video_request
+    video_request = nil
+    if video_timeout then video_timeout:kill(); video_timeout = nil end
+    if route then
+        if route.url then
+            mp.set_property('stream-open-filename', route.url)
+            opened_progress_target = route.progress
+            mp.commandv('change-list', 'script-opts', 'append',
+                'streampath-video-source=' .. utils.format_json(route))
+            if $resume and route.start then
+                mp.set_property('file-local-options/start', tostring(route.start))
+            end
+        end
+        opened_video_source = mp.get_property('stream-open-filename', '')
+        mp.commandv('script-message', 'streampath-video-opening', opened_video_source)
+    end
+    if waiting then waiting:cont() end
+end
+local function reset_video_source()
+    finish_video_source(nil)
+    if opened_video_source ~= "" then
+        mp.commandv('change-list', 'script-opts', 'append', 'streampath-video-source={}')
+    end
+    opened_video_source = ""
+    opened_progress_target = nil
+end
+mp.register_script_message('streampath-video-ready', function() video_source_ready = true end)
+mp.register_script_message('streampath-video-disable', function()
+    video_source_ready = false
+    finish_video_source({})
+end)
+mp.register_script_message('streampath-video-response', function(token, payload)
+    if video_request and tonumber(token) == file_generation then
+        finish_video_source(utils.parse_json(payload) or {})
+    end
+end)
+mp.observe_property('playback-abort', 'bool', function(_, aborted)
+    if aborted then finish_video_source(nil) end
+end)
+mp.add_hook('on_load', -20, function(hook)
+    local first = initial_video
+    initial_video = false
+    local url = mp.get_property('stream-open-filename', '')
+    local deferred = url:match('^streampath%-video://') or
+        (not url:match('^%a[%w+.-]*://') and not utils.file_info(url))
+    if not video_source_ready or first and not deferred then return end
+    if QUEUE ~= '' and not queued_entry then return end
+    hook:defer()
+    video_request = hook
+    video_timeout = mp.add_timeout(deferred and 12 or 0.8, function()
+        finish_video_source({})
+    end)
+    mp.commandv('script-message', 'streampath-video-request', tostring(file_generation),
+        tostring(queue_generation or -1), mp.get_property('playlist-path', ''),
+        tostring(queue_position()), url)
+end)
+''';
+
   static const _episodeNetworkFailureLua = r'''
 local function network_url(value)
     local scheme = value:match("^([%a][%w+.-]*)://")
@@ -1315,8 +1424,14 @@ local function network_url(value)
         return (value:gsub("://[^/@?#]*@", "://"))
     end
 end
-mp.add_hook("on_load", 0, function()
-    primary_network_url = network_url(mp.get_property("stream-open-filename", ""))
+-- 媒体打开预算从来源确认、起播位置和字体准备结束后开始。
+mp.add_hook("on_load", 10, function()
+    local url = mp.get_property("stream-open-filename", "")
+    if url:match("^streampath%-video://") then
+        watchdog_failure = "Video source preparation failed"
+        return
+    end
+    primary_network_url = network_url(url)
     if primary_network_url and primary_network_url:match("^https?://") then
         http_load_started = mp.get_time()
         if reconnect_position then

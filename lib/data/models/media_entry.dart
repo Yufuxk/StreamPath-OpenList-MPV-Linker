@@ -5,6 +5,8 @@ import 'web_dav_file.dart';
 
 /// 播放列表条目：视频、匹配的外挂字幕与音轨、显示标题。
 class MediaEntry implements PlaybackMediaEntry, PlaybackProgressTarget {
+  static const deferredVideoScheme = 'streampath-video';
+
   const MediaEntry({
     required this.url,
     this.title,
@@ -18,6 +20,8 @@ class MediaEntry implements PlaybackMediaEntry, PlaybackProgressTarget {
   /// 视频流地址（干净 URL，认证由服务注入）。
   @override
   final String url;
+
+  bool get needsVideoSource => url.startsWith('$deferredVideoScheme://');
 
   /// 本地缓存仍使用原来源的进度身份。
   @override

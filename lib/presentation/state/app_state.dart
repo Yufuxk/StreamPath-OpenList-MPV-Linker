@@ -360,6 +360,43 @@ class AppState extends ChangeNotifier {
   Future<PreparedVideoItem?> cachedVideo(String source, String path) async =>
       (await cachedTarget(source, path))?.prepared();
 
+  Future<(PreparedVideoItem, WebDavCredentialSnapshot?)> _prepareDeferredVideo(
+    String sourceId,
+    VideoQueueVersion version,
+  ) async {
+    try {
+      await mountMediaConnectionIfConfigured(sourceId);
+      final source = directorySource(sourceId);
+      final item = await VideoEntryPreparer(
+        source: source,
+        config: _configStore.current.toPlayerConfig(),
+        subtitleMatcher: _subtitleMatcher,
+        fontMatcher: _webDavFontMatcher,
+        titles: const {},
+      ).prepare(version);
+      return (
+        item,
+        source is WebDavMediaSourceAdapter
+            ? source.service.credentialSnapshot
+            : null,
+      );
+    } on FilmCatalogException catch (error) {
+      throw AppException.config('所选版本不可用', error);
+    }
+  }
+
+  void _connectVideoCachePlayback(ExternalPlayerService player) {
+    player.cachedVideoSource = cachedVideo;
+    player.prepareVideoSource = _prepareDeferredVideo;
+    player.beforeNetworkLoad = () async {
+      try {
+        await videoCache?.setPlaybackSuspended(true);
+      } on VideoCacheException catch (error) {
+        onImplicitVideoError?.call(error.message);
+      }
+    };
+  }
+
   Set<String> get cachedPlaybackFiles => {
     ..._playerService.playbackFiles,
     ...?_filmPlayerService?.playbackFiles,
@@ -501,9 +538,7 @@ class AppState extends ChangeNotifier {
           onPlaybackRecovery: (event) => _playbackRecoveryEvents.add(event),
         );
     _playerService.onVideoProgress = _recordVideoWatch;
-    _playerService.beforeNetworkLoad = () async {
-      await videoCache?.setPlaybackSuspended(true);
-    };
+    _connectVideoCachePlayback(_playerService);
     _playerService.videoResetBefore = (source, path) async =>
         (await getFilmCatalogStore()).manualWatchResetAt(source, path);
     _playerService.mediaInfoResolver = playbackMediaInfo;
@@ -2253,9 +2288,7 @@ class AppState extends ChangeNotifier {
     }
     _filmProgressService = progress;
     _filmPlayerService = player;
-    player.beforeNetworkLoad = () async {
-      await videoCache?.setPlaybackSuspended(true);
-    };
+    _connectVideoCachePlayback(player);
     if (_filmCatalogStore != null) {
       await importFilmWatchProgress(await _filmCatalogStore!);
     }

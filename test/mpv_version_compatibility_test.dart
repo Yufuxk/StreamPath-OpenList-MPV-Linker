@@ -34,6 +34,8 @@ import 'package:streampath/domain/services/mpv_session_controller.dart';
 import 'package:streampath/domain/services/mpv_scripts.dart';
 import 'package:streampath/domain/services/mpv_watch_later_sync.dart';
 import 'package:streampath/domain/services/player_process_controller.dart';
+import 'package:streampath/features/video_cache/video_cache_models.dart';
+import 'package:streampath/features/video_cache/video_cache_service.dart';
 
 final List<({int pid, Future<int> exitCode})> _ownedMpvProcesses = [];
 
@@ -517,6 +519,413 @@ end)
     skip: mpv == null ? 'Set STREAMPATH_PATH_MPV' : false,
     timeout: const Timeout(Duration(minutes: 1)),
   );
+
+  test(
+    '隐式切集等待来源确认期间不计入 HTTP 打开超时',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('video_open_budget_');
+      final wave = _silentWave(seconds: 10);
+      final local = await File(p.join(dir.path, 'E1.wav')).writeAsBytes(wave);
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final base = 'http://127.0.0.1:${server.port}';
+      var requests = 0;
+      server.listen((request) async {
+        requests++;
+        request.response.contentLength = wave.length;
+        request.response.add(wave);
+        await request.response.close();
+      });
+      final config = StreamPathConfigStore.forPath(
+        p.join(dir.path, 'config.json'),
+      );
+      await config.save(
+        StreamPathConfig(
+          playerExecutable: mpv!,
+          playerArgs: [
+            '--no-config',
+            '--vo=null',
+            '--ao=null',
+            '--pause=yes',
+            '{url}',
+          ],
+          subtitleInjectionEnabled: false,
+        ),
+      );
+      final player = ExternalPlayerService(
+        configStore: config,
+        watchLaterDir: Directory(p.join(dir.path, 'watch')),
+      );
+      const session = 'video-open-budget';
+      final entered = Completer<void>();
+      final allow = Completer<bool>();
+      final activated = <int>[];
+      var checkBeforeOpening = false;
+      final first = MediaEntry(url: local.path, catalogPath: 'E1.wav');
+      final plan = ImplicitVideoPlan(
+        items: [
+          for (final path in ['E1.wav', 'E2.wav'])
+            VideoQueueItem(
+              versions: [VideoQueueVersion(path: path, name: path)],
+            ),
+        ],
+        index: 0,
+        prepare: (version) async => PreparedVideoItem(
+          entry: MediaEntry(
+            url: '$base/${version.path}',
+            catalogPath: version.path,
+          ),
+        ),
+        isAvailable: (version) async {
+          if (!checkBeforeOpening) return true;
+          entered.complete();
+          return allow.future;
+        },
+        activated: (index, _) async => activated.add(index),
+      );
+      MpvSessionController? controller;
+      try {
+        final launch = await player.launch(
+          entries: [first],
+          sessionId: session,
+          webDavSourceId: session,
+          webDavSourceUrl: base,
+          implicitPlan: plan,
+        );
+        final ipc = MpvSessionController(pipeName: launch.ipcPipeName!);
+        controller = ipc;
+        expect(await ipc.connect(), isTrue);
+        await _waitForProperty(ipc, 'playlist-count', (value) => value == 2);
+        checkBeforeOpening = true;
+        await ipc.command(['playlist-next', 'force']);
+        await entered.future.timeout(const Duration(seconds: 5));
+        await Future<void>.delayed(const Duration(seconds: 16));
+        expect(requests, 0);
+        expect(
+          await player.isPlayerRunning(session),
+          isTrue,
+          reason: 'The HTTP watchdog stopped MPV before any media request.',
+        );
+        allow.complete(true);
+        try {
+          await _waitUntil(() => activated.contains(1));
+        } on TimeoutException {
+          fail(await File(launch.progressFilePath!).readAsString());
+        }
+        expect(requests, 1);
+      } finally {
+        if (!allow.isCompleted) allow.complete(true);
+        await controller?.dispose();
+        await player.terminateSession(session);
+        await server.close(force: true);
+        await dir.delete(recursive: true);
+      }
+    },
+    skip: mpv == null ? 'Set STREAMPATH_PATH_MPV' : false,
+    timeout: const Timeout(Duration(minutes: 1)),
+  );
+
+  for (final mode in [
+    'implicit',
+    'implicit-network',
+    'legacy',
+    'legacy-deferred',
+  ]) {
+    test(
+      '真实 MPV 静默切换播放源 $mode',
+      () async {
+        final dir = await Directory.systemTemp.createTemp(
+          'video_source_route_',
+        );
+        final wave = _silentWave(seconds: 10);
+        final local = await File(p.join(dir.path, 'E1.wav')).writeAsBytes(wave);
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final base = 'http://127.0.0.1:${server.port}';
+        final requests = <String>[];
+        final subtitles = utf8.encode(
+          '1\n00:00:00,000 --> 00:00:09,000\nCache\n',
+        );
+        server.listen((request) async {
+          final name = p.posix.basename(request.uri.path);
+          requests.add(name);
+          final bytes = name.endsWith('.srt') ? subtitles : wave;
+          request.response.headers.set('ETag', '"fixture"');
+          request.response.headers.contentType = ContentType('audio', 'wav');
+          final range = RegExp(
+            r'^bytes=(\d+)-(\d+)$',
+          ).firstMatch(request.headers.value('range') ?? '');
+          final start = range == null ? 0 : int.parse(range[1]!);
+          final end = range == null ? bytes.length - 1 : int.parse(range[2]!);
+          if (range != null) {
+            request.response.statusCode = HttpStatus.partialContent;
+            request.response.headers.set(
+              'Content-Range',
+              'bytes $start-$end/${bytes.length}',
+            );
+          }
+          request.response.contentLength = end - start + 1;
+          if (request.method != 'HEAD') {
+            request.response.add(bytes.sublist(start, end + 1));
+          }
+          await request.response.close();
+        });
+        final config = StreamPathConfigStore.forPath(
+          p.join(dir.path, 'config.json'),
+        );
+        await config.save(
+          StreamPathConfig(
+            playerExecutable: mpv!,
+            playerArgs: [
+              '--no-config',
+              '--vo=null',
+              '--ao=null',
+              '--pause=yes',
+              '--prefetch-playlist=yes',
+              '{url}',
+            ],
+            subtitleInjectionEnabled: true,
+            externalAudioInjectionEnabled: true,
+            autoSeasonTransitionEnabled: mode != 'legacy',
+            implicitPlaylistWindowSize: 5,
+          ),
+        );
+        const source = 'source-route-fixture';
+        final resumeTarget = '$base/resume/E2.wav';
+        final progress = await PlaybackProgressService.open(
+          p.join(dir.path, 'progress.db'),
+        );
+        await progress.saveProgress(
+          url: resumeTarget,
+          positionMs: 2000,
+          durationMs: 120000,
+          profileId: source,
+        );
+        final cache = await VideoCacheService.open(
+          dataDirectory: dir,
+          resolveTransfer: (source, path, _) async => {
+            'kind': 'http',
+            'url': '$base/download/$path',
+            'origin': base,
+            'headers': <String, String>{},
+            'identity': 'fixture-account',
+            'progress': resumeTarget,
+          },
+        );
+        final player = ExternalPlayerService(
+          configStore: config,
+          progressService: progress,
+          watchLaterDir: Directory(p.join(dir.path, 'watch')),
+        );
+        final playbackRequests = <int>[];
+        player.cachedVideoSource = (sourceId, path) async {
+          expect(sourceId, source);
+          return (await cache.lookup(
+            sourceId,
+            path,
+            identity: 'fixture-account',
+          ))?.prepared();
+        };
+        final localStart = mode != 'implicit-network';
+        MediaEntry media(int episode, {bool deferred = false}) => MediaEntry(
+          url: episode == 1 && localStart
+              ? local.path
+              : deferred
+              ? 'streampath-video://entry/E$episode.wav'
+              : '$base/play/E$episode.wav',
+          progressTarget: episode == 1 && localStart || deferred
+              ? '$base/play/E$episode.wav'
+              : null,
+          catalogPath: 'E$episode.wav',
+          title: 'Episode $episode',
+        );
+        player.prepareVideoSource = (_, version) async {
+          final number = int.parse(version.path[1]);
+          playbackRequests.add(number);
+          return (PreparedVideoItem(entry: media(number)), null);
+        };
+        final implicit = mode.startsWith('implicit');
+        final plan = implicit
+            ? ImplicitVideoPlan(
+                items: [
+                  for (var i = 1; i <= 5; i++)
+                    VideoQueueItem(
+                      versions: [
+                        VideoQueueVersion(path: 'E$i.wav', name: 'E$i.wav'),
+                      ],
+                    ),
+                ],
+                index: 0,
+                prepare: (v) async =>
+                    PreparedVideoItem(entry: media(int.parse(v.path[1]))),
+                activated: (_, _) async {},
+              )
+            : null;
+        final cacheRoot = p.join(dir.path, 'video_cache');
+        Future<VideoCacheFile> cacheFile(String name) async => VideoCacheFile({
+          'id': name,
+          'source': source,
+          'path': name,
+          'root': cacheRoot,
+          'identity': 'fixture-account',
+          'destination': p.join(
+            cacheRoot,
+            'StreamPathCache',
+            'fixture-account',
+            name,
+          ),
+          'strm': false,
+          ...await cache.probe(source, name),
+        });
+        final file = await cacheFile('E2.wav');
+        final subtitle = await cacheFile('E2.srt');
+        final unfinished = await cacheFile('E3.wav');
+        final target = file.destination;
+        VideoCachePlan selection(
+          VideoCacheFile main, {
+          VideoCacheFile? subtitle,
+        }) => VideoCachePlan(
+          files: [main, ?subtitle],
+          bundle: {
+            'id': 'bundle-${main.id}',
+            'source': source,
+            'sourceKind': 'webdav',
+            'identity': 'fixture-account',
+            'path': main.path,
+            'name': main.path,
+            'kind': 'video',
+            'main': main.id,
+            'files': [main.id, ?subtitle?.id],
+            'root': cacheRoot,
+            'tree': p.dirname(target),
+            'progress': resumeTarget,
+            'fonts': <String>[],
+            'audio': <String>[],
+            'subtitle': subtitle?.id,
+            'subtitleLanguage': 'exact',
+            'directories': <String, Object>{},
+          },
+        );
+        final completed = selection(file, subtitle: subtitle);
+        final paused = selection(unfinished);
+        await cache.enqueue([completed, paused]);
+        await cache.pause(paused.id);
+        final session = 'live-cache-$mode';
+        MpvSessionController? controller;
+        try {
+          final launch = await player.launch(
+            entries: [
+              media(1),
+              if (!implicit)
+                for (var i = 2; i <= 5; i++)
+                  media(i, deferred: mode == 'legacy-deferred'),
+            ],
+            sessionId: session,
+            webDavSourceId: source,
+            webDavSourceUrl: base,
+            implicitPlan: plan,
+          );
+          final ipc = MpvSessionController(pipeName: launch.ipcPipeName!);
+          controller = ipc;
+          expect(await ipc.connect(), isTrue);
+          await _waitForProperty(
+            ipc,
+            'duration',
+            (value) => value is num && value > 9,
+          );
+          final listBefore = await _waitForProperty(
+            ipc,
+            'playlist',
+            (value) => value is List && value.length == 5,
+          );
+          expect(cache.files[file.id]?.complete, isFalse);
+          await cache.setPlaybackSuspended(false);
+          await _waitUntil(() {
+            final item = cache.files[file.id]!;
+            expect(
+              item.error,
+              isNull,
+              reason: 'Cache worker state: ${item.state}',
+            );
+            return cache.complete(completed.bundle);
+          });
+          requests.clear();
+          expect(await ipc.getProperty('playlist'), listBefore);
+          expect(await ipc.getProperty('stream-open-filename'), media(1).url);
+          expect(await ipc.getProperty('pause'), isTrue);
+          expect(await ipc.getProperty('prefetch-playlist'), isFalse);
+
+          if (implicit) {
+            // 让自然 EOF 选择已提前加入的下一项。
+            await ipc.command(['seek', 9.8, 'absolute+exact']);
+            await ipc.setProperty('pause', false);
+          } else {
+            await ipc.command(['playlist-next', 'force']);
+          }
+          await _waitForProperty(
+            ipc,
+            'stream-open-filename',
+            (value) => value == target,
+          );
+          await _waitForProperty(
+            ipc,
+            'time-pos',
+            (value) => value is num && value >= 1.9 && value < 5,
+          );
+          expect(requests, isNot(contains('E2.wav')));
+          await _waitForProperty(
+            ipc,
+            'track-list',
+            (value) =>
+                value is List &&
+                value.any((track) => (track as Map)['type'] == 'sub'),
+          );
+          expect(playbackRequests, isEmpty);
+          expect(await ipc.getProperty('pid'), launch.process.pid);
+          await _waitUntil(() => player.playbackFiles.contains(target));
+          expect(await player.hasNetworkPlayback(), isFalse);
+
+          await ipc.command(['playlist-next', 'force']);
+          await _waitForProperty(
+            ipc,
+            'stream-open-filename',
+            (value) => value == '$base/play/E3.wav',
+          );
+          await _waitForProperty(
+            ipc,
+            'duration',
+            (value) => value is num && value > 9,
+          );
+          expect(requests, contains('E3.wav'));
+          expect(cache.files[unfinished.id]?.complete, isFalse);
+          expect(await player.hasNetworkPlayback(), isTrue);
+          if (!implicit) {
+            await File(target).delete();
+            await ipc.command(['playlist-prev', 'force']);
+            await _waitForProperty(
+              ipc,
+              'stream-open-filename',
+              (value) => value == '$base/play/E2.wav',
+            );
+            await _waitForProperty(
+              ipc,
+              'duration',
+              (value) => value is num && value > 9,
+            );
+            expect(requests, contains('E2.wav'));
+            expect(await ipc.getProperty('playlist-count'), 5);
+          }
+        } finally {
+          await controller?.dispose();
+          await player.terminateSession(session);
+          await cache.close();
+          await progress.close();
+          await server.close(force: true);
+          await dir.delete(recursive: true);
+        }
+      },
+      skip: mpv == null ? 'Set STREAMPATH_PATH_MPV' : false,
+      timeout: const Timeout(Duration(minutes: 1)),
+    );
+  }
 
   for (final scenario in ['打开失败切源', '预取后停用', '全部失败']) {
     test(
