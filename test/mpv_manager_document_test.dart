@@ -11,6 +11,47 @@ MpvDocumentSnapshot document(
 
 void main() {
   group('Lossless MPV documents', () {
+    test('profile operations preserve BOM, raw bytes and physical blocks', () {
+      const first = '\uFEFF# 配置🎬\r\nvolume=17\n[anime]\rsub-scale=1.0\n';
+      const second =
+          '  [anime] # keep\r\nprofile-cond=width > 1920\nsub-scale=2.0\r\n';
+      const global = '[default]\nvolume=25';
+      final doc = document('$first$second$global');
+      final header = doc.profiles.elementAt(1);
+      expect(
+        doc.apply(doc.renameProfile(header, '影院')),
+        utf8.encode('$first${second.replaceFirst('[anime]', '[影院]')}$global'),
+      );
+      expect(
+        doc.apply(doc.copyProfile(header, 'copy')),
+        utf8.encode(
+          '$first$second$global\r\n${second.replaceFirst('[anime]', '[copy]')}',
+        ),
+      );
+      expect(
+        doc.apply(doc.removeProfile(header)),
+        utf8.encode('$first$global'),
+      );
+      expect(
+        () => doc.removeProfile(doc.profiles.last),
+        throwsA(
+          isA<MpvManagerException>().having(
+            (error) => error.code,
+            'code',
+            'globalProfile',
+          ),
+        ),
+      );
+      expect(
+        doc.apply(doc.addProfile('extra')),
+        utf8.encode('$first$second$global\r\n[extra]\r\n'),
+      );
+      final bomOnly = document('\uFEFF');
+      expect(
+        bomOnly.apply(bomOnly.addProfile('extra')),
+        utf8.encode('\uFEFF[extra]\n'),
+      );
+    });
     test('unchanged bytes include BOM, mixed newlines and final EOF', () {
       final doc = document(
         '\uFEFF# 字幕\r\n sub-font-size = 38  # 字号\n[anime]\r\nvo=gpu',

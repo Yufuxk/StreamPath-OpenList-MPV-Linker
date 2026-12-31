@@ -24,6 +24,7 @@ void main() {
             'sub-font-size',
             'volume',
             'glsl-shaders',
+            'glsl-shader',
           });
           expect(result.version, contains('mpv'));
           expect(result.optionNames, contains('sub-font-size'));
@@ -31,6 +32,22 @@ void main() {
           expect(result.options['sub-font-size']!.minimum, 1);
           expect(result.commands, contains('quit'));
           expect(result.keys, contains('LEFT'));
+          if (folder.contains('0.41.0')) {
+            expect(result.optionNames, contains('glsl-shader'));
+            expect(result.options.containsKey('glsl-shader'), isFalse);
+          }
+          final details = await MpvCapabilityProbe().read(executable, {
+            'volume',
+            'invalid-for-this-version',
+          }, includeCatalog: false);
+          expect(details.version, result.version);
+          expect(details.options.keys, ['volume']);
+          expect(
+            details.options['volume']!.defaultValue,
+            result.options['volume']!.defaultValue,
+          );
+          expect(details.commands, isEmpty);
+          expect(details.keys, isEmpty);
         } finally {
           await probe.close();
         }

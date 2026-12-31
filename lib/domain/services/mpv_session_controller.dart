@@ -243,6 +243,11 @@ class MpvSessionController {
     'command': ['get_property', name],
   });
 
+  /// 已列出的选项别名可能没有独立的 option-info。
+  Future<Object?> getOptionalProperty(String name) => _request({
+    'command': ['get_property', name],
+  }, allowMissingProperty: true);
+
   /// 设置属性值（如 `pause`）。
   Future<Object?> setProperty(String name, Object value) => _request({
     'command': ['set_property', name, value],
@@ -262,11 +267,12 @@ class MpvSessionController {
   Future<Object?> _request(
     Map<String, Object?> msg, {
     Duration timeout = const Duration(seconds: 3),
+    bool allowMissingProperty = false,
   }) {
     final id = _nextRequestId++;
     msg['request_id'] = id;
     final operation = _requestTail.then(
-      (_) => _exchangeRequest(msg, id, timeout),
+      (_) => _exchangeRequest(msg, id, timeout, allowMissingProperty),
     );
     _requestTail = operation.then<void>((_) {}, onError: (_, _) {});
     return operation;
@@ -294,6 +300,7 @@ class MpvSessionController {
     Map<String, Object?> message,
     int requestId,
     Duration timeout,
+    bool allowMissingProperty,
   ) async {
     final handle = _handle;
     if (_disposed || handle == INVALID_HANDLE_VALUE) {
@@ -360,6 +367,9 @@ class MpvSessionController {
       }
     }
     if (!responseSeen) throw StateError('mpv IPC 响应缺少 request_id=$requestId');
+    if (allowMissingProperty && responseError == 'property not found') {
+      return null;
+    }
     if (responseError != null && responseError != 'success') {
       throw StateError('mpv 错误: $responseError');
     }

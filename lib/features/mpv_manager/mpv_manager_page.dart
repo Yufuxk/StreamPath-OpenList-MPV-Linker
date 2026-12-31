@@ -8,9 +8,12 @@ import '../../presentation/theme/app_theme.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
+import '../../core/errors/app_exception.dart';
 import '../../core/utils/window_exit_guard.dart';
+import '../../data/models/app_language.dart';
 import '../../data/models/player_config.dart';
 import '../../data/models/playback_media_info.dart';
+import '../../domain/services/windows_folder_picker.dart';
 import '../../presentation/localization/app_localizations.dart';
 import '../../presentation/localization/app_text.dart';
 import '../../presentation/controllers/smooth_wheel_scroll_controller.dart';
@@ -26,6 +29,7 @@ import '../../presentation/widgets/section_switcher.dart';
 import '../../presentation/widgets/sp_control_bar.dart';
 import '../../presentation/widgets/sp_controls.dart';
 import '../../presentation/widgets/sp_dialog.dart';
+import '../../presentation/widgets/sp_font_picker.dart';
 import '../../presentation/widgets/sp_icons.dart';
 import '../../presentation/widgets/sp_menu.dart';
 import '../../presentation/widgets/sp_notice.dart';
@@ -35,10 +39,13 @@ import 'mpv_document.dart';
 import 'mpv_file_draft.dart';
 import 'mpv_file_store.dart';
 import 'mpv_installation.dart';
+import 'mpv_option_guides.dart';
 import 'mpv_script_schema.dart';
 import 'mpv_text_diff.dart';
 
 part 'mpv_parameter_editor.dart';
+part 'mpv_parameter_catalog.dart';
+part 'mpv_profiles.dart';
 
 enum _Tab { overview, options, input, scripts, shaders, history }
 
@@ -55,11 +62,13 @@ class MpvManagerPage extends StatefulWidget {
     required this.player,
     required this.store,
     this.initialInstallation,
+    this.probeFactory,
     this.exitGuards,
   });
   final PlayerConfig player;
   final MpvFileStore store;
   final MpvInstallationContext? initialInstallation;
+  final MpvCapabilityProbe Function()? probeFactory;
   final Set<WindowExitGuard>? exitGuards;
   @override
   State<MpvManagerPage> createState() => _MpvManagerPageState();
@@ -75,6 +84,11 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   final _parameters = <String, _ParameterView>{};
   MpvCapabilities? _capabilities;
   MpvCapabilityProbe? _probe;
+  MpvCapabilityProbe? _detailProbe;
+  final _optionDetails = <String, MpvOptionInfo?>{};
+  bool _probingOptions = false;
+  String? _crossFileQuery;
+  double _crossFileScroll = 0;
   StreamSubscription<FileSystemEvent>? _watch;
   Timer? _watchDebounce;
   final _search = TextEditingController();
@@ -111,6 +125,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     _generation++;
     unawaited(_watch?.cancel());
     unawaited(_probe?.close());
+    unawaited(_detailProbe?.close());
     _watchDebounce?.cancel();
     _search.dispose();
     _searchFocus.dispose();
@@ -127,8 +142,12 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       _error = null;
       _capabilities = null;
       _probeError = null;
+      _probingOptions =
+          widget.initialInstallation == null || widget.probeFactory != null;
+      _optionDetails.clear();
     });
     await _probe?.close();
+    await _detailProbe?.close();
     try {
       var installation =
           widget.initialInstallation ??
@@ -198,38 +217,25 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
         );
       }
       if (!mounted || generation != _generation) return;
-      if (widget.initialInstallation == null) {
-        final probe = MpvCapabilityProbe();
+      if (_probingOptions) {
+        final probe = widget.probeFactory?.call() ?? MpvCapabilityProbe();
         _probe = probe;
-        final keys = <String>{
-          'hwdec',
-          'vo',
-          'ao',
-          'fullscreen',
-          'volume',
-          'sub-font-size',
-          'sub-scale',
-          'video-sync',
-          'deband',
-        };
-        for (final file in installation.files.where(
-          (f) => f.kind == MpvDocumentKind.options,
-        )) {
-          final doc = await widget.store.load(file.path, file.kind);
-          if (!mounted || generation != _generation) return;
-          keys.addAll(doc.entries.map((e) => e.key));
-        }
+        final keys = mpvOptionGuides.keys.toSet();
         try {
           final capabilities = await probe.read(installation.executable, keys);
           if (mounted && generation == _generation) {
             setState(() {
               _capabilities = capabilities;
               _probeError = null;
+              _probingOptions = false;
             });
           }
         } on Object catch (error) {
           if (mounted && generation == _generation) {
-            setState(() => _probeError = _message(error));
+            setState(() {
+              _probeError = _message(error);
+              _probingOptions = false;
+            });
           }
         }
       }
@@ -242,6 +248,8 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       }
     }
   }
+
+  void _updateParameter(VoidCallback change) => setState(change);
 
   List<MpvManagedFile> get _tabFiles => switch (_contentTab) {
     _Tab.options =>
@@ -386,6 +394,8 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       'scriptLink' => '链接脚本请在加载声明中管理，不能直接重命名。',
       'archiveFailed' => '文件已写入，但历史归档失败；请检查同目录的恢复文件。',
       'historyReadFailed' => '文件已写入，但无法刷新更改记录。',
+      'globalProfile' => '[default] 用于恢复全局设置。',
+      'probeChanged' => 'MPV 版本已变化，请重新扫描。',
       'replaceFailed' => '文件替换失败，请检查权限、占用及同目录的恢复文件。',
       _ => '操作失败，请检查文件是否存在、目录权限和磁盘空间。',
     };
@@ -1003,23 +1013,13 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     }
     setState(() {
       _block = line.block;
+      view.list = _ParameterList.configured;
       view.selectedLine = line.number;
       view.revealLine = line.number;
       view.formTarget = line.number;
       view.preferSourceWhenStackedIsTooShort = false;
     });
   }
-
-  bool _matchesOption(MpvDocumentSnapshot doc, MpvLine line) =>
-      line.block == _block &&
-      (line.enabled ||
-          line.value.isNotEmpty ||
-          _capabilities?.optionNames.contains(line.key) == true ||
-          doc.bytes.sublist(line.start, line.contentEnd).contains(61)) &&
-      (_category == '全部参数' || _optionCategory(line.key) == _category) &&
-      '${line.key} ${line.value}'.toLowerCase().contains(
-        _search.text.toLowerCase(),
-      );
 
   Widget _parameterWorkspace() {
     final draft = _activeDraft;
@@ -1093,6 +1093,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                               : _addProfile,
                           label: const AppText('新增 profile'),
                         ),
+                        _parameterTools(),
                         SPButton(
                           onPressed: _busy
                               ? null
@@ -1229,13 +1230,13 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
         isExpanded: true,
         items: [
           const DropdownMenuItem(value: 0, child: AppText('全局设置')),
-          for (final line in doc.lines.where(
-            (line) => line.kind == MpvLineKind.section,
-          ))
+          for (final line in doc.profiles)
             DropdownMenuItem(
               value: line.block,
               child: Text(
-                '[${line.scope}] · ${line.number}',
+                line.scope == 'default'
+                    ? '${context.l10n.text('全局设置')} [default] · ${line.number}'
+                    : '[${line.scope}] · ${line.number}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -1381,122 +1382,156 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     final entries = doc.entries
         .where(
           (line) =>
-              _matchesOption(doc, line) ||
-              (view.revealLine == line.number && line.block == _block),
+              line.block == _block &&
+              (_isConfiguredOption(doc, line) ||
+                  view.revealLine == line.number),
         )
         .toList();
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final narrow = constraints.maxWidth < 440 * scale;
-        final baseHeight =
-            (narrow ? 88.0 : 60.0) + (scale - 1) * (narrow ? 68 : 40);
-        double rowHeight(int index) =>
-            baseHeight +
-            (_parameterFieldError(doc, entries[index]) == null
-                ? 0
-                : 32 * scale);
-        final target = view.formTarget;
-        if (target != null) {
-          final index = entries.indexWhere((entry) => entry.number == target);
-          if (index >= 0) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (!mounted ||
-                  !identical(draft, _activeDraft) ||
-                  view.formTarget != target ||
-                  !view.formScroll.hasClients) {
-                return;
-              }
-              view.formTarget = null;
-              var pixels = 0.0;
-              for (var row = 0; row < index; row++) {
-                pixels += rowHeight(row);
-              }
-              view.formScroll.jumpTo(
-                pixels.clamp(0.0, view.formScroll.position.maxScrollExtent),
-              );
-            });
+    return ValueListenableBuilder(
+      valueListenable: view.changedLines,
+      builder: (context, changed, _) => LayoutBuilder(
+        builder: (context, constraints) {
+          final shown = view.list == _ParameterList.modified
+              ? entries.where((line) => changed.contains(line.number)).toList()
+              : entries;
+          final names = view.list == _ParameterList.available
+              ? _capabilities?.optionNames ?? const <String>[]
+              : shown.map((line) => line.key);
+          final categories = {
+            '全部参数',
+            ...(names.map(_catalogCategory).toSet().toList()..sort()),
+          };
+          final category = categories.contains(_category) ? _category : '全部参数';
+          final matches = shown
+              .where(
+                (line) =>
+                    view.revealLine == line.number ||
+                    (category == '全部参数' ||
+                            _catalogCategory(line.key) == category) &&
+                        _matchesParameter(line.key, line.value, _search.text),
+              )
+              .toList();
+          final narrow = constraints.maxWidth < 440 * scale;
+          final baseHeight =
+              (narrow ? 88.0 : 60.0) + (scale - 1) * (narrow ? 68 : 40);
+          double rowHeight(int index) =>
+              baseHeight +
+              (_parameterFieldError(doc, matches[index]) == null
+                  ? 0
+                  : 32 * scale);
+          final target = view.formTarget;
+          if (target != null && view.list != _ParameterList.available) {
+            final index = matches.indexWhere((entry) => entry.number == target);
+            if (index >= 0) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!mounted ||
+                    !identical(draft, _activeDraft) ||
+                    view.formTarget != target ||
+                    !view.formScroll.hasClients) {
+                  return;
+                }
+                view.formTarget = null;
+                var pixels = 0.0;
+                for (var row = 0; row < index; row++) {
+                  pixels += rowHeight(row);
+                }
+                view.formScroll.jumpTo(
+                  pixels.clamp(0.0, view.formScroll.position.maxScrollExtent),
+                );
+              });
+            }
           }
-        }
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: SizedBox(
-                      height: AppTheme.controlHeight + (scale - 1) * 20,
-                      child: SPSearchField(
-                        controller: _search,
-                        focusNode: _searchFocus,
-                        hintText: context.l10n.text('搜索参数'),
-                        onSearch: (_) => setState(() {}),
-                        onChanged: (_) => setState(() {
-                          view.selectedLine = null;
-                          view.revealLine = null;
-                        }),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(maxWidth: 200 * scale),
-                      child: SPDropdownButtonFormField<String>(
-                        key: ValueKey(('parameter-category', _category)),
-                        initialValue: _category,
-                        isExpanded: true,
-                        items: [
-                          for (final category in [
-                            '全部参数',
-                            '视频',
-                            '音频',
-                            '字幕',
-                            '窗口',
-                            '网络与缓存',
-                            '其他参数',
-                          ])
-                            DropdownMenuItem(
-                              value: category,
-                              child: AppText(category, maxLines: 1),
-                            ),
-                        ],
-                        onChanged: (value) {
-                          if (value == null) return;
-                          setState(() {
-                            _category = value;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: SizedBox(
+                        height: AppTheme.controlHeight + (scale - 1) * 20,
+                        child: SPSearchField(
+                          controller: _search,
+                          focusNode: _searchFocus,
+                          hintText: context.l10n.text(switch (view.list) {
+                            _ParameterList.configured => '搜索参数',
+                            _ParameterList.available => '搜索可用参数',
+                            _ParameterList.modified => '搜索已修改参数',
+                          }),
+                          onSearch: (_) => setState(() {}),
+                          onChanged: (_) => setState(() {
                             view.selectedLine = null;
                             view.revealLine = null;
-                          });
-                        },
+                          }),
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 8),
+                    _parameterListMenu(view),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(maxWidth: 200 * scale),
+                        child: SPDropdownButtonFormField<String>(
+                          key: ValueKey((
+                            'parameter-category',
+                            categories.join(','),
+                            _category,
+                          )),
+                          initialValue: category,
+                          isExpanded: true,
+                          items: [
+                            for (final category in categories)
+                              DropdownMenuItem(
+                                value: category,
+                                child: AppText(category, maxLines: 1),
+                              ),
+                          ],
+                          onChanged: (value) {
+                            if (value == null) return;
+                            setState(() {
+                              _category = value;
+                              view.selectedLine = null;
+                              view.revealLine = null;
+                            });
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            const Divider(height: 1),
-            Expanded(
-              child: entries.isEmpty
-                  ? const Center(child: AppText('此作用域没有匹配项目，可新增参数或打开源码。'))
-                  : _ParameterFormList(
-                      key: ValueKey(doc.path),
-                      view: view,
-                      count: entries.length,
-                      rowHeight: rowHeight,
-                      rowBuilder: (context, index) => _parameterRow(
-                        draft,
-                        view,
-                        entries[index],
-                        disabled,
-                        narrow,
+              const Divider(height: 1),
+              Expanded(
+                child: view.list == _ParameterList.available
+                    ? _availableOptions(draft, disabled, category)
+                    : matches.isEmpty
+                    ? Center(
+                        child: AppText(
+                          view.list == _ParameterList.modified
+                              ? '此作用域没有匹配的已修改参数，移除的声明可在差异中查看。'
+                              : '此作用域没有匹配项目，可新增参数或打开源码。',
+                        ),
+                      )
+                    : _ParameterFormList(
+                        key: ValueKey(doc.path),
+                        view: view,
+                        count: matches.length,
+                        rowHeight: rowHeight,
+                        rowBuilder: (context, index) => _parameterRow(
+                          draft,
+                          view,
+                          matches[index],
+                          disabled,
+                          narrow,
+                        ),
                       ),
-                    ),
-            ),
-          ],
-        );
-      },
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 
@@ -1511,12 +1546,19 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     bool narrow,
   ) {
     final doc = draft.document;
-    final info = _capabilities?.options[line.key];
+    final info = _optionInfo(line.key);
+    final guide = mpvOptionGuides[line.key];
     final identity = Expanded(
       child: Tooltip(
-        message: info == null
-            ? line.key
-            : '${line.key}\n${context.l10n.format('类型：{type} · 默认：{value}', {'type': info.type, 'value': info.defaultValue ?? ''})}',
+        message: [
+          line.key,
+          if (guide != null) context.l10n.text(guide.description),
+          if (info != null)
+            context.l10n.format('类型：{type} · 默认：{value}', {
+              'type': info.type,
+              'value': info.defaultValue ?? '—',
+            }),
+        ].join('\n'),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1553,6 +1595,20 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       tooltip: context.l10n.text('参数操作'),
       onSelected: (action) => action(),
       itemBuilder: (_) => [
+        PopupMenuItem(
+          value: () => _perform(
+            () => _showOptionDetails(
+              line.key,
+              draft,
+              currentLine: line,
+              canEdit: !disabled,
+            ),
+          ),
+          child: const SPMenuItemContent(
+            icon: SPIcons.info,
+            child: AppText('参数详情'),
+          ),
+        ),
         PopupMenuItem(
           enabled: !disabled,
           value: () => _changeKey(doc, line),
@@ -1684,7 +1740,21 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
               ),
             ],
             const SizedBox(height: 12),
-            SPButton(onPressed: _browse, label: const AppText('浏览其他配置目录')),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                SPButton(onPressed: _browse, label: const AppText('浏览其他配置目录')),
+                if (_browseRoot != null)
+                  SPButton(
+                    onPressed: () {
+                      _browseRoot = null;
+                      unawaited(_scan());
+                    },
+                    label: const AppText('返回播放器配置目录'),
+                  ),
+              ],
+            ),
           ],
         ),
       ),
@@ -2381,6 +2451,8 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     final name = await _ask('新增 profile', '名称或按键', '');
     if (name == null) return;
     await _perform(() async {
+      final documents = await _optionDocuments();
+      if (!mounted || !await _confirmSharedProfileName(name, documents)) return;
       await _stage(doc, doc.addProfile(name));
       if (!mounted) return;
       final section = _document!.lines.lastWhere(
@@ -2392,6 +2464,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
 
   Future<void> _add() async {
     final doc = _document!;
+    final block = _block;
     final value = await showGlassDialog<(String, String)>(
       context: context,
       builder: (_) => _AddEntryDialog(
@@ -2403,9 +2476,27 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       ),
     );
     if (value != null) {
-      await _perform(
-        () => _stage(doc, doc.addEntry(value.$1, value.$2, block: _block)),
-      );
+      await _perform(() async {
+        if (doc.kind == MpvDocumentKind.options) {
+          final line = doc.entries
+              .where(
+                (line) =>
+                    line.block == block &&
+                    line.key == value.$1 &&
+                    _isConfiguredOption(doc, line),
+              )
+              .firstOrNull;
+          if (line != null) {
+            _notice('此作用域已有同名参数，已定位原声明。');
+            final file = _tabFiles.firstWhere(
+              (file) => file.path == _lastParameterFile,
+            );
+            await _jumpToOption(((file, doc), line));
+            return;
+          }
+        }
+        await _stage(doc, doc.addEntry(value.$1, value.$2, block: block));
+      });
     }
   }
 
@@ -2716,6 +2807,9 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     String after, {
     bool confirmRestore = false,
     bool diskDiff = false,
+    String? confirmProfileAction,
+    List<String> profileImpact = const [],
+    List<String> compareProfiles = const [],
   }) async {
     final diff = await mpvTextDiff(before, after);
     if (!mounted) return null;
@@ -2723,7 +2817,11 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       context: context,
       builder: (dialogContext) => SPDialog(
         title: AppText(
-          confirmRestore
+          confirmProfileAction != null
+              ? 'Profile 变更预览'
+              : compareProfiles.isNotEmpty
+              ? '比较 Profile 块'
+              : confirmRestore
               ? '恢复此版本的修改前内容？'
               : diskDiff
               ? '磁盘内容与草稿'
@@ -2735,9 +2833,24 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
           child: DirectoryScrollView(
             builder: (controller) => SingleChildScrollView(
               controller: controller,
-              child: SelectableText(
-                diff.isEmpty ? context.l10n.text('没有内容变化') : diff,
-                contextMenuBuilder: buildSPTextSelectionMenu,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (profileImpact.isNotEmpty) ...[
+                    const AppText('受影响的声明与已知引用'),
+                    for (final item in profileImpact) SelectableText(item),
+                    const SizedBox(height: 12),
+                    const AppText('只修改选中的配置块，引用保持原文。'),
+                    const SizedBox(height: 12),
+                  ],
+                  for (final profile in compareProfiles)
+                    SelectableText(profile),
+                  if (compareProfiles.isNotEmpty) const SizedBox(height: 12),
+                  SelectableText(
+                    diff.isEmpty ? context.l10n.text('没有内容变化') : diff,
+                    contextMenuBuilder: buildSPTextSelectionMenu,
+                  ),
+                ],
               ),
             ),
           ),
@@ -2747,10 +2860,10 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
             onPressed: () => Navigator.of(dialogContext).pop(),
             child: const AppText('关闭'),
           ),
-          if (confirmRestore)
+          if (confirmRestore || confirmProfileAction != null)
             FilledButton(
               onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const AppText('恢复文件'),
+              child: AppText(confirmProfileAction ?? '恢复文件'),
             ),
         ],
       ),

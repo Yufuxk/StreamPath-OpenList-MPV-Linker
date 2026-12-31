@@ -14,10 +14,13 @@ class SPFontPicker extends StatefulWidget {
     super.key,
     required this.selectedFamily,
     required this.onChanged,
+    this.label = '软件字体',
+    this.defaultLabel = '系统默认（Segoe UI）',
   });
 
   final String? selectedFamily;
   final ValueChanged<String?> onChanged;
+  final String label, defaultLabel;
 
   @override
   State<SPFontPicker> createState() => _SPFontPickerState();
@@ -70,7 +73,7 @@ class _SPFontPickerState extends State<SPFontPicker> {
               padding: const EdgeInsets.only(left: 4, bottom: 4),
               child: ExcludeSemantics(
                 child: AppText(
-                  '软件字体',
+                  widget.label,
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     fontSize: 13,
                     fontWeight: AppTheme.fontWeight(context, FontWeight.w500),
@@ -79,9 +82,11 @@ class _SPFontPickerState extends State<SPFontPicker> {
               ),
             ),
             Semantics(
-              label: context.l10n.text('软件字体'),
+              label: context.l10n.text(widget.label),
               child: SPDropdownButtonFormField<String>(
-                key: const Key('interface-font-selector'),
+                key: widget.label == '软件字体'
+                    ? const Key('interface-font-selector')
+                    : ValueKey((widget.label, selected)),
                 focusNode: _focusNode,
                 onMenuClosed: _focusNode.unfocus,
                 initialValue: selected ?? '',
@@ -95,7 +100,7 @@ class _SPFontPickerState extends State<SPFontPicker> {
                 items: [
                   DropdownMenuItem<String>(
                     value: '',
-                    child: const AppText('系统默认（Segoe UI）'),
+                    child: AppText(widget.defaultLabel),
                   ),
                   for (final name in options)
                     DropdownMenuItem<String>(

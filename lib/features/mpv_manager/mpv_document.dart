@@ -88,6 +88,9 @@ class MpvDocumentSnapshot {
 
   Iterable<MpvLine> get entries =>
       lines.where((l) => l.kind == MpvLineKind.entry);
+  Iterable<MpvLine> get profiles =>
+      lines.where((line) => line.kind == MpvLineKind.section);
+
   bool get hasBom =>
       bytes.length >= 3 &&
       bytes[0] == 239 &&
@@ -299,14 +302,71 @@ class MpvDocumentSnapshot {
   }
 
   List<MpvTextEdit> addProfile(String name) {
-    if (name.isEmpty || name.contains(RegExp(r'[\[\]\r\n]'))) {
+    _validateProfileName(name);
+    final newline = _profileNewline;
+    return [
+      edit(
+        bytes.length,
+        bytes.length,
+        utf8.encode('${_profilePrefix(newline)}[$name]$newline'),
+      ),
+    ];
+  }
+
+  List<MpvTextEdit> renameProfile(MpvLine header, String name) {
+    _validateProfileName(name);
+    if (header.scope == 'default' || name == 'default') {
+      throw const MpvManagerException('globalProfile');
+    }
+    final start = header.tokenStart + 1;
+    return [
+      edit(start, start + utf8.encode(header.scope).length, utf8.encode(name)),
+    ];
+  }
+
+  List<MpvTextEdit> copyProfile(MpvLine header, String name) {
+    final rename = renameProfile(header, name).single;
+    final newline = _profileNewline;
+    final end = _profileEnd(header);
+    return [
+      edit(bytes.length, bytes.length, [
+        ...utf8.encode(_profilePrefix(newline)),
+        ...bytes.sublist(header.start, rename.start),
+        ...rename.replacement,
+        ...bytes.sublist(rename.end, end),
+      ]),
+    ];
+  }
+
+  List<MpvTextEdit> removeProfile(MpvLine header) {
+    if (header.scope == 'default') {
+      throw const MpvManagerException('globalProfile');
+    }
+    return [edit(header.start, _profileEnd(header), [])];
+  }
+
+  String profileText(MpvLine header) =>
+      utf8.decode(bytes.sublist(header.start, _profileEnd(header)));
+
+  int _profileEnd(MpvLine header) {
+    final next = profiles
+        .where((line) => line.block > header.block)
+        .firstOrNull;
+    return next?.start ?? bytes.length;
+  }
+
+  String get _profileNewline =>
+      RegExp(r'\r\n|\r|\n').firstMatch(text!)?.group(0) ?? '\n';
+
+  String _profilePrefix(String newline) =>
+      bytes.length > (hasBom ? 3 : 0) && bytes.last != 10 && bytes.last != 13
+      ? newline
+      : '';
+
+  void _validateProfileName(String name) {
+    if (name.isEmpty || name.contains(RegExp(r'[\[\]\r\n\x00]'))) {
       throw const MpvManagerException('key');
     }
-    final newline = text!.contains('\r\n') ? '\r\n' : '\n';
-    final prefix = bytes.isNotEmpty && bytes.last != 10 ? newline : '';
-    return [
-      edit(bytes.length, bytes.length, utf8.encode('$prefix[$name]$newline')),
-    ];
   }
 }
 

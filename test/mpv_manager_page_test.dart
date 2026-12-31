@@ -14,6 +14,7 @@ import 'package:streampath/features/mpv_manager/mpv_document.dart';
 import 'package:streampath/features/mpv_manager/mpv_file_store.dart';
 import 'package:streampath/features/mpv_manager/mpv_installation.dart';
 import 'package:streampath/features/mpv_manager/mpv_manager_page.dart';
+import 'package:streampath/features/mpv_manager/mpv_option_guides.dart';
 import 'package:streampath/presentation/localization/app_localizations.dart';
 import 'package:streampath/presentation/localization/mpv_manager_translations.dart';
 import 'package:streampath/presentation/theme/app_theme.dart';
@@ -90,6 +91,7 @@ void main() {
     double? textScale,
     bool disableAnimations = false,
     bool fromRoute = false,
+    MpvCapabilityProbe Function()? probeFactory,
   }) async {
     tester.view.physicalSize =
         size ?? (narrow ? const Size(600, 900) : const Size(1280, 900));
@@ -102,6 +104,7 @@ void main() {
         player: const PlayerConfig(name: 'mpv', executable: 'mpv'),
         store: store,
         initialInstallation: installation,
+        probeFactory: probeFactory,
       ),
     );
     await tester.pumpWidget(
@@ -174,6 +177,46 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> parameterList(
+    WidgetTester tester,
+    String from,
+    String to,
+  ) async {
+    await tester.tap(find.byTooltip(from));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(to).last);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> configurationTool(WidgetTester tester, String label) async {
+    await tester.tap(find.byTooltip('Configuration tools'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(label));
+    await pumpUntil(
+      tester,
+      () => find.byType(SPDialog).evaluate().isNotEmpty,
+      reason: 'The configuration tool should open after reading the files.',
+    );
+    await tester.pumpAndSettle();
+  }
+
+  File includeFile(String name, String content) {
+    final file = File(p.join(temp.path, name))..writeAsStringSync(content);
+    installation = MpvInstallationContext(
+      installation.executable,
+      installation.roots,
+      [
+        ...installation.files,
+        MpvManagedFile(file.path, MpvDocumentKind.options, 'include'),
+      ],
+      installation.scripts,
+      installation.shaders,
+      installation.configDisabled,
+      installation.diagnostics,
+    );
+    return file;
+  }
+
   test('every manager string has all four languages', () {
     for (final entry in mpvManagerTranslations.entries) {
       expect(entry.value, hasLength(3), reason: entry.key);
@@ -184,15 +227,31 @@ void main() {
         );
       }
     }
-    final source = File(
-      'lib/features/mpv_manager/mpv_manager_page.dart',
-    ).readAsStringSync();
+    final source =
+        [
+              'mpv_manager_page.dart',
+              'mpv_parameter_catalog.dart',
+              'mpv_profiles.dart',
+              'mpv_option_guides.dart',
+            ]
+            .map(
+              (file) =>
+                  File('lib/features/mpv_manager/$file').readAsStringSync(),
+            )
+            .join('\n');
     final missing = <String>{};
+    final searchAliases = mpvOptionGuides.values
+        .map((guide) => guide.aliases)
+        .toSet();
     for (final match in RegExp(
       r"'([^'\r\n]*[\u4e00-\u9fff][^'\r\n]*)'",
     ).allMatches(source)) {
       final label = match[1]!;
-      if (label.contains(r'${') || label.contains(r'\u')) continue;
+      if (label.contains(r'${') ||
+          label.contains(r'\u') ||
+          searchAliases.contains(label)) {
+        continue;
+      }
       if (AppLocalizations(
         AppLanguage.english,
       ).text(label).contains(RegExp(r'[\u4e00-\u9fff]'))) {
@@ -201,6 +260,200 @@ void main() {
     }
     expect(missing, isEmpty);
   });
+
+  testWidgets(
+    'catalog searches all names and fetches details only on selection',
+    (tester) async {
+      final executable = _CatalogProbe();
+      final file = File(p.join(temp.path, 'mpv.conf'));
+      final original = file.readAsBytesSync();
+      await open(tester, AppLanguage.english, probeFactory: () => executable);
+      await selectTab(tester, 'MPV options', find.text('volume'));
+      await parameterList(tester, 'Configured', 'Available options');
+      final search = find.widgetWithText(TextField, 'Search available options');
+      await tester.enterText(search, '硬解');
+      await tester.pumpAndSettle();
+      expect(find.text('Hardware decoding'), findsOneWidget);
+      expect(executable.lookups, isEmpty);
+      expect(file.readAsBytesSync(), original);
+      await tester.enterText(search, '--option_128');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('option_128'));
+      await pumpUntil(
+        tester,
+        () => find
+            .text('The local MPV did not return option details.')
+            .evaluate()
+            .isNotEmpty,
+        reason: 'The final catalog entry is supported without option-info.',
+      );
+      expect(executable.lookups, [
+        <String>{'option_128'},
+      ]);
+      final value = find.descendant(
+        of: find.byType(SPDialog),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(value, '5');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add to this scope'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextField, '5'), findsOneWidget);
+      expect(file.readAsBytesSync(), original);
+      expect(await tester.runAsync(store.history), isEmpty);
+      await parameterList(tester, 'Configured', 'Modified');
+      expect(find.widgetWithText(TextField, '5'), findsOneWidget);
+      await tester.tap(find.text('Undo'));
+      await pumpUntil(
+        tester,
+        () => find
+            .textContaining('No matching modified options')
+            .evaluate()
+            .isNotEmpty,
+        reason: 'Undo clears the modification.',
+      );
+      expect(file.readAsBytesSync(), original);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets('browse and navigate a declaration across files without edits', (
+    tester,
+  ) async {
+    const extraText =
+        '# keep\n[anime]\nsub-scale=1.2\n[anime]\nsub-scale=1.8 # second\n';
+    final extra = includeFile('extra.conf', extraText);
+    final file = File(p.join(temp.path, 'mpv.conf'));
+    final original = file.readAsBytesSync();
+    await open(tester, AppLanguage.english);
+    await selectTab(tester, 'MPV options', find.text('volume'));
+    await configurationTool(tester, 'Search configuration files');
+    final search = find.descendant(
+      of: find.byType(SPDialog),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(search, '字幕大小 anime');
+    await tester.pumpAndSettle();
+    expect(find.text('sub-scale=1.2'), findsOneWidget);
+    await tester.tap(find.text('sub-scale=1.8'));
+    await pumpUntil(
+      tester,
+      () => find.widgetWithText(TextField, '1.8').evaluate().isNotEmpty,
+      reason: 'The second duplicate in the include should be visible.',
+    );
+    expect(find.text('[anime] · 4'), findsOneWidget);
+    await configurationTool(tester, 'Search configuration files');
+    expect(tester.widget<TextField>(search).controller!.text, '字幕大小 anime');
+    await tester.tap(
+      find.text(AppLocalizations(AppLanguage.english).text('关闭')),
+    );
+    await tester.pumpAndSettle();
+    expect(file.readAsBytesSync(), original);
+    expect(extra.readAsStringSync(), extraText);
+    expect(await tester.runAsync(store.history), isEmpty);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+    'profile preview names references and stages one exact block across files',
+    (tester) async {
+      const extraText =
+          '# keep\n  [anime] # block\r\nprofile-cond=width > 1000\nsub-scale=2\n[default]\nvolume=30';
+      final extra = includeFile('extra.conf', extraText);
+      final file = File(p.join(temp.path, 'mpv.conf'))
+        ..writeAsStringSync('profile=anime\n[anime]\nvo=gpu\n');
+      final original = file.readAsBytesSync();
+      await open(tester, AppLanguage.english);
+      await selectTab(tester, 'MPV options', find.text('profile'));
+      await configurationTool(tester, 'Manage profiles');
+      expect(find.textContaining('profile-cond=width > 1000'), findsOneWidget);
+      final profile = find.ancestor(
+        of: find.textContaining('profile-cond=width > 1000'),
+        matching: find.byType(ListTile),
+      );
+      await tester.tap(
+        find.descendant(
+          of: profile,
+          matching: find.byTooltip('Profile actions'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Rename profile'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(SPDialog),
+          matching: find.byType(TextField),
+        ),
+        'cinema',
+      );
+      final confirm = AppLocalizations(AppLanguage.english).text('确定');
+      await tester.tap(find.text(confirm));
+      await pumpUntil(
+        tester,
+        () => find.text('Preview profile change').evaluate().isNotEmpty,
+        reason: 'The change requires preview and confirmation.',
+      );
+      expect(find.textContaining('profile=anime'), findsWidgets);
+      expect(extra.readAsStringSync(), extraText);
+      await tester.tap(find.widgetWithText(FilledButton, 'Rename profile'));
+      await pumpUntil(
+        tester,
+        () => find.text('[cinema] · 2').evaluate().isNotEmpty,
+        reason:
+            'The draft must select the renamed physical block in the other file.',
+      );
+      expect(file.readAsBytesSync(), original);
+      expect(extra.readAsStringSync(), extraText);
+      await tester.tap(find.text('Save file'));
+      final saved = AppLocalizations(
+        AppLanguage.english,
+      ).text('已保存，重新启动播放器后生效。');
+      await pumpUntil(
+        tester,
+        () => find.text(saved).evaluate().isNotEmpty,
+        reason: 'The rename should save.',
+      );
+      expect(
+        extra.readAsStringSync(),
+        extraText.replaceFirst('[anime]', '[cinema]'),
+      );
+      expect(file.readAsBytesSync(), original);
+      expect(await tester.runAsync(store.history), hasLength(1));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  for (final language in AppLanguage.values) {
+    testWidgets('option catalog and probe failure in ${language.name}', (
+      tester,
+    ) async {
+      final file = File(p.join(temp.path, 'mpv.conf'))
+        ..writeAsStringSync('newer-custom=abc\n');
+      final l10n = AppLocalizations(language);
+      await open(
+        tester,
+        language,
+        narrow: true,
+        glass: true,
+        probeFactory: () => _CatalogProbe(fail: true),
+      );
+      await selectTab(tester, l10n.text('MPV 参数'), find.text('newer-custom'));
+      await parameterList(tester, l10n.text('已配置'), l10n.text('可用参数'));
+      expect(find.text(l10n.text('无法读取 MPV 参数信息，可继续使用文本编辑。')), findsOneWidget);
+      await parameterList(tester, l10n.text('可用参数'), l10n.text('已配置'));
+      await tester.enterText(find.widgetWithText(TextField, 'abc'), 'def');
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.text('有未保存修改')), findsOneWidget);
+      expect(file.readAsStringSync(), 'newer-custom=abc\n');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    });
+  }
 
   for (final language in AppLanguage.values) {
     for (final narrow in [false, true]) {
@@ -908,6 +1161,18 @@ void main() {
       find.text(AppLocalizations(AppLanguage.english).text('确定')),
     );
     await tester.pumpAndSettle();
+    await pumpUntil(
+      tester,
+      () => find
+          .textContaining('A profile with this name exists')
+          .evaluate()
+          .isNotEmpty,
+      reason: 'Adding a duplicate should confirm its existing declaration.',
+    );
+    await tester.tap(
+      find.text(AppLocalizations(AppLanguage.english).text('确定')),
+    );
+    await tester.pumpAndSettle();
     expect(find.text('[anime] · 5'), findsOneWidget);
     expect(find.widgetWithText(TextField, '20'), findsNothing);
     expect(
@@ -1426,6 +1691,37 @@ class _RecordingStore extends MpvFileStore {
   Future<MpvDocumentSnapshot> load(String path, MpvDocumentKind kind) {
     paths.add(path);
     return super.load(path, kind);
+  }
+}
+
+class _CatalogProbe extends MpvCapabilityProbe {
+  _CatalogProbe({this.fail = false});
+  final bool fail;
+  final lookups = <Set<String>>[];
+
+  @override
+  Future<MpvCapabilities> read(
+    String executable,
+    Set<String> requested, {
+    bool includeCatalog = true,
+  }) async {
+    if (fail) throw const MpvManagerException('probe');
+    if (!includeCatalog) {
+      lookups.add(requested);
+      return const MpvCapabilities('mpv custom-build', [], {}, [], []);
+    }
+    return MpvCapabilities(
+      'mpv custom-build',
+      ['hwdec', 'volume', for (var i = 1; i <= 128; i++) 'option_$i'],
+      const {
+        'hwdec': MpvOptionInfo('hwdec', 'Choices', 'no', null, null, [
+          'no',
+          'auto',
+        ]),
+      },
+      const [],
+      const [],
+    );
   }
 }
 

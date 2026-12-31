@@ -14,6 +14,7 @@ class _ParameterView {
   final formScroll = SmoothWheelScrollController(keepScrollOffset: false);
   double sourcePosition = 0, formPosition = 0;
   int block = 0;
+  _ParameterList list = _ParameterList.configured;
   String category = '全部参数';
   TextEditingValue search = TextEditingValue.empty;
   int? selectedLine, formTarget, revealLine;

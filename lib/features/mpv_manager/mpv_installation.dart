@@ -121,7 +121,11 @@ class MpvCapabilityProbe {
   MpvSessionController? _ipc;
   bool _closed = false;
 
-  Future<MpvCapabilities> read(String executable, Set<String> requested) async {
+  Future<MpvCapabilities> read(
+    String executable,
+    Set<String> requested, {
+    bool includeCatalog = true,
+  }) async {
     final pipe =
         r'\\.\pipe\streampath-mpv-manager-'
         '${pid}_${DateTime.now().microsecondsSinceEpoch}';
@@ -153,15 +157,18 @@ class MpvCapabilityProbe {
       }
       final version = await ipc.getProperty('mpv-version') as String;
       final names = (await ipc.getProperty('options') as List).cast<String>();
-      final commands = (await ipc.getProperty('command-list') as List)
-          .map((e) => (e as Map)['name'] as String)
-          .toList();
       final options = <String, MpvOptionInfo>{};
       for (final name in requested.intersection(names.toSet())) {
         if (_closed) throw const MpvManagerException('cancelled');
-        final info = await ipc.getProperty('option-info/$name');
+        final info = await ipc.getOptionalProperty('option-info/$name');
         if (info is Map) options[name] = MpvOptionInfo.fromJson(info);
       }
+      if (!includeCatalog) {
+        return MpvCapabilities(version, const [], options, const [], const []);
+      }
+      final commands = (await ipc.getProperty('command-list') as List)
+          .map((e) => (e as Map)['name'] as String)
+          .toList();
       // CLI 按键列表不读取任何用户配置。
       final keyProcess = await Process.start(executable, [
         '--no-config',
