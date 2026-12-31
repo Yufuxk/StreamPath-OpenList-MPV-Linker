@@ -225,6 +225,7 @@ void main() {
     }
 
     await saveStartupFrame('loading');
+    await tester.pump(const Duration(milliseconds: 800));
     await settle();
     expect(find.byKey(const Key('startup-overlay')), findsNothing);
     await saveStartupFrame('ready');

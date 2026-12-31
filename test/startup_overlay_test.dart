@@ -42,10 +42,18 @@ void main() {
     final overlay = find.byKey(const Key('startup-overlay'));
     expect(tester.getRect(overlay), const Rect.fromLTWH(0, 0, 800, 600));
     expect(find.text('Ready content'), findsOneWidget);
-    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(find.text('Stream\nPath'), findsOneWidget);
+    expect(find.text('正在加载影视库…'), findsOneWidget);
+    await tester.pump();
+    expect(tester.binding.transientCallbackCount, 0);
     await tester.tap(find.text('Ready content'), warnIfMissed: false);
     expect(clicks, 0);
     ready.value = true;
+    await tester.pump(const Duration(milliseconds: 799));
+    expect(tester.widget<AnimatedOpacity>(overlay).opacity, 1);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(tester.widget<AnimatedOpacity>(overlay).opacity, 0);
     await tester.pump();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 140));
@@ -56,6 +64,59 @@ void main() {
     expect(find.byType(LinearProgressIndicator), findsNothing);
     await tester.tap(find.text('Ready content'));
     expect(clicks, 1);
+  });
+
+  testWidgets('慢启动在就绪后立即淡出', (tester) async {
+    final ready = ValueNotifier(false);
+    addTearDown(ready.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StartupOverlay(ready: ready, child: const SizedBox()),
+      ),
+    );
+    await tester.pump(const Duration(seconds: 2));
+    final overlay = find.byKey(const Key('startup-overlay'));
+    expect(tester.widget<AnimatedOpacity>(overlay).opacity, 1);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    ready.value = true;
+    await tester.pump();
+    expect(tester.widget<AnimatedOpacity>(overlay).opacity, 0);
+    await tester.pumpAndSettle();
+    expect(overlay, findsNothing);
+  });
+
+  testWidgets('不同窗口和缩放比例下字标与提示左对齐，避开胶片与标题栏', (tester) async {
+    final ready = ValueNotifier(false);
+    addTearDown(ready.dispose);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    for (final (size, dpi) in [
+      (const Size(640, 360), 1.5),
+      (const Size(1520, 720), 1.25),
+      (const Size(3440, 1440), 1.0),
+      (const Size(3840, 1080), 2.0),
+    ]) {
+      tester.view.devicePixelRatio = dpi;
+      tester.view.physicalSize = size * dpi;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: MediaQueryData(textScaler: TextScaler.linear(2)),
+            child: StartupOverlay(ready: ready, child: const SizedBox()),
+          ),
+        ),
+      );
+      final brand = tester.getRect(find.text('Stream\nPath'));
+      final status = tester.getRect(find.text('正在加载影视库…'));
+      expect(brand.left, closeTo(size.width * .095, .01));
+      expect(status.left, closeTo(brand.left, .01));
+      expect(brand.top, greaterThan(32));
+      expect(brand.right, lessThan(size.width * .49));
+      expect(status.top, greaterThan(brand.bottom));
+      expect(status.bottom, lessThan(size.height));
+      expect(tester.takeException(), isNull);
+    }
+    await tester.pumpWidget(const SizedBox());
   });
 
   test('加载提示覆盖四种语言', () {
@@ -73,8 +134,10 @@ void main() {
     addTearDown(ready.dispose);
     for (final backdrop in [
       WindowBackdropType.none,
+      WindowBackdropType.legacyAcrylic,
       WindowBackdropType.systemAcrylic,
       WindowBackdropType.mica,
+      WindowBackdropType.tabbed,
     ]) {
       for (final dark in [false, true]) {
         final theme = dark
@@ -146,6 +209,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(app.startupReady.value, true);
+    await tester.pump(const Duration(milliseconds: 800));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump();
     expect(find.byKey(const Key('startup-overlay')), findsNothing);
