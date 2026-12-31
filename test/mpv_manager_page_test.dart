@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -18,6 +19,7 @@ import 'package:streampath/presentation/localization/mpv_manager_translations.da
 import 'package:streampath/presentation/theme/app_theme.dart';
 import 'package:streampath/presentation/widgets/film_segmented_control.dart';
 import 'package:streampath/presentation/widgets/section_switcher.dart';
+import 'package:streampath/presentation/widgets/sp_dialog.dart';
 
 import 'helpers/pump_until.dart';
 
@@ -87,12 +89,21 @@ void main() {
     Size? size,
     double? textScale,
     bool disableAnimations = false,
+    bool fromRoute = false,
   }) async {
     tester.view.physicalSize =
         size ?? (narrow ? const Size(600, 900) : const Size(1280, 900));
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
+    final manager = RepaintBoundary(
+      key: const Key('preview'),
+      child: MpvManagerPage(
+        player: const PlayerConfig(name: 'mpv', executable: 'mpv'),
+        store: store,
+        initialInstallation: installation,
+      ),
+    );
     await tester.pumpWidget(
       MaterialApp(
         locale: language.locale,
@@ -113,21 +124,53 @@ void main() {
           ),
           child: child!,
         ),
-        home: RepaintBoundary(
-          key: const Key('preview'),
-          child: MpvManagerPage(
-            player: const PlayerConfig(name: 'mpv', executable: 'mpv'),
-            store: store,
-            initialInstallation: installation,
-          ),
-        ),
+        home: fromRoute
+            ? Scaffold(
+                body: Builder(
+                  builder: (context) => TextButton(
+                    onPressed: () => Navigator.of(
+                      context,
+                    ).push<void>(MaterialPageRoute(builder: (_) => manager)),
+                    child: const Text('Open manager'),
+                  ),
+                ),
+              )
+            : manager,
       ),
     );
+    if (fromRoute) {
+      await tester.tap(find.text('Open manager'));
+      await tester.pump();
+    }
     await pumpUntil(
       tester,
-      () => find.byType(CircularProgressIndicator).evaluate().isEmpty,
+      () => find
+          .text(AppLocalizations(language).text('当前 MPV'))
+          .evaluate()
+          .isNotEmpty,
       reason: 'Manager should load local fixtures.',
     );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> selectTab(
+    WidgetTester tester,
+    String tab,
+    Finder content,
+  ) async {
+    await tester.tap(find.text(tab));
+    await pumpUntil(
+      tester,
+      () => content.evaluate().isNotEmpty,
+      reason: 'The $tab tab should load.',
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> controlKey(WidgetTester tester, LogicalKeyboardKey key) async {
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(key);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pumpAndSettle();
   }
 
@@ -455,13 +498,19 @@ void main() {
       expect(tester.takeException(), isNull);
       await click('取消');
       await click('更改记录');
-      for (final action in ['查看差异', '恢复']) {
+      for (final action in ['查看差异', '恢复文件']) {
         expect(
           find.widgetWithText(OutlinedButton, l10n.text(action)),
           findsOneWidget,
         );
       }
       await click('查看差异');
+      await pumpUntil(
+        tester,
+        () => find.byType(Dialog).evaluate().isNotEmpty,
+        reason: 'The history diff should finish computing.',
+      );
+      await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       await click('关闭');
       await tester.pumpWidget(const SizedBox());
@@ -470,7 +519,7 @@ void main() {
   }
 
   testWidgets(
-    'completed value edits persist precisely without restarting playback',
+    'Enter stages a value and explicit save writes exactly one record',
     (tester) async {
       await open(tester, AppLanguage.english);
       await tester.tap(find.text('MPV options'));
@@ -482,6 +531,12 @@ void main() {
       final valueField = find.widgetWithText(TextField, '20');
       await tester.enterText(valueField, '35');
       await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      final file = File(p.join(temp.path, 'mpv.conf'));
+      expect(file.readAsStringSync(), contains('volume = 20'));
+      expect(await tester.runAsync(store.history), isEmpty);
+      expect(find.text('Unsaved changes'), findsOneWidget);
+      await tester.tap(find.text('Save file'));
       await pumpUntil(
         tester,
         () =>
@@ -501,8 +556,357 @@ void main() {
     },
   );
 
+  testWidgets('source edits return to the form and share draft shortcuts', (
+    tester,
+  ) async {
+    const original = '\uFEFF# 字幕 🎬\r\nvolume = 20 # keep\r\n[anime]\nvo=gpu';
+    final file = File(p.join(temp.path, 'mpv.conf'))
+      ..writeAsStringSync(original);
+    await open(tester, AppLanguage.english);
+    await selectTab(
+      tester,
+      'MPV options',
+      find.widgetWithText(TextField, '20'),
+    );
+    await tester.enterText(find.widgetWithText(TextField, '20'), '35');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Source'));
+    final sourceField = find.descendant(
+      of: find.byType(SPDialog),
+      matching: find.byType(TextField),
+    );
+    await pumpUntil(
+      tester,
+      () => sourceField.evaluate().isNotEmpty,
+      reason: 'Source should open with the current draft.',
+    );
+    final formText = original.substring(1).replaceFirst(' = 20', ' = 35');
+    expect(tester.widget<TextField>(sourceField).controller!.text, formText);
+    final sourceText = '# 新行\n${formText.replaceFirst(' = 35', ' = 42')}';
+    await tester.enterText(sourceField, sourceText);
+    await tester.tap(find.text('Apply to draft'));
+    await tester.pumpAndSettle();
+    expect(file.readAsBytesSync(), utf8.encode(original));
+    expect(find.widgetWithText(TextField, '42'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(TextField, '42'));
+    await controlKey(tester, LogicalKeyboardKey.keyZ);
+    expect(find.widgetWithText(TextField, '35'), findsOneWidget);
+    await controlKey(tester, LogicalKeyboardKey.keyY);
+    expect(find.widgetWithText(TextField, '42'), findsOneWidget);
+    await controlKey(tester, LogicalKeyboardKey.keyS);
+    await pumpUntil(
+      tester,
+      () => _readIfAvailable(file) == sourceText,
+      reason: 'Ctrl+S should save the current file.',
+    );
+    expect(file.readAsBytesSync(), utf8.encode('\uFEFF$sourceText'));
+    expect(await tester.runAsync(store.history), hasLength(1));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('rejected inline input survives tab changes', (tester) async {
+    final file = File(p.join(temp.path, 'input.conf'));
+    await open(tester, AppLanguage.english);
+    await selectTab(
+      tester,
+      'Shortcuts',
+      find.widgetWithText(TextField, 'seek 2'),
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'seek 2'),
+      'seek #bad',
+    );
+    await tester.pumpAndSettle();
+    final error = AppLocalizations(
+      AppLanguage.english,
+    ).text('输入格式无效，请检查参数名、命令和换行。');
+    expect(find.text(error), findsOneWidget);
+    await selectTab(
+      tester,
+      'MPV options',
+      find.widgetWithText(TextField, '20'),
+    );
+    await selectTab(
+      tester,
+      'Shortcuts',
+      find.widgetWithText(TextField, 'seek #bad'),
+    );
+    expect(find.text(error), findsOneWidget);
+    expect(file.readAsStringSync(), 'a seek 2\n');
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'seek 2'), findsOneWidget);
+    expect(find.text('Unsaved changes'), findsNothing);
+    expect(await tester.runAsync(store.history), isEmpty);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('undo in the search field does not undo a file edit', (
+    tester,
+  ) async {
+    await open(tester, AppLanguage.english);
+    final volume = find.widgetWithText(TextField, '20');
+    await selectTab(tester, 'MPV options', volume);
+    await tester.enterText(volume, '35');
+    await tester.pumpAndSettle();
+    final search = find.byType(TextField).first;
+    await tester.enterText(search, 'vol');
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(search).focusNode!.hasFocus, isTrue);
+    await controlKey(tester, LogicalKeyboardKey.keyZ);
+    expect(find.widgetWithText(TextField, '35'), findsOneWidget);
+    expect(find.text('Unsaved changes'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('IME composition is retained until the input is committed', (
+    tester,
+  ) async {
+    final file = File(p.join(temp.path, 'mpv.conf'));
+    await open(tester, AppLanguage.english);
+    final field = find.widgetWithText(TextField, '20');
+    await selectTab(tester, 'MPV options', field);
+    await tester.tap(field);
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '28',
+        selection: TextSelection.collapsed(offset: 2),
+        composing: TextRange(start: 0, end: 2),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, 'Save file'),
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(file.readAsStringSync(), contains('volume = 20'));
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '28',
+        selection: TextSelection.collapsed(offset: 2),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await controlKey(tester, LogicalKeyboardKey.keyS);
+    await pumpUntil(
+      tester,
+      () => _readIfAvailable(file)?.contains('volume = 28') == true,
+      reason: 'The committed IME text should be saved once.',
+    );
+    expect(await tester.runAsync(store.history), hasLength(1));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('adding a profile selects its actual new block in the draft', (
+    tester,
+  ) async {
+    final file = File(p.join(temp.path, 'mpv.conf'));
+    await open(tester, AppLanguage.english);
+    await selectTab(
+      tester,
+      'MPV options',
+      find.widgetWithText(TextField, '20'),
+    );
+    await tester.tap(find.text('Add profile'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(SPDialog),
+        matching: find.byType(TextField),
+      ),
+      'anime',
+    );
+    await tester.tap(
+      find.text(AppLocalizations(AppLanguage.english).text('确定')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('[anime] · 5'), findsOneWidget);
+    expect(find.widgetWithText(TextField, '20'), findsNothing);
+    expect(
+      file.readAsStringSync(),
+      '# keep\r\nvolume = 20 # keep\r\n[anime]\nvo=gpu',
+    );
+    expect(await tester.runAsync(store.history), isEmpty);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a write with an archive error is not submitted again', (
+    tester,
+  ) async {
+    final archiveFailure = _ArchiveFailureStore(store.historyDirectory);
+    store = archiveFailure;
+    final file = File(p.join(temp.path, 'mpv.conf'));
+    await open(tester, AppLanguage.english);
+    final field = find.widgetWithText(TextField, '20');
+    await selectTab(tester, 'MPV options', field);
+    await tester.enterText(field, '35');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save file'));
+    final notice = AppLocalizations(
+      AppLanguage.english,
+    ).text('文件已写入，但历史归档失败；请检查同目录的恢复文件。');
+    await pumpUntil(
+      tester,
+      () => find.text(notice).evaluate().isNotEmpty,
+      reason:
+          'Published bytes and failed archival should be reported separately.',
+    );
+    expect(file.readAsStringSync(), contains('volume = 35'));
+    expect(find.text('Unsaved changes'), findsNothing);
+    await controlKey(tester, LogicalKeyboardKey.keyS);
+    expect(archiveFailure.writes, 1);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
   testWidgets(
-    'manager uses shared transitions and only opens the final queued tab',
+    'a newly created external file keeps its contents and the draft',
+    (tester) async {
+      final file = File(p.join(temp.path, 'mpv.conf'))..deleteSync();
+      await open(tester, AppLanguage.english);
+      await selectTab(
+        tester,
+        'MPV options',
+        find.text('Configuration and filters'),
+      );
+      await tester.tap(find.text('Source'));
+      final sourceField = find.descendant(
+        of: find.byType(SPDialog),
+        matching: find.byType(TextField),
+      );
+      await pumpUntil(
+        tester,
+        () => sourceField.evaluate().isNotEmpty,
+        reason: 'The missing file should open as an empty source draft.',
+      );
+      await tester.enterText(sourceField, 'volume=35\n');
+      await tester.tap(find.text('Apply to draft'));
+      await tester.pumpAndSettle();
+      expect(file.existsSync(), isFalse);
+      file.writeAsStringSync('volume=77\n');
+      await tester.tap(find.text('Save file'));
+      await pumpUntil(
+        tester,
+        () => find.text('View disk differences').evaluate().isNotEmpty,
+        reason: 'The new destination conflict should be shown.',
+      );
+      expect(file.readAsStringSync(), 'volume=77\n');
+      expect(find.widgetWithText(TextField, '35'), findsOneWidget);
+      expect(await tester.runAsync(store.history), isEmpty);
+      await tester.tap(find.text('View disk differences'));
+      await pumpUntil(
+        tester,
+        () => find.text('Disk contents and draft').evaluate().isNotEmpty,
+        reason: 'The disk difference should open.',
+      );
+      expect(
+        tester
+            .widget<SelectableText>(
+              find.descendant(
+                of: find.byType(SPDialog),
+                matching: find.byType(SelectableText),
+              ),
+            )
+            .data,
+        contains('- volume=77\n+ volume=35'),
+      );
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets('save and leave keeps the remaining draft after a conflict', (
+    tester,
+  ) async {
+    final conf = File(p.join(temp.path, 'mpv.conf'));
+    final input = File(p.join(temp.path, 'input.conf'));
+    final back = AppLocalizations(AppLanguage.english).text('返回');
+    await open(tester, AppLanguage.english, fromRoute: true);
+    await selectTab(
+      tester,
+      'MPV options',
+      find.widgetWithText(TextField, '20'),
+    );
+    await tester.enterText(find.widgetWithText(TextField, '20'), '35');
+    await tester.pumpAndSettle();
+    await selectTab(
+      tester,
+      'Shortcuts',
+      find.widgetWithText(TextField, 'seek 2'),
+    );
+    await tester.enterText(find.widgetWithText(TextField, 'seek 2'), 'seek 13');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip(back));
+    await tester.pumpAndSettle();
+    expect(find.text('Unsaved files'), findsOneWidget);
+    expect(
+      find.text('${conf.path}\n${input.path}', findRichText: true),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'seek 13'), findsOneWidget);
+    expect(input.readAsStringSync(), 'a seek 2\n');
+    expect(conf.readAsStringSync(), contains('volume = 20'));
+
+    input.writeAsStringSync('a seek 77\n');
+    await tester.tap(find.byTooltip(back));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save and leave'));
+    await pumpUntil(
+      tester,
+      () => find.text('File save results').evaluate().isNotEmpty,
+      reason: 'The second file must remain in the manager after the conflict.',
+    );
+    final resultText = tester
+        .widget<SelectableText>(
+          find.descendant(
+            of: find.byType(SPDialog),
+            matching: find.byType(SelectableText),
+          ),
+        )
+        .data;
+    expect(resultText, contains('Written files\n${conf.path}'));
+    expect(resultText, contains('Unsaved files\n${input.path}'));
+    expect(conf.readAsStringSync(), contains('volume = 35'));
+    expect(input.readAsStringSync(), 'a seek 77\n');
+    expect(await tester.runAsync(store.history), hasLength(1));
+    await tester.tap(
+      find.text(AppLocalizations(AppLanguage.english).text('关闭')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'seek 13'), findsOneWidget);
+    await tester.tap(find.byTooltip(back));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<SelectableText>(
+            find.descendant(
+              of: find.byType(SPDialog),
+              matching: find.byType(SelectableText),
+            ),
+          )
+          .data,
+      input.path,
+    );
+    await tester.tap(find.text('Discard and leave'));
+    await tester.pumpAndSettle();
+    expect(find.byType(MpvManagerPage), findsNothing);
+    expect(find.text('Open manager'), findsOneWidget);
+  });
+
+  testWidgets(
+    'manager uses shared transitions and retains a draft across tabs',
     (tester) async {
       final recording = _RecordingStore(p.join(temp.path, 'history'));
       store = recording;
@@ -552,10 +956,6 @@ void main() {
       await pumpUntil(
         tester,
         () =>
-            _readIfAvailable(
-                  File(p.join(temp.path, 'mpv.conf')),
-                )?.contains('volume = 36') ==
-                true &&
             find.widgetWithText(TextField, 'seek 2').evaluate().isNotEmpty &&
             tester
                     .widget<OutlinedButton>(
@@ -563,12 +963,18 @@ void main() {
                     )
                     .onPressed !=
                 null,
-        reason:
-            'Blur saving and the incoming file should finish independently.',
+        reason: 'The incoming file should load without writing the draft.',
       );
       expect(
         File(p.join(temp.path, 'mpv.conf')).readAsStringSync(),
-        '# keep\r\nvolume = 36 # keep\r\n[anime]\nvo=gpu',
+        '# keep\r\nvolume = 20 # keep\r\n[anime]\nvo=gpu',
+      );
+      expect(await tester.runAsync(store.history), isEmpty);
+      await tester.tap(find.text('MPV options'));
+      await pumpUntil(
+        tester,
+        () => find.widgetWithText(TextField, '36').evaluate().isNotEmpty,
+        reason: 'The edited value should be restored from the draft.',
       );
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
@@ -672,6 +1078,9 @@ void main() {
         }
         await tester.enterText(menu, '视频 > 缩放');
         await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+        expect(file.readAsStringSync(), original);
+        await tester.tap(find.text(l10n.text('保存文件')));
         await pumpUntil(
           tester,
           () => _readIfAvailable(file)?.contains('视频 > 缩放') == true,
@@ -776,6 +1185,13 @@ void main() {
     );
     await tester.ensureVisible(find.text('Add to selected scope'));
     await tester.tap(find.text('Add to selected scope'));
+    await tester.pumpAndSettle();
+    expect(
+      File(p.join(temp.path, 'mpv.conf')).readAsStringSync(),
+      isNot(contains('glsl-shader')),
+    );
+    await tester.ensureVisible(find.text('Save file'));
+    await tester.tap(find.text('Save file'));
     final saved = AppLocalizations(AppLanguage.english).text('已保存，重新启动播放器后生效。');
     await pumpUntil(
       tester,
@@ -789,6 +1205,42 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
   });
+
+  testWidgets('shader reordering is reversible within the file draft', (
+    tester,
+  ) async {
+    final file = File(p.join(temp.path, 'mpv.conf'))
+      ..writeAsStringSync(
+        '# keep\r\nglsl-shaders=first.glsl;second.glsl # chain\r\n',
+      );
+    await open(tester, AppLanguage.english);
+    final list = find.byType(ReorderableListView);
+    await selectTab(tester, 'Shaders', list);
+    Finder shader(String name) =>
+        find.descendant(of: list, matching: find.text(name));
+    final first = shader('first.glsl');
+    final second = shader('second.glsl');
+    await tester.ensureVisible(second);
+    await tester.pumpAndSettle();
+    bool inOriginalOrder() =>
+        tester.getCenter(first).dy < tester.getCenter(second).dy;
+    expect(inOriginalOrder(), isTrue);
+    tester.widget<ReorderableListView>(list).onReorderItem!(0, 1);
+    await tester.pumpAndSettle();
+    expect(inOriginalOrder(), isFalse);
+    expect(
+      file.readAsStringSync(),
+      '# keep\r\nglsl-shaders=first.glsl;second.glsl # chain\r\n',
+    );
+    expect(await tester.runAsync(store.history), isEmpty);
+    await tester.ensureVisible(find.text('Undo'));
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    expect(inOriginalOrder(), isTrue);
+    expect(find.text('Unsaved changes'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
 }
 
 class _RecordingStore extends MpvFileStore {
@@ -798,5 +1250,20 @@ class _RecordingStore extends MpvFileStore {
   Future<MpvDocumentSnapshot> load(String path, MpvDocumentKind kind) {
     paths.add(path);
     return super.load(path, kind);
+  }
+}
+
+class _ArchiveFailureStore extends MpvFileStore {
+  _ArchiveFailureStore(super.historyDirectory);
+  int writes = 0;
+
+  @override
+  Future<MpvDocumentSnapshot> commit(
+    MpvDocumentSnapshot document,
+    List<MpvTextEdit> edits,
+  ) async {
+    writes++;
+    await super.commit(document, edits);
+    throw const MpvManagerException('archiveFailed');
   }
 }

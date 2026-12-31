@@ -39,12 +39,14 @@ class MpvHistoryEntry {
     this.time,
     this.before,
     this.after,
-    this.kind,
-  );
+    this.kind, {
+    this.afterExists = true,
+  });
   final String recordPath, path;
   final DateTime time;
   final List<int> before, after;
   final MpvDocumentKind kind;
+  final bool afterExists;
 }
 
 /// 文件修改只从此处提交；磁盘操作与原生调用均在后台 isolate 完成。
@@ -82,12 +84,16 @@ class MpvFileStore {
         if (!file.path.endsWith('.json')) continue;
         final data =
             jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+        var afterExists = true;
         if (data['committed'] != true) {
           final target = File(data['path'] as String? ?? '');
           final backup = File(data['backup'] as String? ?? '');
           if (backup.existsSync()) {
             data['before'] = base64Encode(backup.readAsBytesSync());
-            if (!target.existsSync()) data['after'] = '';
+            if (!target.existsSync()) {
+              data['after'] = '';
+              afterExists = false;
+            }
           } else if (!target.existsSync() ||
               base64Encode(target.readAsBytesSync()) != data['after']) {
             continue;
@@ -101,6 +107,7 @@ class MpvFileStore {
             base64Decode(data['before'] as String),
             base64Decode(data['after'] as String),
             MpvDocumentKind.values.byName(data['kind'] as String),
+            afterExists: afterExists,
           ),
         );
       }
@@ -111,8 +118,9 @@ class MpvFileStore {
 
   Future<MpvDocumentSnapshot> restore(MpvHistoryEntry entry) async {
     final doc = await load(entry.path, entry.kind);
-    if (sha256.convert(doc.bytes).toString() !=
-        sha256.convert(entry.after).toString()) {
+    if (doc.exists != entry.afterExists ||
+        !p.equals(doc.path, entry.path) ||
+        doc.revision != sha256.convert(entry.after).toString()) {
       throw const MpvManagerException('conflict');
     }
     return commit(doc, [doc.edit(0, doc.bytes.length, entry.before)]);

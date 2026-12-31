@@ -26,11 +26,18 @@ import '../../presentation/widgets/sp_menu.dart';
 import '../../presentation/widgets/sp_notice.dart';
 import '../../presentation/widgets/sp_reorderable.dart';
 import 'mpv_document.dart';
+import 'mpv_file_draft.dart';
 import 'mpv_file_store.dart';
 import 'mpv_installation.dart';
 import 'mpv_script_schema.dart';
+import 'mpv_text_diff.dart';
 
 enum _Tab { overview, options, input, scripts, shaders, history }
+
+enum _DraftExit { save, discard }
+
+typedef _FieldAddress = (String path, int line, bool menu);
+typedef _FieldInput = ({String value, String? error, bool pending});
 
 const _labels = ['概览', 'MPV 参数', '快捷键', '本地插件', '着色器', '更改记录'];
 
@@ -53,13 +60,17 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   _Tab _contentTab = _Tab.overview;
   MpvInstallationContext? _installation;
   MpvDocumentSnapshot? _document;
+  final _drafts = <String, MpvFileDraft>{};
+  final _fieldInputs = <_FieldAddress, _FieldInput>{};
   MpvCapabilities? _capabilities;
   MpvCapabilityProbe? _probe;
   StreamSubscription<FileSystemEvent>? _watch;
   Timer? _watchDebounce;
   final _search = TextEditingController();
+  final _searchFocus = FocusNode();
   String? _error, _probeError, _browseRoot;
   bool _loading = true, _busy = false, _external = false;
+  bool _confirmingExit = false;
   int _generation = 0, _block = 0;
   int _documentGeneration = 0;
   int _mediaContext = 0;
@@ -81,6 +92,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     unawaited(_probe?.close());
     _watchDebounce?.cancel();
     _search.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 
@@ -229,17 +241,50 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     _ => [],
   };
 
-  Future<void> _open(MpvManagedFile file) async {
+  MpvFileDraft? get _activeDraft {
+    final document = _document;
+    return document == null ? null : _drafts[p.canonicalize(document.path)];
+  }
+
+  bool _hasInvalidFields(MpvFileDraft draft) {
+    final path = p.canonicalize(draft.document.path);
+    return _fieldInputs.entries.any(
+      (input) => input.key.$1 == path && input.value.pending,
+    );
+  }
+
+  void _clearFieldInputs(String path) {
+    final key = p.canonicalize(path);
+    _fieldInputs.removeWhere((field, _) => field.$1 == key);
+  }
+
+  bool _hasChanges(MpvFileDraft draft) =>
+      draft.isDirty || _hasInvalidFields(draft);
+
+  MpvFileDraft _useDisk(MpvDocumentSnapshot disk, {bool discard = false}) {
+    final key = p.canonicalize(disk.path);
+    final existing = _drafts[key];
+    if (!discard &&
+        existing != null &&
+        (_hasChanges(existing) || existing.matchesDisk(disk))) {
+      return existing;
+    }
+    _clearFieldInputs(disk.path);
+    return _drafts[key] = MpvFileDraft(disk);
+  }
+
+  Future<void> _open(MpvManagedFile file, {bool discard = false}) async {
     final generation = ++_documentGeneration;
     await _watch?.cancel();
     _watch = null;
     final document = await widget.store.load(file.path, file.kind);
     if (!mounted || generation != _documentGeneration) return;
+    final draft = _useDisk(document, discard: discard);
     setState(() {
-      _document = document;
+      _document = draft.document;
       _block = 0;
       _commandCategory = '全部命令';
-      _external = false;
+      _external = !draft.matchesDisk(document);
     });
     final parent = File(document.path).parent;
     if (parent.existsSync()) {
@@ -259,15 +304,17 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   }
 
   Future<void> _checkExternal() async {
-    final document = _document;
-    if (!mounted || document == null || _busy) return;
+    final draft = _activeDraft;
+    if (!mounted || draft == null || _busy) return;
+    final baseline = draft.baseline;
     try {
-      final fresh = await widget.store.load(document.path, document.kind);
+      final fresh = await widget.store.load(baseline.path, baseline.kind);
       if (mounted &&
-          identical(document, _document) &&
-          (fresh.revision != document.revision ||
-              fresh.exists != document.exists)) {
-        setState(() => _external = true);
+          !_busy &&
+          identical(draft, _activeDraft) &&
+          identical(baseline, draft.baseline)) {
+        final external = !draft.matchesDisk(fresh);
+        if (external != _external) setState(() => _external = external);
       }
     } on FileSystemException catch (error) {
       if (mounted) _notice(_message(error));
@@ -279,7 +326,10 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     final code = error is MpvManagerException ? error.code : 'io';
     return switch (code) {
       'busy' => '记录操作尚未完成，请稍后再试。',
-      'conflict' => '文件已在外部修改，请重新加载后再编辑。',
+      'conflict' => '文件已在外部修改，草稿已保留。',
+      'staleDraft' => '草稿已更新，请从当前内容重新操作。',
+      'invalidField' => '请先完成或撤销当前文件中无效的输入。',
+      'draftInUse' => '请先保存或放弃此文件的草稿。',
       'encoding' => '文件不是有效 UTF-8，已保留原文件并设为只读。',
       'executable' => '无法解析 MPV，请先保存有效的播放器路径。',
       'probe' => '无法读取 MPV 参数信息，可继续使用文本编辑。',
@@ -287,6 +337,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       'destinationExists' => '目标文件已存在，未覆盖任何文件。',
       'scriptLink' => '链接脚本请在加载声明中管理，不能直接重命名。',
       'archiveFailed' => '文件已写入，但历史归档失败；请检查同目录的恢复文件。',
+      'historyReadFailed' => '文件已写入，但无法刷新更改记录。',
       'replaceFailed' => '文件替换失败，请检查权限、占用及同目录的恢复文件。',
       _ => '操作失败，请检查文件是否存在、目录权限和磁盘空间。',
     };
@@ -300,34 +351,233 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     }
   }
 
-  Future<void> _commit(
+  Future<void> _stage(
     MpvDocumentSnapshot document,
     List<MpvTextEdit> edits,
   ) async {
-    if (edits.isEmpty) return;
+    if (_busy) throw const MpvManagerException('busy');
+    final draft = _drafts[p.canonicalize(document.path)]!;
+    if (_hasInvalidFields(draft)) {
+      throw const MpvManagerException('invalidField');
+    }
+    if (draft.apply(document, edits)) {
+      setState(() {
+        _clearFieldInputs(document.path);
+        _syncDocument(draft);
+      });
+    }
+  }
+
+  void _syncDocument(MpvFileDraft draft) {
+    if (!identical(draft, _activeDraft)) return;
+    final fresh = _document = draft.document;
+    if (_block != 0 &&
+        !fresh.lines.any(
+          (line) => line.kind == MpvLineKind.section && line.block == _block,
+        )) {
+      _block = 0;
+    }
+    if (fresh.kind == MpvDocumentKind.input &&
+        !fresh.entries.any(
+          (line) => _inputCategory(line) == _commandCategory,
+        )) {
+      _commandCategory = '全部命令';
+    }
+  }
+
+  Future<void> _saveDrafts(List<MpvFileDraft> drafts) async {
     if (_busy) throw const MpvManagerException('busy');
     setState(() => _busy = true);
+    var savedAny = false;
     try {
-      final fresh = await widget.store.commit(document, edits);
-      final history = await widget.store.history();
-      if (!mounted) return;
-      setState(() {
-        if (_document?.path == document.path) {
-          _document = fresh;
-          if (fresh.kind == MpvDocumentKind.input &&
-              !fresh.entries.any(
-                (line) => _inputCategory(line) == _commandCategory,
-              )) {
-            _commandCategory = '全部命令';
-          }
-          _external = false;
+      for (final draft in drafts) {
+        if (_hasInvalidFields(draft)) {
+          throw const MpvManagerException('invalidField');
         }
-        _history = history;
-      });
-      _notice('已保存，重新启动播放器后生效。');
+        if (!draft.isDirty) continue;
+        final document = draft.document;
+        late final MpvDocumentSnapshot saved;
+        try {
+          saved = await widget.store.commit(
+            draft.baseline,
+            draft.editsForSave(),
+          );
+        } on MpvManagerException catch (error) {
+          if (error.code == 'conflict' && identical(draft, _activeDraft)) {
+            if (mounted) setState(() => _external = true);
+          }
+          if (error.code == 'archiveFailed') {
+            // 文件已经发布，采用本次写入值作为基线。
+            draft.markSaved(
+              MpvDocumentSnapshot.parse(
+                document.path,
+                document.bytes,
+                document.kind,
+              ),
+            );
+            if (mounted) {
+              setState(() {
+                _clearFieldInputs(document.path);
+                _syncDocument(draft);
+                if (identical(draft, _activeDraft)) _external = false;
+              });
+            }
+          }
+          rethrow;
+        }
+        draft.markSaved(saved);
+        savedAny = true;
+        if (!mounted) return;
+        setState(() {
+          _clearFieldInputs(saved.path);
+          _syncDocument(draft);
+          if (identical(draft, _activeDraft)) _external = false;
+        });
+        try {
+          final history = await widget.store.history();
+          if (!mounted) return;
+          setState(() => _history = history);
+        } on FileSystemException {
+          throw const MpvManagerException('historyReadFailed');
+        } on FormatException {
+          throw const MpvManagerException('historyReadFailed');
+        }
+      }
+      if (savedAny) _notice('已保存，重新启动播放器后生效。');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  void _undo(MpvFileDraft draft) {
+    if (_busy) return;
+    setState(() {
+      final pending = _hasInvalidFields(draft);
+      _clearFieldInputs(draft.document.path);
+      if (pending) {
+        draft.endEditGroup();
+      } else if (draft.canUndo) {
+        draft.undo();
+        _syncDocument(draft);
+      }
+    });
+  }
+
+  void _redo(MpvFileDraft draft) {
+    if (_busy || _hasInvalidFields(draft) || !draft.canRedo) return;
+    setState(() {
+      _clearFieldInputs(draft.document.path);
+      draft.redo();
+      _syncDocument(draft);
+    });
+  }
+
+  Future<void> _reload(MpvFileDraft draft) async {
+    if (_hasChanges(draft) && await _confirm('放弃此文件草稿并重新加载？') != true) {
+      return;
+    }
+    if (!mounted) return;
+    final doc = draft.document;
+    await _open(MpvManagedFile(doc.path, doc.kind, ''), discard: true);
+  }
+
+  Future<void> _confirmExit() async {
+    if (_busy || _confirmingExit) return;
+    final changed = _drafts.values.where(_hasChanges).toList();
+    if (changed.isEmpty) {
+      Navigator.of(context).pop();
+      return;
+    }
+    _confirmingExit = true;
+    try {
+      late Future<_DraftExit?> transition;
+      final action = await showGlassDialog<_DraftExit>(
+        context: context,
+        builder: (dialogContext) {
+          transition = ModalRoute.of<_DraftExit>(dialogContext)!.completed;
+          return SPDialog(
+            title: const AppText('未保存的文件'),
+            content: DirectoryScrollView(
+              builder: (controller) => SingleChildScrollView(
+                controller: controller,
+                child: SelectableText(
+                  changed.map((draft) => draft.document.path).join('\n'),
+                  contextMenuBuilder: buildSPTextSelectionMenu,
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const AppText('取消'),
+              ),
+              TextButton(
+                onPressed: () =>
+                    Navigator.of(dialogContext).pop(_DraftExit.discard),
+                child: const AppText('放弃并离开'),
+              ),
+              FilledButton(
+                onPressed: () =>
+                    Navigator.of(dialogContext).pop(_DraftExit.save),
+                child: const AppText('保存并离开'),
+              ),
+            ],
+          );
+        },
+      );
+      if (action == null) return;
+      await transition;
+      if (!mounted) return;
+      if (action == _DraftExit.save) await _saveDrafts(changed);
+      if (mounted) Navigator.of(context).pop();
+    } on MpvManagerException catch (error) {
+      await _showExitSaveResult(changed, _message(error));
+    } on FileSystemException catch (error) {
+      await _showExitSaveResult(changed, _message(error));
+    } finally {
+      _confirmingExit = false;
+    }
+  }
+
+  Future<void> _showExitSaveResult(
+    List<MpvFileDraft> attempted,
+    String error,
+  ) async {
+    if (!mounted) return;
+    if (attempted.length == 1) {
+      _notice(error);
+      return;
+    }
+    final saved = <String>[], pending = <String>[];
+    for (final draft in attempted) {
+      (_hasChanges(draft) ? pending : saved).add(draft.document.path);
+    }
+    final message = [
+      context.l10n.text(error),
+      if (saved.isNotEmpty) ...['', context.l10n.text('已写入的文件'), ...saved],
+      if (pending.isNotEmpty) ...['', context.l10n.text('未保存的文件'), ...pending],
+    ].join('\n');
+    await showGlassDialog<void>(
+      context: context,
+      builder: (dialogContext) => SPDialog(
+        title: const AppText('文件保存结果'),
+        content: DirectoryScrollView(
+          builder: (controller) => SingleChildScrollView(
+            controller: controller,
+            child: SelectableText(
+              message,
+              contextMenuBuilder: buildSPTextSelectionMenu,
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const AppText('关闭'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _perform(Future<void> Function() action) async {
@@ -340,6 +590,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
 
   void _select(_Tab tab) {
     if (_tab == tab) return;
+    _activeDraft?.endEditGroup();
     _documentGeneration++;
     setState(() => _tab = tab);
   }
@@ -364,6 +615,51 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
 
   @override
   Widget build(BuildContext context) {
+    return PopScope<void>(
+      canPop: !_busy && !_drafts.values.any(_hasChanges),
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(_confirmExit());
+      },
+      child: Focus(
+        autofocus: true,
+        onKeyEvent: (_, event) => _handleDraftShortcut(event),
+        child: _scaffold(),
+      ),
+    );
+  }
+
+  KeyEventResult _handleDraftShortcut(KeyEvent event) {
+    final draft = _activeDraft;
+    if (draft == null) return KeyEventResult.ignored;
+    final keyboard = HardwareKeyboard.instance;
+    if (const SingleActivator(
+      LogicalKeyboardKey.keyS,
+      control: true,
+    ).accepts(event, keyboard)) {
+      if (_hasChanges(draft) && !_busy) {
+        unawaited(_perform(() => _saveDrafts([draft])));
+      }
+      return KeyEventResult.handled;
+    }
+    if (_searchFocus.hasFocus) return KeyEventResult.ignored;
+    if (const SingleActivator(
+      LogicalKeyboardKey.keyZ,
+      control: true,
+    ).accepts(event, keyboard)) {
+      _undo(draft);
+      return KeyEventResult.handled;
+    }
+    if (const SingleActivator(
+      LogicalKeyboardKey.keyY,
+      control: true,
+    ).accepts(event, keyboard)) {
+      _redo(draft);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  Widget _scaffold() {
     final l10n = context.l10n;
     return Scaffold(
       appBar: AppBar(
@@ -674,7 +970,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       SettingsGroupCard(
         icon: SPIcons.playerSettings,
         title: '配置与筛选',
-        description: '选择原始文件与编辑范围，完成修改后自动保存。',
+        description: '选择源文件与编辑范围，手动保存文件草稿。',
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -691,7 +987,9 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                       (f) => DropdownMenuItem(
                         value: f.path,
                         child: Text(
-                          (f.path == doc.path ? doc.exists : f.exists)
+                          (f.path == doc.path
+                                  ? _activeDraft!.baseline.exists
+                                  : f.exists)
                               ? f.path
                               : context.l10n.format('{path}（尚不存在）', {
                                   'path': f.path,
@@ -729,9 +1027,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                 SPButton(
                   onPressed: _busy
                       ? null
-                      : () => _perform(
-                          () => _open(MpvManagedFile(doc.path, doc.kind, '')),
-                        ),
+                      : () => _perform(() => _reload(_activeDraft!)),
                   icon: const Icon(SPIcons.refresh, size: 16),
                   label: const AppText('重新加载'),
                 ),
@@ -743,16 +1039,19 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                 ),
                 if (doc.kind == MpvDocumentKind.options)
                   SPButton(
-                    onPressed: _busy || _external ? null : _addProfile,
+                    onPressed: _busy || _external || doc.text == null
+                        ? null
+                        : _addProfile,
                     label: const AppText('新增 profile'),
                   ),
               ],
             ),
-            if (_external) _description('文件已在外部修改，请重新加载后再编辑。'),
+            const SizedBox(height: 8),
+            _draftControls(_activeDraft!),
             if (doc.text == null) _description('文件不是有效 UTF-8，已保留原文件并设为只读。'),
             if (doc.lines.any((l) => l.kind == MpvLineKind.invalid))
               _description('部分行无法解析，已保留原文，可通过源码编辑。'),
-            if (!doc.exists) _description('文件尚不存在，首次完成修改时创建。'),
+            if (!_activeDraft!.baseline.exists) _description('文件尚不存在，保存草稿时创建。'),
             if (doc.kind == MpvDocumentKind.options) ...[
               const SizedBox(height: 16),
               if (_tab == _Tab.shaders)
@@ -793,6 +1092,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                 label: '搜索参数、按键或命令',
                 child: TextField(
                   controller: _search,
+                  focusNode: _searchFocus,
                   contextMenuBuilder: buildClipboardHistoryMenu,
                   onChanged: (_) => setState(() {}),
                 ),
@@ -803,6 +1103,55 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       ),
       const SizedBox(height: 16),
     ];
+  }
+
+  Widget _draftControls(MpvFileDraft draft) {
+    final invalid = _hasInvalidFields(draft);
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        SPButton(
+          onPressed: !_busy && draft.isDirty && !invalid
+              ? () => _perform(() => _saveDrafts([draft]))
+              : null,
+          label: const AppText('保存文件'),
+        ),
+        SPButton(
+          onPressed: !_busy && (draft.canUndo || invalid)
+              ? () => _undo(draft)
+              : null,
+          label: const AppText('撤销'),
+        ),
+        SPButton(
+          onPressed: !_busy && draft.canRedo && !invalid
+              ? () => _redo(draft)
+              : null,
+          label: const AppText('重做'),
+        ),
+        SPButton(
+          onPressed: !draft.isDirty
+              ? null
+              : () => _showTextDiff(draft.baseline.text!, draft.document.text!),
+          label: const AppText('查看差异'),
+        ),
+        SPButton(
+          onPressed: _busy || !_hasChanges(draft)
+              ? null
+              : () => _perform(() => _reload(draft)),
+          label: const AppText('放弃修改'),
+        ),
+        if (_hasChanges(draft)) const AppText('有未保存修改'),
+        if (_external) ...[
+          const AppText('文件已在外部修改，草稿已保留。'),
+          SPButton(
+            onPressed: () => _perform(() => _showDiskDiff(draft)),
+            label: const AppText('查看磁盘差异'),
+          ),
+        ],
+      ],
+    );
   }
 
   List<Widget> _editor() {
@@ -850,10 +1199,10 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
               (option) => !doc.entries.any((line) => line.key == option.name),
             ))
               SPButton(
-                onPressed: _busy || _external
+                onPressed: _busy || _external || doc.text == null
                     ? null
                     : () => _perform(
-                        () => _commit(
+                        () => _stage(
                           doc,
                           doc.addEntry(option.name, '${option.defaultValue}'),
                         ),
@@ -914,7 +1263,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
             onChanged: disabled || line.menuOnly
                 ? null
                 : (value) =>
-                      _perform(() => _commit(doc, doc.setEnabled(line, value))),
+                      _perform(() => _stage(doc, doc.setEnabled(line, value))),
           ),
         ),
         const SizedBox(width: 12),
@@ -992,16 +1341,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                       width: fieldWidth,
                       child: field(
                         '菜单路径',
-                        _AutoValueField(
-                          key: ValueKey(
-                            '${doc.path}-${doc.revision}-${line.start}-menu',
-                          ),
-                          value: line.menuPath,
-                          enabled: !disabled,
-                          onCommit: (value) =>
-                              _commit(doc, doc.setMenuPath(line, value)),
-                          errorText: _message,
-                        ),
+                        _valueField(doc, line, enabled: !disabled, menu: true),
                       ),
                     ),
                   SizedBox(
@@ -1042,7 +1382,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
             : (value) {
                 if (value != null) {
                   unawaited(
-                    _perform(() => _commit(doc, doc.setValue(line, value))),
+                    _perform(() => _stage(doc, doc.setValue(line, value))),
                   );
                 }
               },
@@ -1063,19 +1403,92 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
             : (value) {
                 if (value != null) {
                   unawaited(
-                    _perform(() => _commit(doc, doc.setValue(line, value))),
+                    _perform(() => _stage(doc, doc.setValue(line, value))),
                   );
                 }
               },
       );
     }
-    return _AutoValueField(
-      key: ValueKey('${doc.path}-${doc.revision}-${line.start}'),
-      value: line.value,
-      enabled: !disabled,
-      validate: info?.validate,
-      onCommit: (value) => _commit(doc, doc.setValue(line, value)),
-      errorText: _message,
+    return _valueField(doc, line, enabled: !disabled, validate: info?.validate);
+  }
+
+  Widget _valueField(
+    MpvDocumentSnapshot doc,
+    MpvLine line, {
+    required bool enabled,
+    bool menu = false,
+    String? Function(String)? validate,
+  }) {
+    final address = (p.canonicalize(doc.path), line.number, menu);
+    final draft = _drafts[address.$1]!;
+    final input = _fieldInputs[address];
+    return _DraftValueField(
+      key: ValueKey(address),
+      value: input?.value ?? (menu ? line.menuPath : line.value),
+      error: input?.error,
+      enabled: enabled,
+      onBlur: () {
+        draft.endEditGroup();
+        if (_fieldInputs[address]?.pending == false) {
+          _fieldInputs.remove(address);
+        }
+      },
+      onInput: (input) {
+        if (_busy) return;
+        final value = input.text;
+        if (!input.composing.isCollapsed) {
+          setState(
+            () => _fieldInputs[address] = (
+              value: value,
+              error: null,
+              pending: true,
+            ),
+          );
+          return;
+        }
+        try {
+          if (validate?.call(value) != null) {
+            setState(
+              () => _fieldInputs[address] = (
+                value: value,
+                error: '参数值不符合当前 MPV 的类型或范围。',
+                pending: true,
+              ),
+            );
+            return;
+          }
+          if (!menu &&
+              doc.kind == MpvDocumentKind.input &&
+              !line.menuOnly &&
+              value.trim().isEmpty) {
+            throw const MpvManagerException('singleLine');
+          }
+          final current = draft.editBase(address);
+          final target = current.lines[line.number - 1];
+          final edits = menu
+              ? current.setMenuPath(target, value)
+              : current.setValue(target, value);
+          final updated = draft.apply(current, edits, group: address);
+          final rendered = draft.document.lines[line.number - 1];
+          final displayed = menu ? rendered.menuPath : rendered.value;
+          final retained = displayed != value;
+          final hadInput = _fieldInputs.remove(address) != null;
+          if (retained) {
+            _fieldInputs[address] = (value: value, error: null, pending: false);
+          }
+          if (updated || hadInput || retained) {
+            setState(() => _syncDocument(draft));
+          }
+        } on MpvManagerException catch (error) {
+          setState(
+            () => _fieldInputs[address] = (
+              value: value,
+              error: _message(error),
+              pending: true,
+            ),
+          );
+        }
+      },
     );
   }
 
@@ -1097,20 +1510,28 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       recordKey: doc.kind == MpvDocumentKind.input,
     );
     if (value != null) {
-      await _perform(() => _commit(doc, doc.setKey(line, value)));
+      await _perform(() => _stage(doc, doc.setKey(line, value)));
     }
   }
 
   Future<void> _delete(MpvDocumentSnapshot doc, MpvLine line) async {
     if (await _confirm('删除此项仅移除对应行，其他内容保持原样。') == true) {
-      await _perform(() => _commit(doc, doc.remove(line)));
+      await _perform(() => _stage(doc, doc.remove(line)));
     }
   }
 
   Future<void> _addProfile() async {
     final doc = _document!;
     final name = await _ask('新增 profile', '名称或按键', '');
-    if (name != null) await _perform(() => _commit(doc, doc.addProfile(name)));
+    if (name == null) return;
+    await _perform(() async {
+      await _stage(doc, doc.addProfile(name));
+      if (!mounted) return;
+      final section = _document!.lines.lastWhere(
+        (line) => line.kind == MpvLineKind.section,
+      );
+      setState(() => _block = section.block);
+    });
   }
 
   Future<void> _add() async {
@@ -1127,7 +1548,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     );
     if (value != null) {
       await _perform(
-        () => _commit(doc, doc.addEntry(value.$1, value.$2, block: _block)),
+        () => _stage(doc, doc.addEntry(value.$1, value.$2, block: _block)),
       );
     }
   }
@@ -1151,6 +1572,14 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
           onChanged: _busy || !script.automatic || script.explicit
               ? null
               : (enabled) => _perform(() async {
+                  final source = script.source;
+                  if (source != null) {
+                    final disk = await widget.store.load(
+                      source,
+                      MpvDocumentKind.source,
+                    );
+                    _requireCleanDraft(disk.path);
+                  }
                   await widget.store.renameScript(script.path, enabled);
                   await _scan();
                 }),
@@ -1303,10 +1732,10 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
               label: const AppText('源码'),
             ),
             SPButton(
-              onPressed: doc == null || _busy || _external
+              onPressed: doc == null || doc.text == null || _busy || _external
                   ? null
                   : () => _perform(
-                      () => _commit(
+                      () => _stage(
                         doc,
                         doc.addEntry('glsl-shader', shader, block: _block),
                       ),
@@ -1332,7 +1761,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
         paths.insert(newIndex, paths.removeAt(oldIndex));
         unawaited(
           _perform(
-            () => _commit(
+            () => _stage(
               doc,
               doc.setValue(line, paths.join(Platform.isWindows ? ';' : ':')),
             ),
@@ -1354,7 +1783,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                   paths.removeAt(index);
                   unawaited(
                     _perform(
-                      () => _commit(
+                      () => _stage(
                         doc,
                         doc.setValue(
                           line,
@@ -1386,24 +1815,64 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
             onPressed: _busy
                 ? null
                 : () async {
-                    if (await _confirm('恢复此版本的修改前内容？') != true) return;
                     await _perform(() async {
+                      _requireCleanDraft(entry.path);
+                      if (await _showTextDiff(
+                                utf8.decode(entry.after),
+                                utf8.decode(entry.before),
+                                confirmRestore: true,
+                              ) !=
+                              true ||
+                          !mounted) {
+                        return;
+                      }
                       await widget.store.restore(entry);
                       await _scan();
                     });
                   },
-            label: const AppText('恢复'),
+            label: const AppText('恢复文件'),
           ),
         ],
       ),
   ];
 
+  void _requireCleanDraft(String path) {
+    final draft = _drafts[p.canonicalize(path)];
+    if (draft != null && _hasChanges(draft)) {
+      throw const MpvManagerException('draftInUse');
+    }
+  }
+
   Future<void> _showDiff(MpvHistoryEntry entry) async {
-    final before = utf8.decode(entry.before), after = utf8.decode(entry.after);
-    await showGlassDialog<void>(
+    await _showTextDiff(utf8.decode(entry.before), utf8.decode(entry.after));
+  }
+
+  Future<void> _showDiskDiff(MpvFileDraft draft) async {
+    final doc = draft.document;
+    final disk = await widget.store.load(doc.path, doc.kind);
+    if (!mounted) return;
+    if (disk.text == null) throw const MpvManagerException('encoding');
+    await _showTextDiff(disk.text!, doc.text ?? '', diskDiff: true);
+  }
+
+  Future<bool?> _showTextDiff(
+    String before,
+    String after, {
+    bool confirmRestore = false,
+    bool diskDiff = false,
+  }) async {
+    final diff = await mpvTextDiff(before, after);
+    if (!mounted) return null;
+    return showGlassDialog<bool>(
       context: context,
       builder: (dialogContext) => SPDialog(
-        title: const AppText('查看差异'),
+        title: AppText(
+          confirmRestore
+              ? '恢复此版本的修改前内容？'
+              : diskDiff
+              ? '磁盘内容与草稿'
+              : '查看差异',
+        ),
         content: SizedBox(
           width: 850,
           height: 450,
@@ -1411,7 +1880,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
             builder: (controller) => SingleChildScrollView(
               controller: controller,
               child: SelectableText(
-                _diff(before, after),
+                diff.isEmpty ? context.l10n.text('没有内容变化') : diff,
                 contextMenuBuilder: buildSPTextSelectionMenu,
               ),
             ),
@@ -1422,24 +1891,43 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
             onPressed: () => Navigator.of(dialogContext).pop(),
             child: const AppText('关闭'),
           ),
+          if (confirmRestore)
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const AppText('恢复文件'),
+            ),
         ],
       ),
     );
   }
 
   Future<void> _source(String path, MpvDocumentKind kind) => _perform(() async {
-    final doc = await widget.store.load(path, kind);
+    if (_busy) return;
+    final disk = await widget.store.load(path, kind);
     if (!mounted) return;
+    late final MpvFileDraft draft;
+    setState(() {
+      draft = _useDisk(disk);
+      _syncDocument(draft);
+      if (identical(draft, _activeDraft)) _external = !draft.matchesDisk(disk);
+    });
+    final doc = draft.document;
     if (doc.text == null) {
       _notice('文件不是有效 UTF-8，已保留原文件并设为只读。');
       return;
     }
+    draft.endEditGroup();
     await showGlassDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (_) => _SourceDialog(
         document: doc,
-        save: (text) => _commit(doc, doc.replaceText(text)),
+        apply: (text) {
+          final current = draft.document;
+          return _stage(current, current.replaceText(text));
+        },
+        save: () => _saveDrafts([draft]),
+        diskDiff: () => _showDiskDiff(draft),
         errorText: _message,
       ),
     );
@@ -1500,59 +1988,70 @@ class _ManagerField extends StatelessWidget {
   );
 }
 
-class _AutoValueField extends StatefulWidget {
-  const _AutoValueField({
+class _DraftValueField extends StatefulWidget {
+  const _DraftValueField({
     super.key,
     required this.value,
     required this.enabled,
-    required this.onCommit,
-    required this.errorText,
-    this.validate,
+    required this.error,
+    required this.onInput,
+    required this.onBlur,
   });
   final String value;
   final bool enabled;
-  final String? Function(String)? validate;
-  final Future<void> Function(String) onCommit;
-  final String Function(Object) errorText;
+  final String? error;
+  final ValueChanged<TextEditingValue> onInput;
+  final VoidCallback onBlur;
   @override
-  State<_AutoValueField> createState() => _AutoValueFieldState();
+  State<_DraftValueField> createState() => _DraftValueFieldState();
 }
 
-class _AutoValueFieldState extends State<_AutoValueField> {
+class _DraftValueFieldState extends State<_DraftValueField> {
   late final _controller = TextEditingController(text: widget.value);
   final _focus = FocusNode();
-  String? _error;
-  bool _saving = false;
+  late TextEditingValue _lastValue;
   @override
   void initState() {
     super.initState();
+    _lastValue = _controller.value;
+    _controller.addListener(_changed);
     _focus.addListener(_blur);
   }
 
   void _blur() {
-    if (!_focus.hasFocus) unawaited(_save());
+    if (!_focus.hasFocus) widget.onBlur();
   }
 
-  Future<void> _save() async {
-    if (_saving || !widget.enabled || _controller.text == widget.value) return;
-    if (widget.validate?.call(_controller.text) != null) {
-      setState(() => _error = '参数值不符合当前 MPV 的类型或范围。');
-      return;
+  void _changed() {
+    final value = _controller.value;
+    final previous = _lastValue;
+    _lastValue = value;
+    if (value.text != previous.text ||
+        value.composing.isCollapsed != previous.composing.isCollapsed) {
+      widget.onInput(value);
     }
-    _saving = true;
-    try {
-      await widget.onCommit(_controller.text);
-    } on Object catch (error) {
-      if (mounted) setState(() => _error = widget.errorText(error));
-    } finally {
-      _saving = false;
-    }
+  }
+
+  @override
+  void didUpdateWidget(_DraftValueField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.value == _controller.text) return;
+    final selection = _controller.selection;
+    _lastValue = TextEditingValue(
+      text: widget.value,
+      selection: TextSelection(
+        baseOffset: selection.baseOffset.clamp(0, widget.value.length),
+        extentOffset: selection.extentOffset.clamp(0, widget.value.length),
+      ),
+    );
+    _controller.value = _lastValue;
   }
 
   @override
   void dispose() {
     _focus.removeListener(_blur);
     _focus.dispose();
+    _controller.removeListener(_changed);
     _controller.dispose();
     super.dispose();
   }
@@ -1563,13 +2062,12 @@ class _AutoValueFieldState extends State<_AutoValueField> {
     focusNode: _focus,
     enabled: widget.enabled,
     contextMenuBuilder: buildClipboardHistoryMenu,
-    onSubmitted: (_) => _save(),
     minLines: 1,
     maxLines: 3,
     keyboardType: TextInputType.text,
     textInputAction: TextInputAction.done,
     decoration: InputDecoration(
-      errorText: _error == null ? null : context.l10n.text(_error!),
+      errorText: widget.error == null ? null : context.l10n.text(widget.error!),
     ),
   );
 }
@@ -1798,22 +2296,56 @@ class _AddEntryDialogState extends State<_AddEntryDialog> {
 class _SourceDialog extends StatefulWidget {
   const _SourceDialog({
     required this.document,
+    required this.apply,
     required this.save,
+    required this.diskDiff,
     required this.errorText,
   });
   final MpvDocumentSnapshot document;
-  final Future<void> Function(String) save;
+  final Future<void> Function(String) apply;
+  final Future<void> Function() save;
+  final Future<void> Function() diskDiff;
   final String Function(Object) errorText;
   @override
   State<_SourceDialog> createState() => _SourceDialogState();
 }
 
 class _SourceDialogState extends State<_SourceDialog> {
-  late final _text = TextEditingController(
-    text: widget.document.text!.replaceFirst(RegExp('^\uFEFF'), ''),
-  );
-  bool _saving = false, _preview = false;
+  late final _text = TextEditingController(text: widget.document.text!);
+  bool _saving = false;
+  Future<String>? _preview;
   String? _error;
+  bool _conflict = false;
+
+  Future<void> _finish({required bool save}) async {
+    if (_saving) return;
+    if (!_text.value.composing.isCollapsed) {
+      setState(() => _error = '请先完成输入法组合。');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+      _conflict = false;
+    });
+    try {
+      await widget.apply(_text.text);
+      if (save) await widget.save();
+      if (mounted) Navigator.of(context).pop();
+    } on MpvManagerException catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = widget.errorText(error);
+          _conflict = error.code == 'conflict';
+        });
+      }
+    } on FileSystemException catch (error) {
+      if (mounted) setState(() => _error = widget.errorText(error));
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
   @override
   void dispose() {
     _text.dispose();
@@ -1823,105 +2355,118 @@ class _SourceDialogState extends State<_SourceDialog> {
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: !_saving,
-    child: SPDialog(
-      title: Tooltip(
-        message: widget.document.path,
-        child: Text(
-          widget.document.path,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-        ),
+    child: CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyS, control: true): () {
+          unawaited(_finish(save: true));
+        },
+      },
+      child: Focus(autofocus: true, child: _dialog()),
+    ),
+  );
+
+  Widget _dialog() => SPDialog(
+    title: Tooltip(
+      message: widget.document.path,
+      child: Text(
+        widget.document.path,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
       ),
-      content: SizedBox(
-        width: 1000,
-        height: 550,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const AppText('源码编辑不会执行脚本或编译着色器；请确认差异后写回。'),
-            if (_error != null) AppText(_error!),
-            const SizedBox(height: 12),
-            Expanded(
-              child: DirectoryScrollView(
-                builder: (controller) => SingleChildScrollView(
-                  controller: controller,
-                  child: _preview
-                      ? SelectableText(
-                          _diff(widget.document.text!, _text.text),
-                          contextMenuBuilder: buildSPTextSelectionMenu,
-                        )
-                      : TextField(
-                          controller: _text,
-                          enabled: !_saving,
-                          maxLines: null,
-                          minLines: 20,
-                          contextMenuBuilder: buildClipboardHistoryMenu,
-                          style: const TextStyle(
-                            fontFamily: 'monospace',
-                            fontWeight: FontWeight.w500,
-                          ),
-                          decoration: const InputDecoration(
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: _saving ? null : () => Navigator.of(context).pop(),
-          child: const AppText('取消'),
-        ),
-        TextButton(
-          onPressed: _saving
-              ? null
-              : () => setState(() => _preview = !_preview),
-          child: AppText(_preview ? '继续编辑' : '查看差异'),
-        ),
-        FilledButton(
-          onPressed: _saving
-              ? null
-              : () async {
-                  setState(() {
-                    _saving = true;
-                    _error = null;
-                  });
+    ),
+    content: SizedBox(
+      width: 1000,
+      height: 550,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const AppText('将源码修改应用到文件草稿，或显式保存文件。'),
+          if (_error != null) AppText(_error!),
+          if (_conflict)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: SPButton(
+                onPressed: () async {
                   try {
-                    await widget.save(_text.text);
-                    if (context.mounted) Navigator.of(context).pop();
-                  } on Object catch (error) {
+                    await widget.diskDiff();
+                  } on MpvManagerException catch (error) {
                     if (mounted) {
                       setState(() => _error = widget.errorText(error));
                     }
-                  } finally {
-                    if (mounted) setState(() => _saving = false);
+                  } on FileSystemException catch (error) {
+                    if (mounted) {
+                      setState(() => _error = widget.errorText(error));
+                    }
                   }
                 },
-          child: const AppText('确认修改'),
-        ),
-      ],
+                label: const AppText('查看磁盘差异'),
+              ),
+            ),
+          const SizedBox(height: 12),
+          Expanded(
+            child: DirectoryScrollView(
+              builder: (controller) => SingleChildScrollView(
+                controller: controller,
+                child: _preview != null
+                    ? FutureBuilder<String>(
+                        future: _preview,
+                        builder: (context, snapshot) {
+                          if (snapshot.hasError) {
+                            return AppText(widget.errorText(snapshot.error!));
+                          }
+                          final diff = snapshot.data;
+                          if (diff == null) return const SizedBox.shrink();
+                          return SelectableText(
+                            diff.isEmpty ? context.l10n.text('没有内容变化') : diff,
+                            contextMenuBuilder: buildSPTextSelectionMenu,
+                          );
+                        },
+                      )
+                    : TextField(
+                        controller: _text,
+                        enabled: !_saving,
+                        maxLines: null,
+                        minLines: 20,
+                        contextMenuBuilder: buildClipboardHistoryMenu,
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontWeight: FontWeight.w500,
+                        ),
+                        decoration: const InputDecoration(
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+              ),
+            ),
+          ),
+        ],
+      ),
     ),
+    actions: [
+      TextButton(
+        onPressed: _saving ? null : () => Navigator.of(context).pop(),
+        child: const AppText('取消'),
+      ),
+      TextButton(
+        onPressed: _saving
+            ? null
+            : () => setState(() {
+                _preview = _preview == null
+                    ? mpvTextDiff(widget.document.text!, _text.text)
+                    : null;
+              }),
+        child: AppText(_preview != null ? '继续编辑' : '查看差异'),
+      ),
+      FilledButton(
+        onPressed: _saving ? null : () => _finish(save: false),
+        child: const AppText('应用到草稿'),
+      ),
+      TextButton(
+        onPressed: _saving ? null : () => _finish(save: true),
+        child: const AppText('保存文件'),
+      ),
+    ],
   );
-}
-
-String _diff(String before, String after) {
-  final a = before.split('\n'), b = after.split('\n');
-  var start = 0;
-  while (start < a.length && start < b.length && a[start] == b[start]) {
-    start++;
-  }
-  var endA = a.length, endB = b.length;
-  while (endA > start && endB > start && a[endA - 1] == b[endB - 1]) {
-    endA--;
-    endB--;
-  }
-  return [
-    for (var i = start; i < endA; i++) '- ${a[i]}',
-    for (var i = start; i < endB; i++) '+ ${b[i]}',
-  ].join('\n');
 }
 
 String _optionCategory(String key) {

@@ -61,6 +61,23 @@ void main() {
     );
     expect(file.readAsStringSync(), 'volume=99');
   });
+  test(
+    'restore distinguishes a deleted file from a saved empty file',
+    () async {
+      final doc = await store.load(file.path, MpvDocumentKind.options);
+      await store.commit(doc, [doc.edit(0, doc.bytes.length, [])]);
+      final history = await store.history();
+      expect(history.single.after, isEmpty);
+      file.deleteSync();
+      await expectLater(
+        store.restore(history.single),
+        throwsA(
+          isA<MpvManagerException>().having((e) => e.code, 'code', 'conflict'),
+        ),
+      );
+      expect(file.existsSync(), isFalse);
+    },
+  );
   test('no-op leaves timestamp and history untouched', () async {
     final before = file.statSync().modified;
     final doc = await store.load(file.path, MpvDocumentKind.options);
@@ -190,6 +207,24 @@ void main() {
     expect(file.readAsBytesSync(), doc.bytes);
   });
 
+  test('a staged backup can restore the known missing target', () async {
+    final doc = await store.load(file.path, MpvDocumentKind.options);
+    await store.commit(doc, doc.setValue(doc.entries.single, '30'));
+    final record = File((await store.history()).single.recordPath);
+    final backup = File(p.join(temp.path, 'replacement.bak'))
+      ..writeAsBytesSync(doc.bytes);
+    final json = jsonDecode(record.readAsStringSync()) as Map<String, dynamic>;
+    json['committed'] = false;
+    json['backup'] = backup.path;
+    record.writeAsStringSync(jsonEncode(json));
+    file.deleteSync();
+
+    final staged = (await store.history()).single;
+    expect(staged.afterExists, isFalse);
+    await store.restore(staged);
+    expect(file.readAsBytesSync(), doc.bytes);
+  });
+
   test(
     'junction paths write through to the real target without replacing the link',
     () async {
@@ -223,4 +258,37 @@ void main() {
       Link(alias).deleteSync();
     },
   );
+
+  test('restore rejects a history path retargeted through a junction', () async {
+    final original = Directory(p.join(temp.path, 'original'))..createSync();
+    final target = File(p.join(original.path, 'mpv.conf'))
+      ..writeAsStringSync('volume=20');
+    final doc = await store.load(target.path, MpvDocumentKind.options);
+    await store.commit(doc, doc.setValue(doc.entries.single, '30'));
+    final history = (await store.history()).single;
+    original.renameSync(p.join(temp.path, 'moved'));
+    final replacement = Directory(p.join(temp.path, 'replacement'))
+      ..createSync();
+    final other = File(p.join(replacement.path, 'mpv.conf'))
+      ..writeAsStringSync('volume=30');
+    String quoted(String value) => "'${value.replaceAll("'", "''")}'";
+    final result = await Process.run('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      'New-Item -ItemType Junction -Path ${quoted(original.path)} -Target ${quoted(replacement.path)} | Out-Null',
+    ]);
+    expect(result.exitCode, 0, reason: '${result.stderr}');
+    try {
+      await expectLater(
+        store.restore(history),
+        throwsA(
+          isA<MpvManagerException>().having((e) => e.code, 'code', 'conflict'),
+        ),
+      );
+      expect(other.readAsStringSync(), 'volume=30');
+    } finally {
+      Link(original.path).deleteSync();
+    }
+  });
 }

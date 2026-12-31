@@ -238,13 +238,11 @@ class MpvDocumentSnapshot {
   List<MpvTextEdit> replaceText(String value) {
     if (text == null) throw const MpvManagerException('encoding');
     final updated = utf8.encode(value).toList();
-    if (hasBom &&
-        !(updated.length >= 3 &&
-            updated[0] == 239 &&
-            updated[1] == 187 &&
-            updated[2] == 191)) {
-      updated.insertAll(0, [239, 187, 191]);
-    }
+    if (hasBom) updated.insertAll(0, [239, 187, 191]);
+    return replaceBytes(updated);
+  }
+
+  List<MpvTextEdit> replaceBytes(List<int> updated) {
     var start = 0;
     while (start < bytes.length &&
         start < updated.length &&

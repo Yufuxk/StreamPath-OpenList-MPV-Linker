@@ -1,5 +1,68 @@
 /// 顺序：繁体中文、日文、英文。
 const mpvManagerTranslations = <String, List<String>>{
+  '选择源文件与编辑范围，手动保存文件草稿。': [
+    '選擇來源檔案與編輯範圍，手動儲存檔案草稿。',
+    '元ファイルと編集範囲を選び、下書きを手動で保存します。',
+    'Select a source file and scope, then save the draft manually.',
+  ],
+  '保存文件': ['儲存檔案', 'ファイルを保存', 'Save file'],
+  '重做': ['重做', 'やり直す', 'Redo'],
+  '有未保存修改': ['有未儲存變更', '未保存の変更あり', 'Unsaved changes'],
+  '文件尚不存在，保存草稿时创建。': [
+    '檔案尚不存在，儲存草稿時建立。',
+    'ファイルは下書きの保存時に作成されます。',
+    'This file will be created when the draft is saved.',
+  ],
+  '放弃此文件草稿并重新加载？': [
+    '捨棄此檔案的草稿並重新載入？',
+    'このファイルの下書きを破棄して再読み込みしますか？',
+    'Discard this file’s draft and reload it?',
+  ],
+  '未保存的文件': ['未儲存的檔案', '未保存のファイル', 'Unsaved files'],
+  '已写入的文件': ['已寫入的檔案', '書き込み済みのファイル', 'Written files'],
+  '文件保存结果': ['檔案儲存結果', 'ファイルの保存結果', 'File save results'],
+  '文件已写入，但无法刷新更改记录。': [
+    '檔案已寫入，但無法重新整理變更記錄。',
+    'ファイルは書き込まれましたが、変更履歴を更新できません。',
+    'The file was written, but the change history could not be refreshed.',
+  ],
+  '保存并离开': ['儲存並離開', '保存して閉じる', 'Save and leave'],
+  '放弃并离开': ['捨棄並離開', '破棄して閉じる', 'Discard and leave'],
+  '文件已在外部修改，草稿已保留。': [
+    '檔案已在外部修改，草稿已保留。',
+    'ファイルが外部で変更されました。下書きは保持されています。',
+    'The file changed on disk. Your draft has been kept.',
+  ],
+  '草稿已更新，请从当前内容重新操作。': [
+    '草稿已更新，請從目前內容重新操作。',
+    '下書きが更新されました。現在の内容で操作し直してください。',
+    'The draft has changed. Retry with the current contents.',
+  ],
+  '请先完成或撤销当前文件中无效的输入。': [
+    '請先完成或復原目前檔案中無效的輸入。',
+    'このファイルの無効な入力を修正するか元に戻してください。',
+    'Fix or undo the invalid input in this file first.',
+  ],
+  '请先保存或放弃此文件的草稿。': [
+    '請先儲存或捨棄此檔案的草稿。',
+    '最初にこのファイルの下書きを保存するか破棄してください。',
+    'Save or discard this file’s draft first.',
+  ],
+  '查看磁盘差异': ['查看磁碟差異', 'ディスクとの差分を表示', 'View disk differences'],
+  '磁盘内容与草稿': ['磁碟內容與草稿', 'ディスクの内容と下書き', 'Disk contents and draft'],
+  '将源码修改应用到文件草稿，或显式保存文件。': [
+    '將原始碼變更套用至檔案草稿，或直接儲存檔案。',
+    'ソースの変更を下書きに反映するか、ファイルを保存します。',
+    'Apply source edits to the draft or save the file.',
+  ],
+  '应用到草稿': ['套用至草稿', '下書きに反映', 'Apply to draft'],
+  '恢复文件': ['還原檔案', 'ファイルを復元', 'Restore file'],
+  '没有内容变化': ['內容沒有變更', '内容に変更はありません', 'No content changes'],
+  '请先完成输入法组合。': [
+    '請先完成輸入法組字。',
+    '入力中の文字を確定してください。',
+    'Finish composing the text first.',
+  ],
   '内嵌播放器菜单快捷键': [
     '內嵌播放器選單快捷鍵',
     '埋め込みプレーヤーメニューのショートカット',
