@@ -494,13 +494,13 @@ class _StreamPathAppState extends State<StreamPathApp> {
               fontWeightOffset: appearance.fontWeightOffset,
               accentColor: appearance.accentColor,
             ),
-            builder: (context, navigator) => AppBackground(
-              child: _buildWindowChrome(
-                StartupOverlay(
-                  ready: appState.startupReady,
-                  child: navigator ?? const SizedBox.shrink(),
-                ),
+            builder: (context, navigator) => StartupOverlay(
+              ready: appState.startupReady,
+              frameBuilder: (reveal, content) => AppBackground(
+                reveal: reveal,
+                child: _buildWindowChrome(content),
               ),
+              child: navigator ?? const SizedBox.shrink(),
             ),
             home: FilmFastRecoveryHost(app: appState, child: child!),
           );

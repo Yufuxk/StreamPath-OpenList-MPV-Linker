@@ -11,8 +11,9 @@ import '../localization/app_text.dart';
 
 /// 自定义背景常驻于窗口与全部导航分支下方。
 class AppBackground extends StatefulWidget {
-  const AppBackground({super.key, required this.child});
+  const AppBackground({super.key, required this.reveal, required this.child});
 
+  final Animation<double> reveal;
   final Widget child;
 
   @override
@@ -56,32 +57,35 @@ class _AppBackgroundState extends State<AppBackground> {
       fit: StackFit.expand,
       children: [
         if (file != null)
-          FilmLibraryBackground(
-            cache: catalog!.images,
-            file: file,
-            revision: catalog.backgroundRevision,
-            onError: () {
-              final identity = (file.path, catalog.backgroundRevision);
-              if (_reportedFailure == identity) return;
-              _reportedFailure = identity;
-              WidgetsBinding.instance.addPostFrameCallback((_) {
+          FadeTransition(
+            opacity: widget.reveal,
+            child: FilmLibraryBackground(
+              cache: catalog!.images,
+              file: file,
+              revision: catalog.backgroundRevision,
+              onError: () {
+                final identity = (file.path, catalog.backgroundRevision);
+                if (_reportedFailure == identity) return;
+                _reportedFailure = identity;
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted &&
+                      catalog.backgroundFile?.path == file.path &&
+                      catalog.backgroundRevision == identity.$2) {
+                    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                      const SPNotice(content: AppText('背景图片加载失败，请重新选择或刷新')),
+                    );
+                  }
+                });
+                WidgetsBinding.instance.ensureVisualUpdate();
+              },
+              onReady: () {
                 if (mounted &&
                     catalog.backgroundFile?.path == file.path &&
-                    catalog.backgroundRevision == identity.$2) {
-                  ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                    const SPNotice(content: AppText('背景图片加载失败，请重新选择或刷新')),
-                  );
+                    _readyPath != file.path) {
+                  setState(() => _readyPath = file.path);
                 }
-              });
-              WidgetsBinding.instance.ensureVisualUpdate();
-            },
-            onReady: () {
-              if (mounted &&
-                  catalog.backgroundFile?.path == file.path &&
-                  _readyPath != file.path) {
-                setState(() => _readyPath = file.path);
-              }
-            },
+              },
+            ),
           ),
         Theme(
           data: file == null

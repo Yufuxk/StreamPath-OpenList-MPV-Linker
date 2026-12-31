@@ -9,73 +9,121 @@ import 'window_title_bar.dart';
 
 /// 首屏完成布局后淡出并释放整窗加载遮罩。
 class StartupOverlay extends StatefulWidget {
-  const StartupOverlay({super.key, required this.ready, required this.child});
+  const StartupOverlay({
+    super.key,
+    required this.ready,
+    required this.child,
+    this.frameBuilder,
+  });
 
   final ValueListenable<bool> ready;
   final Widget child;
+  final Widget Function(Animation<double> reveal, Widget content)? frameBuilder;
 
   @override
   State<StartupOverlay> createState() => _StartupOverlayState();
 }
 
-class _StartupOverlayState extends State<StartupOverlay> {
+class _StartupOverlayState extends State<StartupOverlay>
+    with SingleTickerProviderStateMixin {
   Timer? _minimumDisplay;
-  bool _elapsed = false;
-  bool _removed = false;
+  bool _prepared = false;
+  late final _transition = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 280),
+  );
+  late final _reveal = _transition.view;
 
   @override
   void initState() {
     super.initState();
-    // 从首帧提交开始计时，初始化与最短展示时间并行。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _minimumDisplay = Timer(const Duration(milliseconds: 800), () {
-        _elapsed = true;
-        if (widget.ready.value) setState(() {});
+        if (_prepared) _revealContent();
       });
+      widget.ready.addListener(_prepareContent);
+      _prepareContent();
     });
+  }
+
+  @override
+  void didUpdateWidget(StartupOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.ready != widget.ready &&
+        _minimumDisplay != null &&
+        _transition.value == 0) {
+      oldWidget.ready.removeListener(_prepareContent);
+      widget.ready.addListener(_prepareContent);
+      _prepareContent();
+    }
+  }
+
+  Future<void> _prepareContent() async {
+    if (!widget.ready.value) return;
+    widget.ready.removeListener(_prepareContent);
+    // 零透明度跳过绘制。先用最小非零 Alpha 提交正文和背景的首帧。
+    _transition.value = 1 / 255;
+    final binding = WidgetsBinding.instance;
+    await binding.endOfFrame;
+    if (!mounted) return;
+    // 首帧提交时 Raster 可能仍在绘制，等后续帧推进再启动淡出时钟。
+    await binding.endOfFrame;
+    if (!mounted) return;
+    await binding.endOfFrame;
+    if (!mounted) return;
+    _prepared = true;
+    if (!_minimumDisplay!.isActive) _revealContent();
+  }
+
+  void _revealContent() {
+    _transition.animateTo(
+      1,
+      duration: _transition.duration,
+      curve: Curves.easeInOut,
+    );
   }
 
   @override
   void dispose() {
     _minimumDisplay?.cancel();
+    widget.ready.removeListener(_prepareContent);
+    _transition.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
-    valueListenable: widget.ready,
-    builder: (context, ready, child) => Stack(
+  Widget build(BuildContext context) {
+    // 从自定义背景外层取色，避免背景就绪时遮罩提前变透明。
+    final content = Stack(
       fit: StackFit.expand,
       children: [
-        Opacity(
+        FadeTransition(
           key: const Key('startup-content'),
-          opacity: ready && _elapsed ? 1 : 0,
-          child: child!,
+          opacity: _reveal,
+          child: widget.child,
         ),
-        if (!_removed)
-          Positioned.fill(
-            child: AnimatedOpacity(
-              key: const Key('startup-overlay'),
-              opacity: ready && _elapsed ? 0 : 1,
-              duration: const Duration(milliseconds: 280),
-              curve: Curves.easeOutCubic,
-              onEnd: () {
-                if (widget.ready.value) setState(() => _removed = true);
-              },
-              child: AbsorbPointer(
-                child: Material(
-                  key: const Key('startup-surface'),
-                  color: Theme.of(context).scaffoldBackgroundColor,
-                  child: const _StartupArtwork(),
-                ),
-              ),
+        AnimatedBuilder(
+          animation: _reveal,
+          child: AbsorbPointer(
+            child: Material(
+              key: const Key('startup-surface'),
+              color: Theme.of(context).scaffoldBackgroundColor,
+              child: const _StartupArtwork(),
             ),
           ),
+          builder: (context, child) => _transition.isCompleted
+              ? const SizedBox.shrink()
+              : Opacity(
+                  key: const Key('startup-overlay'),
+                  opacity: _transition.isAnimating ? 1 - _reveal.value : 1,
+                  child: child,
+                ),
+        ),
       ],
-    ),
-    child: widget.child,
-  );
+    );
+    return widget.frameBuilder?.call(_reveal, content) ?? content;
+  }
 }
 
 class _StartupArtwork extends StatelessWidget {

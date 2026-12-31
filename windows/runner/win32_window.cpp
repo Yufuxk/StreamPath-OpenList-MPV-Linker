@@ -263,7 +263,23 @@ bool Win32Window::Create(const std::wstring& title,
 
 bool Win32Window::Show() {
   first_frame_ready_ = true;
+  // 系统 Acrylic 在窗口入场动画期间会短暂透出未模糊的桌面。
+  constexpr auto kBackdropType = static_cast<DWMWINDOWATTRIBUTE>(38);
+  constexpr int kAcrylic = 3;
+  int backdrop = 0;
+  BOOL disable = TRUE;
+  const bool restore_transitions =
+      SUCCEEDED(DwmGetWindowAttribute(window_handle_, kBackdropType,
+                                      &backdrop, sizeof(backdrop))) &&
+      backdrop == kAcrylic &&
+      SUCCEEDED(DwmSetWindowAttribute(window_handle_, DWMWA_TRANSITIONS_FORCEDISABLED,
+                                      &disable, sizeof(disable)));
   const bool shown = ShowWindow(window_handle_, SW_SHOWNORMAL);
+  if (restore_transitions) {
+    disable = FALSE;
+    DwmSetWindowAttribute(window_handle_, DWMWA_TRANSITIONS_FORCEDISABLED,
+                          &disable, sizeof(disable));
+  }
   if (activation_pending_) RequestActivation();
   return shown;
 }

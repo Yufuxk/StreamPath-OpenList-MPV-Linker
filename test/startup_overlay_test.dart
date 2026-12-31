@@ -50,13 +50,20 @@ void main() {
     await tester.tap(find.text('Ready content'), warnIfMissed: false);
     expect(clicks, 0);
     ready.value = true;
+    await tester.pump();
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 799));
-    expect(tester.widget<AnimatedOpacity>(overlay).opacity, 1);
+    expect(tester.widget<Opacity>(overlay).opacity, 1);
     await tester.pump(const Duration(milliseconds: 1));
-    expect(tester.widget<AnimatedOpacity>(overlay).opacity, 0);
+    expect(tester.binding.transientCallbackCount, greaterThan(0));
     await tester.pump();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 140));
+    final content = tester.widget<FadeTransition>(
+      find.byKey(const Key('startup-content')),
+    );
+    expect(content.opacity.value, closeTo(.5, .01));
+    expect(tester.widget<Opacity>(overlay).opacity, closeTo(.5, .01));
     expect(overlay, findsOneWidget);
     await tester.pump(const Duration(milliseconds: 180));
     await tester.pump();
@@ -76,11 +83,13 @@ void main() {
     );
     await tester.pump(const Duration(seconds: 2));
     final overlay = find.byKey(const Key('startup-overlay'));
-    expect(tester.widget<AnimatedOpacity>(overlay).opacity, 1);
+    expect(tester.widget<Opacity>(overlay).opacity, 1);
     expect(tester.binding.hasScheduledFrame, isFalse);
     ready.value = true;
     await tester.pump();
-    expect(tester.widget<AnimatedOpacity>(overlay).opacity, 0);
+    await tester.pump();
+    await tester.pump();
+    expect(tester.binding.transientCallbackCount, greaterThan(0));
     await tester.pumpAndSettle();
     expect(overlay, findsNothing);
   });
@@ -169,8 +178,9 @@ void main() {
         );
         expect(
           tester
-              .widget<Opacity>(find.byKey(const Key('startup-content')))
-              .opacity,
+              .widget<FadeTransition>(find.byKey(const Key('startup-content')))
+              .opacity
+              .value,
           0,
         );
       }
@@ -209,6 +219,9 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(app.startupReady.value, true);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 800));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump();

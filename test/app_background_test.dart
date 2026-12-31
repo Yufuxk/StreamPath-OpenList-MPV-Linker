@@ -112,7 +112,8 @@ void main() {
             autoConnect: false,
           ),
         );
-        await settle();
+        final surface = find.byKey(const Key('startup-surface'));
+        final originalColor = tester.widget<Material>(surface).color;
         await pumpUntil(
           tester,
           () =>
@@ -122,7 +123,21 @@ void main() {
                   .isNotEmpty &&
               app.startupReady.value,
           reason: 'Global background and startup are ready',
+          frameDuration: Duration.zero,
         );
+        await tester.pump();
+        expect(tester.widget<Material>(surface).color, originalColor);
+        final reveal = tester
+            .widget<AppBackground>(find.byType(AppBackground))
+            .reveal;
+        final content = tester.widget<FadeTransition>(
+          find.byKey(const Key('startup-content')),
+        );
+        expect(content.opacity, same(reveal));
+        expect(reveal.value, 1 / 255);
+        await settle();
+        expect(reveal.value, 1);
+        expect(surface, findsNothing);
         final background = find.byType(AdaptiveFilmBackdrop);
         expect(background, findsOneWidget);
         expect(

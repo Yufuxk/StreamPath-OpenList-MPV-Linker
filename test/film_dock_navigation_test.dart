@@ -29,6 +29,7 @@ import 'package:streampath/presentation/widgets/file_tile.dart';
 import 'package:streampath/presentation/widgets/window_title_bar.dart';
 import 'package:streampath/presentation/widgets/transition_content.dart';
 
+import 'helpers/pump_until.dart';
 import 'helpers/shell_test_app_state.dart';
 
 void main() {
@@ -225,6 +226,11 @@ void main() {
     }
 
     await saveStartupFrame('loading');
+    await pumpUntil(
+      tester,
+      () => app.startupReady.value,
+      reason: 'Film library is ready before the startup transition',
+    );
     await tester.pump(const Duration(milliseconds: 800));
     await settle();
     expect(find.byKey(const Key('startup-overlay')), findsNothing);
