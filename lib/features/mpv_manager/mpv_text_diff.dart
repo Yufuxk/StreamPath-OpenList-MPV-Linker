@@ -4,6 +4,28 @@ import 'dart:typed_data';
 Future<String> mpvTextDiff(String before, String after) =>
     Isolate.run(() => _diff(before, after));
 
+Future<Set<int>> mpvChangedLines(String before, String after) =>
+    Isolate.run(() {
+      final newline = RegExp(r'\r\n|\r|\n');
+      final oldLines = before.split(newline);
+      final newLines = after.split(newline);
+      final matches = <(int, int)>[];
+      _matchLines(
+        oldLines,
+        0,
+        oldLines.length,
+        newLines,
+        0,
+        newLines.length,
+        matches,
+      );
+      final unchanged = {for (final (_, line) in matches) line};
+      return {
+        for (var line = 0; line < newLines.length; line++)
+          if (!unchanged.contains(line)) line + 1,
+      };
+    });
+
 String _diff(String before, String after) {
   final oldLines = before.split('\n');
   final newLines = after.split('\n');

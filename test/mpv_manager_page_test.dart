@@ -265,27 +265,31 @@ void main() {
             await tester.pump();
             await pumpUntil(
               tester,
-              () =>
-                  !['MPV 参数', '快捷键', '本地插件', '着色器'].contains(label) ||
-                  find
-                      .text(
-                        p.join(
-                          temp.path,
-                          label == '快捷键'
-                              ? 'input.conf'
-                              : label == '本地插件'
-                              ? 'test.conf'
-                              : 'mpv.conf',
-                        ),
-                      )
-                      .evaluate()
-                      .isNotEmpty,
+              () => label == 'MPV 参数'
+                  ? find
+                        .byKey(const ValueKey('mpv-parameter-workspace'))
+                        .evaluate()
+                        .isNotEmpty
+                  : !['快捷键', '本地插件', '着色器'].contains(label) ||
+                        find
+                            .text(
+                              p.join(
+                                temp.path,
+                                label == '快捷键'
+                                    ? 'input.conf'
+                                    : label == '本地插件'
+                                    ? 'test.conf'
+                                    : 'mpv.conf',
+                              ),
+                            )
+                            .evaluate()
+                            .isNotEmpty,
               reason: 'Editor should finish reading its file.',
             );
             await tester.pumpAndSettle();
             final expectedActions = switch (label) {
               '概览' => ['浏览其他配置目录', '源码'],
-              'MPV 参数' => ['源码', '重新加载', '新增项目', '新增 profile'],
+              'MPV 参数' => ['重新加载', '新增项目', '新增 profile'],
               '快捷键' => ['源码', '重新加载', '新增项目'],
               '本地插件' => ['源码', '配置', '关联配置'],
               '着色器' => ['源码', '重新加载'],
@@ -383,7 +387,7 @@ void main() {
                     .first,
               );
               await tester.pumpAndSettle();
-              if (narrow) {
+              if (narrow && label == '快捷键') {
                 expect(
                   tester.getRect(caption).bottom,
                   lessThanOrEqualTo(tester.getRect(keyField).top - 7),
@@ -461,25 +465,9 @@ void main() {
       }
       expect(tester.takeException(), isNull);
       await click('取消');
-      await tester.scrollUntilVisible(
-        find.text(l10n.text('修改名称')),
-        160,
-        scrollable: find
-            .byWidgetPredicate(
-              (widget) =>
-                  widget is Scrollable &&
-                  widget.axisDirection == AxisDirection.down,
-            )
-            .first,
-      );
-      expect(
-        find.widgetWithText(OutlinedButton, l10n.text('修改名称')),
-        findsWidgets,
-      );
-      expect(
-        find.widgetWithText(OutlinedButton, l10n.text('删除')),
-        findsWidgets,
-      );
+      await tester.tap(find.byTooltip(l10n.text('参数操作')).first);
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.text('删除')), findsOneWidget);
       await click('修改名称');
       for (final field in tester.widgetList<InputDecorator>(
         find.byType(InputDecorator),
@@ -491,12 +479,14 @@ void main() {
       await click('源码');
       await pumpUntil(
         tester,
-        () => find.byType(Dialog).evaluate().isNotEmpty,
-        reason: 'Source dialog should finish reading the file.',
+        () => find
+            .byKey(const ValueKey('mpv-parameter-source'))
+            .evaluate()
+            .isNotEmpty,
+        reason: 'The source pane should open.',
       );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      await click('取消');
       await click('更改记录');
       for (final action in ['查看差异', '恢复文件']) {
         expect(
@@ -550,6 +540,15 @@ void main() {
         File(p.join(temp.path, 'mpv.conf')).readAsStringSync(),
         '# keep\r\nvolume = 35 # keep\r\n[anime]\nvo=gpu',
       );
+      final saved = AppLocalizations(
+        AppLanguage.english,
+      ).text('已保存，重新启动播放器后生效。');
+      await pumpUntil(
+        tester,
+        () => find.text(saved).evaluate().isNotEmpty,
+        reason:
+            'The save operation should finish reloading history before cleanup.',
+      );
       expect(await tester.runAsync(store.history), hasLength(1));
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
@@ -559,52 +558,234 @@ void main() {
   testWidgets('source edits return to the form and share draft shortcuts', (
     tester,
   ) async {
-    const original = '\uFEFF# 字幕 🎬\r\nvolume = 20 # keep\r\n[anime]\nvo=gpu';
+    const original =
+        '\uFEFF# 字幕 🎬\r\n[anime]\nsub-scale=1\r\n[anime]\nsub-scale=2 # keep';
     final file = File(p.join(temp.path, 'mpv.conf'))
       ..writeAsStringSync(original);
     await open(tester, AppLanguage.english);
     await selectTab(
       tester,
       'MPV options',
-      find.widgetWithText(TextField, '20'),
+      find.byKey(const ValueKey('mpv-parameter-workspace')),
     );
-    await tester.enterText(find.widgetWithText(TextField, '20'), '35');
+    final l10n = AppLocalizations(AppLanguage.english);
+    await tester.tap(find.text(l10n.text('全局设置')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Source'));
-    final sourceField = find.descendant(
-      of: find.byType(SPDialog),
-      matching: find.byType(TextField),
+    await tester.tap(find.text('[anime] · 4').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Split view'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, '2'), '35');
+    await tester.pumpAndSettle();
+    final sourceField = find.byKey(const ValueKey('mpv-parameter-source'));
+    final controller = tester.widget<TextField>(sourceField).controller!;
+    final formText = original
+        .substring(1)
+        .replaceFirst('sub-scale=2', 'sub-scale=35');
+    expect(controller.text, formText);
+    await tester.tap(find.byTooltip('Locate in source'));
+    await tester.pumpAndSettle();
+    expect(
+      controller.selection.textInside(controller.text),
+      'sub-scale=35 # keep',
     );
-    await pumpUntil(
-      tester,
-      () => sourceField.evaluate().isNotEmpty,
-      reason: 'Source should open with the current draft.',
-    );
-    final formText = original.substring(1).replaceFirst(' = 20', ' = 35');
-    expect(tester.widget<TextField>(sourceField).controller!.text, formText);
-    final sourceText = '# 新行\n${formText.replaceFirst(' = 35', ' = 42')}';
+    final sourceText =
+        '# 新行\n${formText.replaceFirst('sub-scale=35', 'sub-scale=42')}';
     await tester.enterText(sourceField, sourceText);
-    await tester.tap(find.text('Apply to draft'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Locate in form'));
     await tester.pumpAndSettle();
     expect(file.readAsBytesSync(), utf8.encode(original));
     expect(find.widgetWithText(TextField, '42'), findsOneWidget);
+    expect(find.text('[anime] · 5'), findsOneWidget);
 
     await tester.tap(find.widgetWithText(TextField, '42'));
     await controlKey(tester, LogicalKeyboardKey.keyZ);
     expect(find.widgetWithText(TextField, '35'), findsOneWidget);
     await controlKey(tester, LogicalKeyboardKey.keyY);
     expect(find.widgetWithText(TextField, '42'), findsOneWidget);
+    await selectTab(
+      tester,
+      'Shortcuts',
+      find.widgetWithText(TextField, 'seek 2'),
+    );
+    await selectTab(
+      tester,
+      'MPV options',
+      find.widgetWithText(TextField, '42'),
+    );
     await controlKey(tester, LogicalKeyboardKey.keyS);
     await pumpUntil(
       tester,
       () => _readIfAvailable(file) == sourceText,
-      reason: 'Ctrl+S should save the current file.',
+      reason: 'Ctrl+S should save the file without refocusing an editor.',
     );
     expect(file.readAsBytesSync(), utf8.encode('\uFEFF$sourceText'));
     expect(await tester.runAsync(store.history), hasLength(1));
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
   });
+
+  testWidgets(
+    'parameter workspace uses available width and stacks at high DPI',
+    (tester) async {
+      await open(
+        tester,
+        AppLanguage.english,
+        size: const Size(1440, 900),
+        textScale: 1.6,
+        glass: true,
+      );
+      final work = find.byKey(const ValueKey('mpv-parameter-workspace'));
+      await selectTab(tester, 'MPV options', work);
+      final toolbar = find.byKey(const ValueKey('mpv-parameter-toolbar'));
+      final list = find.byKey(const ValueKey('mpv-parameter-form-list'));
+      final source = find.byKey(const ValueKey('mpv-parameter-source'));
+      expect(tester.getRect(toolbar).left, 24);
+      expect(tester.getSize(toolbar).width, 1392);
+      tester.view.physicalSize = const Size(1920, 1050);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(toolbar).width, 1872);
+
+      await tester.tap(find.text('Split view'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getRect(source).left,
+        greaterThan(tester.getRect(list).left),
+      );
+      tester.view.devicePixelRatio = 1.5;
+      tester.view.physicalSize = const Size(1056, 1260);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(source).top, greaterThan(tester.getRect(list).top));
+      tester.view.physicalSize = const Size(1056, 990);
+      await tester.pumpAndSettle();
+      expect(source, findsNothing);
+      await tester.tap(find.text('Source'));
+      await tester.pumpAndSettle();
+      expect(source, findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets('malformed profile text stays editable and pauses form writes', (
+    tester,
+  ) async {
+    final file = File(p.join(temp.path, 'mpv.conf'));
+    final original = file.readAsStringSync();
+    await open(tester, AppLanguage.english);
+    await selectTab(
+      tester,
+      'MPV options',
+      find.widgetWithText(TextField, '20'),
+    );
+    await tester.tap(find.text('Split view'));
+    await tester.pumpAndSettle();
+    final editor = find.byKey(const ValueKey('mpv-parameter-source'));
+    await tester.enterText(editor, '[invalid\n$original');
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Line 1 could not be parsed. Fix it in source.'),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<TextField>(find.widgetWithText(TextField, '20')).enabled,
+      isFalse,
+    );
+    expect(tester.widget<TextField>(editor).readOnly, isFalse);
+    expect(file.readAsStringSync(), original);
+    await tester.enterText(editor, original);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(find.widgetWithText(TextField, '20')).enabled,
+      isTrue,
+    );
+    expect(find.text('Unsaved changes'), findsNothing);
+    expect(await tester.runAsync(store.history), isEmpty);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+    'file switches restore scope, search, scroll and source selection',
+    (tester) async {
+      final conf = File(p.join(temp.path, 'mpv.conf'));
+      final original =
+          '[anime]\n${List.generate(90, (i) => 'option_$i=value_$i').join('\n')}';
+      conf.writeAsStringSync(original);
+      final extra = File(p.join(temp.path, 'extra.conf'))
+        ..writeAsStringSync('volume=10\n');
+      installation = MpvInstallationContext(
+        installation.executable,
+        installation.roots,
+        [
+          ...installation.files,
+          MpvManagedFile(extra.path, MpvDocumentKind.options, 'include'),
+        ],
+        installation.scripts,
+        installation.shaders,
+        installation.configDisabled,
+        installation.diagnostics,
+      );
+      await open(tester, AppLanguage.english);
+      await selectTab(
+        tester,
+        'MPV options',
+        find.byKey(const ValueKey('mpv-parameter-workspace')),
+      );
+      final l10n = AppLocalizations(AppLanguage.english);
+      await tester.tap(find.text(l10n.text('全局设置')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('[anime] · 1').last);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'option_');
+      await tester.pumpAndSettle();
+      final list = find.byKey(const ValueKey('mpv-parameter-form-list'));
+      tester.widget<ListView>(list).controller!.jumpTo(1800);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Source'));
+      await tester.pumpAndSettle();
+      final source = find.byKey(const ValueKey('mpv-parameter-source'));
+      const selection = TextSelection(baseOffset: 12, extentOffset: 19);
+      tester.widget<TextField>(source).controller!.selection = selection;
+      await tester.tap(find.byKey(ValueKey(('parameter-file', conf.path))));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('extra.conf').last);
+      await pumpUntil(
+        tester,
+        () =>
+            tester.widget<TextField>(source).controller!.text == 'volume=10\n',
+        reason: 'The included file should load in the same mode.',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(ValueKey(('parameter-file', extra.path))));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('mpv.conf').last);
+      await pumpUntil(
+        tester,
+        () => tester.widget<TextField>(source).controller!.text == original,
+        reason: 'The original file should reopen.',
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(source).controller!.selection, selection);
+      await tester.tap(find.text('Form'));
+      await tester.pumpAndSettle();
+      expect(find.text('[anime] · 1'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+        'option_',
+      );
+      expect(
+        tester.widget<ListView>(list).controller!.offset,
+        closeTo(1800, .1),
+      );
+      expect(conf.readAsStringSync(), original);
+      expect(await tester.runAsync(store.history), isEmpty);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+  );
 
   testWidgets('rejected inline input survives tab changes', (tester) async {
     final file = File(p.join(temp.path, 'input.conf'));
@@ -681,9 +862,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       tester
-          .widget<OutlinedButton>(
-            find.widgetWithText(OutlinedButton, 'Save file'),
-          )
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save file'))
           .onPressed,
       isNull,
     );
@@ -777,20 +956,17 @@ void main() {
       await selectTab(
         tester,
         'MPV options',
-        find.text('Configuration and filters'),
+        find.byKey(const ValueKey('mpv-parameter-workspace')),
       );
       await tester.tap(find.text('Source'));
-      final sourceField = find.descendant(
-        of: find.byType(SPDialog),
-        matching: find.byType(TextField),
-      );
+      final sourceField = find.byKey(const ValueKey('mpv-parameter-source'));
       await pumpUntil(
         tester,
         () => sourceField.evaluate().isNotEmpty,
         reason: 'The missing file should open as an empty source draft.',
       );
       await tester.enterText(sourceField, 'volume=35\n');
-      await tester.tap(find.text('Apply to draft'));
+      await tester.tap(find.text('Form'));
       await tester.pumpAndSettle();
       expect(file.existsSync(), isFalse);
       file.writeAsStringSync('volume=77\n');

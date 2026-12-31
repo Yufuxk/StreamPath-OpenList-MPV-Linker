@@ -38,6 +38,7 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<MpvWindowHost> mpv_window_;
   bool fullscreen_ = false;
   bool close_requested_ = false;
+  bool close_confirmation_pending_ = false;
   bool close_approved_ = false;
   UINT taskbar_created_message_ = 0;
   bool tray_hidden_ = false;

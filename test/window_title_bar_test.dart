@@ -14,6 +14,60 @@ import 'package:streampath/presentation/widgets/sp_icons.dart';
 import 'package:streampath/presentation/widgets/window_title_bar.dart';
 
 void main() {
+  testWidgets('native exit waits for draft decisions before shutdown', (
+    tester,
+  ) async {
+    const channel = MethodChannel('streampath/appearance');
+    const codec = StandardMethodCodec();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final pendingCalls = <bool>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'setCloseConfirmationPending') {
+        pendingCalls.add(call.arguments as bool);
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    var decision = Completer<bool>();
+    var shutdown = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: WindowTitleBar(
+            closeGuards: {
+              (needsDecision: () => true, confirm: () => decision.future),
+            },
+            onCloseRequested: () async {
+              shutdown++;
+            },
+          ),
+        ),
+      ),
+    );
+    Future<Object?> request() async => codec.decodeEnvelope(
+      (await messenger.handlePlatformMessage(
+        channel.name,
+        codec.encodeMethodCall(const MethodCall('closeRequested', false)),
+        null,
+      ))!,
+    );
+    final cancelled = request();
+    await tester.pump(const Duration(seconds: 12));
+    expect(shutdown, 0);
+    expect(pendingCalls, [true]);
+    decision.complete(false);
+    expect(await cancelled, false);
+
+    decision = Completer<bool>();
+    final approved = request();
+    await tester.pump();
+    decision.complete(true);
+    expect(await approved, isNull);
+    expect(pendingCalls, [true, true, false]);
+    expect(shutdown, 1);
+  });
+
   testWidgets(
     'tray close uses the saved preference and leaves real exit separate',
     (tester) async {

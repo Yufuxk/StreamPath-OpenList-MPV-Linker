@@ -19,6 +19,9 @@
 namespace {
 
 constexpr UINT kTrayCallback = WM_APP + 64;
+constexpr UINT kCloseApproved = WM_APP + 61;
+constexpr UINT kCloseFailed = WM_APP + 62;
+constexpr UINT_PTR kCloseDeadlineTimer = 0x5350434C;
 constexpr UINT kTrayIconId = 1;
 constexpr UINT kTrayOpen = 1;
 constexpr UINT kTrayScan = 2;
@@ -511,6 +514,29 @@ bool FlutterWindow::OnCreate() {
           result->Success();
           return;
         }
+        if (method == "setCloseConfirmationPending") {
+          const auto* pending = std::get_if<bool>(call.arguments());
+          if (!pending || !close_requested_ || close_approved_) {
+            result->Error("invalid_close_state", "No pending close request");
+            return;
+          }
+          const HWND window = GetHandle();
+          close_confirmation_pending_ = *pending;
+          if (*pending) {
+            KillTimer(window, kCloseDeadlineTimer);
+            if (tray_hidden_ &&
+                !SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                              kTrayVisibilityFlags | SWP_SHOWWINDOW)) {
+              result->Error("show_failed", "Cannot show the close confirmation");
+              return;
+            }
+            Win32Window::RequestActivation();
+          } else {
+            SetTimer(window, kCloseDeadlineTimer, 10000, nullptr);
+          }
+          result->Success();
+          return;
+        }
         if (method == "hideToTray") {
           if (const char* error = HideToTray(call.arguments())) {
             result->Error(error, "Cannot hide the main window to the tray");
@@ -906,9 +932,6 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (message == WM_SYSCOMMAND && mpv_window_ &&
       mpv_window_->HandleSystemCommand(wparam)) return 0;
   const bool system_close = message == WM_SYSCOMMAND && (wparam & 0xfff0) == SC_CLOSE;
-  constexpr UINT kCloseApproved = WM_APP + 61;
-  constexpr UINT kCloseFailed = WM_APP + 62;
-  constexpr UINT_PTR kCloseDeadlineTimer = 0x5350434C;
   if (tray_hidden_ && message == taskbar_created_message_) {
     auto data = TrayIconData(hwnd);
     Shell_NotifyIconW(NIM_DELETE, &data);
@@ -929,7 +952,8 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     return 0;
   }
   if (message == kCloseApproved ||
-      (message == WM_TIMER && wparam == kCloseDeadlineTimer && close_requested_)) {
+      (message == WM_TIMER && wparam == kCloseDeadlineTimer && close_requested_ &&
+       !close_confirmation_pending_)) {
     KillTimer(hwnd, kCloseDeadlineTimer);
     close_approved_ = true;
     PostMessage(hwnd, WM_CLOSE, 0, 0);
@@ -938,6 +962,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (message == kCloseFailed) {
     KillTimer(hwnd, kCloseDeadlineTimer);
     close_requested_ = false;
+    close_confirmation_pending_ = false;
     if (tray_hidden_) RequestActivation();
     return 0;
   }
@@ -951,7 +976,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       appearance_channel_->InvokeMethod("closeRequested",
           std::make_unique<flutter::EncodableValue>(message != kExplicitClose),
           std::make_unique<flutter::MethodResultFunctions<flutter::EncodableValue>>(
-              [this, hwnd, kCloseApproved, kCloseDeadlineTimer](const flutter::EncodableValue* value) {
+              [this, hwnd](const flutter::EncodableValue* value) {
+                if (value && std::get_if<bool>(value) && !std::get<bool>(*value)) {
+                  PostMessage(hwnd, kCloseFailed, 0, 0);
+                  return;
+                }
                 if (value && std::holds_alternative<flutter::EncodableMap>(*value)) {
                   KillTimer(hwnd, kCloseDeadlineTimer);
                   close_requested_ = false;
@@ -963,8 +992,8 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                 }
                 PostMessage(hwnd, kCloseApproved, 0, 0);
               },
-              [hwnd, kCloseFailed](const auto&, const auto&, const auto*) { PostMessage(hwnd, kCloseFailed, 0, 0); },
-              [hwnd, kCloseApproved]() { PostMessage(hwnd, kCloseApproved, 0, 0); }));
+              [hwnd](const auto&, const auto&, const auto*) { PostMessage(hwnd, kCloseFailed, 0, 0); },
+              [hwnd]() { PostMessage(hwnd, kCloseApproved, 0, 0); }));
     }
     return 0;
   }

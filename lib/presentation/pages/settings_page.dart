@@ -2215,11 +2215,13 @@ class SettingsPageState extends State<SettingsPage> {
               child: SPButton(
                 controlKey: const Key('mpv-manager-button'),
                 onPressed: () {
-                  final store = context.read<AppState>().configStore;
+                  final app = context.read<AppState>();
+                  final store = app.configStore;
                   Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => MpvManagerPage(
                         player: store.current.toPlayerConfig(),
+                        exitGuards: app.windowExitGuards,
                         store: MpvFileStore(
                           p.join(
                             p.dirname(store.configFilePath),

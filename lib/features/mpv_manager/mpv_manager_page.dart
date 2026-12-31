@@ -8,29 +8,37 @@ import '../../presentation/theme/app_theme.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
+import '../../core/utils/window_exit_guard.dart';
 import '../../data/models/player_config.dart';
 import '../../data/models/playback_media_info.dart';
 import '../../presentation/localization/app_localizations.dart';
 import '../../presentation/localization/app_text.dart';
+import '../../presentation/controllers/smooth_wheel_scroll_controller.dart';
+import '../../presentation/theme/glass_tokens.dart';
 import '../../presentation/widgets/clipboard_history_menu.dart';
 import '../../presentation/widgets/directory_scroll_view.dart';
+import '../../presentation/widgets/film_library_layout.dart';
 import '../../presentation/widgets/film_segmented_control.dart';
 import '../../presentation/widgets/glass_dialog.dart';
+import '../../presentation/widgets/glass_surface.dart';
 import '../../presentation/widgets/settings_group_card.dart';
 import '../../presentation/widgets/section_switcher.dart';
-import '../../presentation/widgets/sp_back_icon.dart';
+import '../../presentation/widgets/sp_control_bar.dart';
 import '../../presentation/widgets/sp_controls.dart';
 import '../../presentation/widgets/sp_dialog.dart';
 import '../../presentation/widgets/sp_icons.dart';
 import '../../presentation/widgets/sp_menu.dart';
 import '../../presentation/widgets/sp_notice.dart';
 import '../../presentation/widgets/sp_reorderable.dart';
+import '../../presentation/widgets/sp_search_field.dart';
 import 'mpv_document.dart';
 import 'mpv_file_draft.dart';
 import 'mpv_file_store.dart';
 import 'mpv_installation.dart';
 import 'mpv_script_schema.dart';
 import 'mpv_text_diff.dart';
+
+part 'mpv_parameter_editor.dart';
 
 enum _Tab { overview, options, input, scripts, shaders, history }
 
@@ -47,10 +55,12 @@ class MpvManagerPage extends StatefulWidget {
     required this.player,
     required this.store,
     this.initialInstallation,
+    this.exitGuards,
   });
   final PlayerConfig player;
   final MpvFileStore store;
   final MpvInstallationContext? initialInstallation;
+  final Set<WindowExitGuard>? exitGuards;
   @override
   State<MpvManagerPage> createState() => _MpvManagerPageState();
 }
@@ -62,6 +72,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   MpvDocumentSnapshot? _document;
   final _drafts = <String, MpvFileDraft>{};
   final _fieldInputs = <_FieldAddress, _FieldInput>{};
+  final _parameters = <String, _ParameterView>{};
   MpvCapabilities? _capabilities;
   MpvCapabilityProbe? _probe;
   StreamSubscription<FileSystemEvent>? _watch;
@@ -71,6 +82,14 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   String? _error, _probeError, _browseRoot;
   bool _loading = true, _busy = false, _external = false;
   bool _confirmingExit = false;
+  ({MpvFileDraft draft, TextEditingValue value})? _sourceBuffer;
+  late final WindowExitGuard _exitGuard = (
+    needsDecision: _needsExitDecision,
+    confirm: _confirmExit,
+  );
+  String? _lastParameterFile;
+  _ParameterMode _parameterMode = _ParameterMode.form;
+  bool _parameterLocationCollapsed = false;
   int _generation = 0, _block = 0;
   int _documentGeneration = 0;
   int _mediaContext = 0;
@@ -81,18 +100,23 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   @override
   void initState() {
     super.initState();
+    widget.exitGuards?.add(_exitGuard);
     _installation = widget.initialInstallation;
     unawaited(_scan());
   }
 
   @override
   void dispose() {
+    widget.exitGuards?.remove(_exitGuard);
     _generation++;
     unawaited(_watch?.cancel());
     unawaited(_probe?.close());
     _watchDebounce?.cancel();
     _search.dispose();
     _searchFocus.dispose();
+    for (final view in _parameters.values) {
+      view.dispose();
+    }
     super.dispose();
   }
 
@@ -161,7 +185,9 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
         _history = history;
         _loading = false;
       });
-      final previous = _document?.path;
+      final previous = _tab == _Tab.options
+          ? _lastParameterFile
+          : _document?.path;
       final tabFiles = _tabFiles;
       if (tabFiles.isNotEmpty) {
         await _open(
@@ -217,7 +243,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     }
   }
 
-  List<MpvManagedFile> get _tabFiles => switch (_tab) {
+  List<MpvManagedFile> get _tabFiles => switch (_contentTab) {
     _Tab.options =>
       _installation?.files
               .where((f) => f.kind == MpvDocumentKind.options)
@@ -246,12 +272,19 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     return document == null ? null : _drafts[p.canonicalize(document.path)];
   }
 
-  bool _hasInvalidFields(MpvFileDraft draft) {
+  bool _hasInvalidFormFields(MpvFileDraft draft) {
     final path = p.canonicalize(draft.document.path);
     return _fieldInputs.entries.any(
       (input) => input.key.$1 == path && input.value.pending,
     );
   }
+
+  _ParameterView? _parameterView(MpvFileDraft draft) =>
+      _parameters[p.canonicalize(draft.document.path)];
+
+  bool _hasInvalidFields(MpvFileDraft draft) =>
+      _hasInvalidFormFields(draft) ||
+      (_parameterView(draft)?.composing ?? false);
 
   void _clearFieldInputs(String path) {
     final key = p.canonicalize(path);
@@ -281,10 +314,25 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     if (!mounted || generation != _documentGeneration) return;
     final draft = _useDisk(document, discard: discard);
     setState(() {
+      _rememberParameterLocation();
       _document = draft.document;
       _block = 0;
       _commandCategory = '全部命令';
       _external = !draft.matchesDisk(document);
+      if (_contentTab == _Tab.options) {
+        if (!discard) _lastParameterFile = file.path;
+        final view = _parameters.putIfAbsent(
+          p.canonicalize(document.path),
+          () => _ParameterView(draft.document.text ?? ''),
+        );
+        if (discard) view.composing = false;
+        if (!view.composing) view.syncSource(draft.document.text ?? '');
+        _block = view.block;
+        _category = view.category;
+        _search.value = view.search;
+        _validateBlock(draft.document);
+        _refreshChangedLines(draft, view);
+      }
     });
     final parent = File(document.path).parent;
     if (parent.existsSync()) {
@@ -369,19 +417,28 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   }
 
   void _syncDocument(MpvFileDraft draft) {
+    final view = _parameterView(draft);
+    if (view != null) {
+      if (!view.composing) view.syncSource(draft.document.text ?? '');
+      _refreshChangedLines(draft, view);
+    }
     if (!identical(draft, _activeDraft)) return;
     final fresh = _document = draft.document;
-    if (_block != 0 &&
-        !fresh.lines.any(
-          (line) => line.kind == MpvLineKind.section && line.block == _block,
-        )) {
-      _block = 0;
-    }
+    _validateBlock(fresh);
     if (fresh.kind == MpvDocumentKind.input &&
         !fresh.entries.any(
           (line) => _inputCategory(line) == _commandCategory,
         )) {
       _commandCategory = '全部命令';
+    }
+  }
+
+  void _validateBlock(MpvDocumentSnapshot fresh) {
+    if (_block != 0 &&
+        !fresh.lines.any(
+          (line) => line.kind == MpvLineKind.section && line.block == _block,
+        )) {
+      _block = 0;
     }
   }
 
@@ -456,6 +513,11 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       _clearFieldInputs(draft.document.path);
       if (pending) {
         draft.endEditGroup();
+        final view = _parameterView(draft);
+        if (view != null && view.composing) {
+          view.composing = false;
+          view.syncSource(draft.document.text!);
+        }
       } else if (draft.canUndo) {
         draft.undo();
         _syncDocument(draft);
@@ -481,13 +543,33 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     await _open(MpvManagedFile(doc.path, doc.kind, ''), discard: true);
   }
 
-  Future<void> _confirmExit() async {
-    if (_busy || _confirmingExit) return;
-    final changed = _drafts.values.where(_hasChanges).toList();
-    if (changed.isEmpty) {
-      Navigator.of(context).pop();
-      return;
-    }
+  bool get _sourceBufferChanged {
+    final buffer = _sourceBuffer;
+    return buffer != null &&
+        (buffer.value.text != buffer.draft.document.text ||
+            !buffer.value.composing.isCollapsed);
+  }
+
+  bool _needsExitDecision() =>
+      mounted &&
+      (_busy ||
+          _sourceBufferChanged ||
+          _confirmingExit ||
+          _drafts.values.any(_hasChanges));
+
+  Future<void> _leaveRoute() async {
+    if (await _confirmExit() && mounted) Navigator.of(context).pop();
+  }
+
+  Future<bool> _confirmExit() async {
+    if (!mounted) return true;
+    if (_busy || _confirmingExit) return false;
+    final buffer = _sourceBufferChanged ? _sourceBuffer : null;
+    final changed = {
+      ..._drafts.values.where(_hasChanges),
+      if (buffer != null) buffer.draft,
+    }.toList();
+    if (changed.isEmpty) return true;
     _confirmingExit = true;
     try {
       late Future<_DraftExit?> transition;
@@ -525,15 +607,26 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
           );
         },
       );
-      if (action == null) return;
+      if (action == null) return false;
       await transition;
-      if (!mounted) return;
-      if (action == _DraftExit.save) await _saveDrafts(changed);
-      if (mounted) Navigator.of(context).pop();
+      if (!mounted) return true;
+      if (action == _DraftExit.save) {
+        if (buffer != null) {
+          if (!buffer.value.composing.isCollapsed) {
+            throw const MpvManagerException('invalidField');
+          }
+          final document = buffer.draft.document;
+          await _stage(document, document.replaceText(buffer.value.text));
+        }
+        await _saveDrafts(changed);
+      }
+      return true;
     } on MpvManagerException catch (error) {
       await _showExitSaveResult(changed, _message(error));
+      return false;
     } on FileSystemException catch (error) {
       await _showExitSaveResult(changed, _message(error));
+      return false;
     } finally {
       _confirmingExit = false;
     }
@@ -550,7 +643,10 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     }
     final saved = <String>[], pending = <String>[];
     for (final draft in attempted) {
-      (_hasChanges(draft) ? pending : saved).add(draft.document.path);
+      final hasBuffer = _sourceBuffer?.draft == draft && _sourceBufferChanged;
+      (_hasChanges(draft) || hasBuffer ? pending : saved).add(
+        draft.document.path,
+      );
     }
     final message = [
       context.l10n.text(error),
@@ -598,13 +694,20 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   void _activate(_Tab tab) {
     if (!mounted || tab != _tab) return;
     setState(() {
+      _rememberParameterLocation();
       _contentTab = tab;
       _document = null;
       _search.clear();
     });
     final files = _tabFiles;
     if (files.isNotEmpty) {
-      unawaited(_perform(() => _open(_preferredFile(files))));
+      final file = tab == _Tab.options
+          ? files.firstWhere(
+              (file) => file.path == _lastParameterFile,
+              orElse: () => _preferredFile(files),
+            )
+          : _preferredFile(files);
+      unawaited(_perform(() => _open(file)));
     }
   }
 
@@ -616,11 +719,11 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   @override
   Widget build(BuildContext context) {
     return PopScope<void>(
-      canPop: !_busy && !_drafts.values.any(_hasChanges),
+      canPop: !_needsExitDecision(),
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) unawaited(_confirmExit());
+        if (!didPop) unawaited(_leaveRoute());
       },
-      child: Focus(
+      child: FocusScope(
         autofocus: true,
         onKeyEvent: (_, event) => _handleDraftShortcut(event),
         child: _scaffold(),
@@ -630,7 +733,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
 
   KeyEventResult _handleDraftShortcut(KeyEvent event) {
     final draft = _activeDraft;
-    if (draft == null) return KeyEventResult.ignored;
+    if (draft == null || _tab != _contentTab) return KeyEventResult.ignored;
     final keyboard = HardwareKeyboard.instance;
     if (const SingleActivator(
       LogicalKeyboardKey.keyS,
@@ -660,15 +763,11 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   }
 
   Widget _scaffold() {
-    final l10n = context.l10n;
     return Scaffold(
-      appBar: AppBar(
-        toolbarHeight: 48,
-        leading: IconButton(
-          onPressed: () => Navigator.of(context).maybePop(),
-          tooltip: l10n.text('返回'),
-          icon: const SPBackIcon(),
-        ),
+      appBar: FilmSubpageAppBar(
+        sidebarInset: 0,
+        backgroundColor:
+            Theme.of(context).appBarTheme.backgroundColor ?? Colors.transparent,
         title: const AppText('MPV 本地管理器'),
         actions: [
           Padding(
@@ -692,7 +791,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
             child: Align(
               alignment: Alignment.topCenter,
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 1200),
+                constraints: const BoxConstraints(),
                 child: LayoutBuilder(
                   builder: (context, constraints) => SizedBox(
                     height: MediaQuery.textScalerOf(context).scale(14) + 42,
@@ -763,6 +862,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     if (_tabFiles.isNotEmpty && _document == null) {
       return const SizedBox.expand();
     }
+    if (_contentTab == _Tab.options) return _parameterWorkspace();
     return DirectoryScrollView(
       key: ValueKey(_tab),
       builder: (controller) => ListView(
@@ -782,9 +882,751 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     );
   }
 
-  List<Widget> _content() => switch (_tab) {
+  void _rememberParameterLocation() {
+    final draft = _activeDraft;
+    if (draft == null || _contentTab != _Tab.options) return;
+    final view = _parameterView(draft);
+    if (view == null) return;
+    view.block = _block;
+    view.category = _category;
+    view.search = _search.value;
+  }
+
+  void _refreshChangedLines(MpvFileDraft draft, _ParameterView view) {
+    final key = '${draft.baseline.revision}:${draft.document.revision}';
+    if (key == view.changeKey) return;
+    view.changeKey = key;
+    view.changeTimer?.cancel();
+    if (!draft.isDirty) {
+      view.changedLines.value = const {};
+      return;
+    }
+    final before = draft.baseline.text!, after = draft.document.text!;
+    view.changeTimer = Timer(const Duration(milliseconds: 160), () async {
+      final lines = await mpvChangedLines(before, after);
+      if (mounted && view.changeKey == key) view.changedLines.value = lines;
+    });
+  }
+
+  void _onParameterSource(
+    MpvFileDraft draft,
+    _ParameterView view,
+    TextEditingValue value,
+  ) {
+    if (_busy || _hasInvalidFormFields(draft)) return;
+    if (!value.composing.isCollapsed) {
+      if (!view.composing) setState(() => view.composing = true);
+      return;
+    }
+    final composed = view.composing;
+    view.composing = false;
+    final base = draft.editBase(_sourceEditGroup);
+    final changed = draft.apply(
+      base,
+      base.replaceText(value.text),
+      group: _sourceEditGroup,
+    );
+    if (changed || composed) {
+      setState(() {
+        view.selectedLine = _lineForSelection(
+          draft.document,
+          value.selection,
+        )?.number;
+        view.revealLine = null;
+        _syncDocument(draft);
+      });
+    }
+  }
+
+  MpvLine? _lineForSelection(MpvDocumentSnapshot doc, TextSelection selection) {
+    if (!selection.isValid || doc.lines.isEmpty) return null;
+    final offset =
+        utf8.encode(doc.text!.substring(0, selection.extentOffset)).length +
+        (doc.hasBom ? 3 : 0);
+    for (final line in doc.lines) {
+      if (offset < line.end || offset == line.contentEnd) return line;
+    }
+    return null;
+  }
+
+  void _setParameterMode(MpvFileDraft draft, _ParameterMode mode) {
+    if (_parameterMode == mode) return;
+    draft.endEditGroup();
+    setState(() {
+      _parameterMode = mode;
+      if (mode != _ParameterMode.split) {
+        _parameterView(draft)!.preferSourceWhenStackedIsTooShort =
+            mode == _ParameterMode.source;
+      }
+    });
+  }
+
+  void _locateSource(MpvFileDraft draft, _ParameterView view, MpvLine line) {
+    if (view.composing) return;
+    if (_parameterMode == _ParameterMode.form) {
+      _setParameterMode(draft, _ParameterMode.source);
+    }
+    final doc = draft.document;
+    final start = _sourceOffset(doc, line.start);
+    final end = _sourceOffset(doc, line.contentEnd);
+    view.source.selection = TextSelection(baseOffset: start, extentOffset: end);
+    setState(() {
+      view.selectedLine = line.number;
+      view.preferSourceWhenStackedIsTooShort = true;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && identical(draft, _activeDraft)) {
+        view.sourceFocus.requestFocus();
+      }
+    });
+  }
+
+  int _sourceOffset(MpvDocumentSnapshot doc, int end) {
+    var offset = 0;
+    // 文档字节已验证为 UTF-8，四字节字符在编辑器中占两个代码单元。
+    for (var i = doc.hasBom ? 3 : 0; i < end; i++) {
+      final byte = doc.bytes[i];
+      if (byte & 0xc0 != 0x80) offset += byte >= 0xf0 ? 2 : 1;
+    }
+    return offset;
+  }
+
+  void _locateForm(MpvFileDraft draft, _ParameterView view) {
+    if (view.composing) return;
+    final line = _lineForSelection(draft.document, view.source.selection);
+    if (line == null || line.kind != MpvLineKind.entry) {
+      _notice('光标所在行没有可定位的参数。');
+      return;
+    }
+    if (_parameterMode == _ParameterMode.source) {
+      _setParameterMode(draft, _ParameterMode.form);
+    }
+    setState(() {
+      _block = line.block;
+      view.selectedLine = line.number;
+      view.revealLine = line.number;
+      view.formTarget = line.number;
+      view.preferSourceWhenStackedIsTooShort = false;
+    });
+  }
+
+  bool _matchesOption(MpvDocumentSnapshot doc, MpvLine line) =>
+      line.block == _block &&
+      (line.enabled ||
+          line.value.isNotEmpty ||
+          _capabilities?.optionNames.contains(line.key) == true ||
+          doc.bytes.sublist(line.start, line.contentEnd).contains(61)) &&
+      (_category == '全部参数' || _optionCategory(line.key) == _category) &&
+      '${line.key} ${line.value}'.toLowerCase().contains(
+        _search.text.toLowerCase(),
+      );
+
+  Widget _parameterWorkspace() {
+    final draft = _activeDraft;
+    if (draft == null) {
+      return const Center(child: AppText('没有找到可管理的文件。'));
+    }
+    final doc = draft.document;
+    final view = _parameterView(draft)!;
+    final invalid = doc.lines
+        .where((line) => line.kind == MpvLineKind.invalid)
+        .toList();
+    final formDisabled =
+        _busy || _external || view.composing || invalid.isNotEmpty;
+    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppTheme.pageInset,
+        8,
+        AppTheme.pageInset,
+        AppTheme.pageInset,
+      ),
+      child: LayoutBuilder(
+        key: const ValueKey('mpv-parameter-workspace'),
+        builder: (context, constraints) {
+          final side =
+              constraints.maxWidth >= 920 * scale &&
+              !_parameterLocationCollapsed;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SPControlBar(
+                key: const ValueKey('mpv-parameter-toolbar'),
+                maxWidth: double.infinity,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        for (final mode in _ParameterMode.values)
+                          SPButton(
+                            kind: _parameterMode == mode
+                                ? SPButtonKind.tonal
+                                : SPButtonKind.subtle,
+                            onPressed: () => _setParameterMode(draft, mode),
+                            label: AppText(_parameterModeLabels[mode.index]),
+                          ),
+                        if (constraints.maxWidth >= 920 * scale)
+                          IconButton(
+                            tooltip: context.l10n.text(
+                              side ? '收起定位栏' : '展开定位栏',
+                            ),
+                            onPressed: () => setState(
+                              () => _parameterLocationCollapsed = side,
+                            ),
+                            icon: Icon(
+                              side ? SPIcons.chevronDown : SPIcons.chevronRight,
+                            ),
+                          ),
+                        SPButton(
+                          onPressed: formDisabled || doc.text == null
+                              ? null
+                              : _add,
+                          label: const AppText('新增项目'),
+                        ),
+                        SPButton(
+                          onPressed: formDisabled || doc.text == null
+                              ? null
+                              : _addProfile,
+                          label: const AppText('新增 profile'),
+                        ),
+                        SPButton(
+                          onPressed: _busy
+                              ? null
+                              : () => _perform(() => _reload(draft)),
+                          label: const AppText('重新加载'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    _draftControls(draft, primarySave: true),
+                    if (doc.text == null)
+                      const AppText('文件不是有效 UTF-8，已保留原文件并设为只读。')
+                    else if (invalid.isNotEmpty)
+                      TextButton(
+                        onPressed: view.composing
+                            ? null
+                            : () => _locateSource(draft, view, invalid.first),
+                        child: Text(
+                          context.l10n.format('第 {line} 行无法解析，请在源码中修正。', {
+                            'line': invalid.first.number,
+                          }),
+                        ),
+                      )
+                    else if (view.composing)
+                      const AppText('请先完成输入法组合。'),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              if (!side) ...[
+                _parameterLocation(draft, horizontal: true),
+                const SizedBox(height: 12),
+              ],
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (side) ...[
+                      SizedBox(
+                        width: (225 * scale).clamp(225.0, 320.0),
+                        child: _parameterSurface(
+                          DirectoryScrollView(
+                            builder: (controller) => SingleChildScrollView(
+                              controller: controller,
+                              padding: const EdgeInsets.all(12),
+                              child: _parameterLocation(
+                                draft,
+                                horizontal: false,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                    ],
+                    Expanded(
+                      child: _parameterPanes(draft, view, scale, formDisabled),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _parameterLocation(MpvFileDraft draft, {required bool horizontal}) {
+    final doc = draft.document;
+    final files = _tabFiles;
+    final current = files.firstWhere(
+      (file) => file.path == _lastParameterFile,
+      orElse: () => _preferredFile(files),
+    );
+    final file = _ManagerField(
+      label: '配置文件',
+      child: Row(
+        children: [
+          Expanded(
+            child: SPDropdownButtonFormField<String>(
+              key: ValueKey(('parameter-file', current.path)),
+              initialValue: current.path,
+              isExpanded: true,
+              items: [
+                for (final candidate in files)
+                  DropdownMenuItem(
+                    value: candidate.path,
+                    child: Tooltip(
+                      message: candidate.path,
+                      child: Text(
+                        (candidate.path == current.path
+                                ? draft.baseline.exists
+                                : candidate.exists)
+                            ? p.basename(candidate.path)
+                            : context.l10n.format('{path}（尚不存在）', {
+                                'path': p.basename(candidate.path),
+                              }),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+              ],
+              onChanged: _busy
+                  ? null
+                  : (path) {
+                      if (path != null && path != current.path) {
+                        unawaited(
+                          _perform(
+                            () => _open(
+                              files.firstWhere((file) => file.path == path),
+                            ),
+                          ),
+                        );
+                      }
+                    },
+            ),
+          ),
+          IconButton(
+            tooltip: context.l10n.text('复制路径'),
+            onPressed: () =>
+                Clipboard.setData(ClipboardData(text: draft.document.path)),
+            icon: const Icon(SPIcons.copy),
+          ),
+        ],
+      ),
+    );
+    final scope = _ManagerField(
+      label: '编辑作用域',
+      child: SPDropdownButtonFormField<int>(
+        key: ValueKey((doc.path, _block)),
+        initialValue: _block,
+        isExpanded: true,
+        items: [
+          const DropdownMenuItem(value: 0, child: AppText('全局设置')),
+          for (final line in doc.lines.where(
+            (line) => line.kind == MpvLineKind.section,
+          ))
+            DropdownMenuItem(
+              value: line.block,
+              child: Text(
+                '[${line.scope}] · ${line.number}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+        ],
+        onChanged: _busy
+            ? null
+            : (block) {
+                if (block == null || block == _block) return;
+                final view = _parameterView(draft)!;
+                setState(() {
+                  _block = block;
+                  view.selectedLine = null;
+                  view.revealLine = null;
+                  view.formPosition = 0;
+                  if (view.formScroll.hasClients) view.formScroll.jumpTo(0);
+                });
+                if (_parameterMode == _ParameterMode.source) {
+                  final line = doc.lines
+                      .where((line) => block == 0 || line.block == block)
+                      .firstOrNull;
+                  if (line != null) _locateSource(draft, view, line);
+                }
+              },
+      ),
+    );
+    return horizontal
+        ? Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(flex: 3, child: file),
+              const SizedBox(width: 12),
+              Expanded(flex: 2, child: scope),
+            ],
+          )
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [file, const SizedBox(height: 12), scope],
+          );
+  }
+
+  Widget _parameterSurface(Widget child) => GlassSurface(
+    level: GlassSurfaceLevel.content,
+    showShadow: false,
+    borderRadius: AppTheme.panelRadius,
+    border: Border.all(color: Theme.of(context).glass.borderColor),
+    clipBehavior: Clip.antiAlias,
+    child: child,
+  );
+
+  Widget _parameterPanes(
+    MpvFileDraft draft,
+    _ParameterView view,
+    double scale,
+    bool formDisabled,
+  ) => LayoutBuilder(
+    builder: (context, constraints) {
+      final horizontal = constraints.maxWidth >= 690 * scale;
+      final splitRequested = _parameterMode == _ParameterMode.split;
+      final split =
+          splitRequested &&
+          (horizontal || constraints.maxHeight >= 230 + (scale - 1) * 105);
+      final sourceOnly =
+          _parameterMode == _ParameterMode.source ||
+          (splitRequested && !split && view.preferSourceWhenStackedIsTooShort);
+      const gap = 12.0;
+      final size = constraints.biggest;
+      final half =
+          ((horizontal ? size.width : size.height) - gap).clamp(
+            0.0,
+            double.infinity,
+          ) /
+          2;
+      final form = !split
+          ? Offset.zero & size
+          : horizontal
+          ? Rect.fromLTWH(0, 0, half, size.height)
+          : Rect.fromLTWH(0, 0, size.width, half);
+      final source = !split
+          ? Offset.zero & size
+          : horizontal
+          ? Rect.fromLTWH(half + gap, 0, half, size.height)
+          : Rect.fromLTWH(0, half + gap, size.width, half);
+      return Stack(
+        children: [
+          Positioned.fromRect(
+            rect: form,
+            child: Visibility(
+              visible: !sourceOnly,
+              maintainState: true,
+              child: _parameterSurface(
+                _parameterForm(draft, view, scale, formDisabled),
+              ),
+            ),
+          ),
+          Positioned.fromRect(
+            rect: source,
+            child: Visibility(
+              visible: split || sourceOnly,
+              maintainState: true,
+              child: _parameterSurface(
+                draft.document.text == null
+                    ? const Center(child: AppText('文件不是有效 UTF-8，已保留原文件并设为只读。'))
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: TextButton(
+                              onPressed: view.composing
+                                  ? null
+                                  : () => _locateForm(draft, view),
+                              child: const AppText('在表单中定位'),
+                            ),
+                          ),
+                          Expanded(
+                            child: _ParameterSource(
+                              key: ValueKey(draft.document.path),
+                              view: view,
+                              readOnly: _busy || _hasInvalidFormFields(draft),
+                              onInput: (value) =>
+                                  _onParameterSource(draft, view, value),
+                              onBlur: draft.endEditGroup,
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+
+  Widget _parameterForm(
+    MpvFileDraft draft,
+    _ParameterView view,
+    double scale,
+    bool disabled,
+  ) {
+    final doc = draft.document;
+    final entries = doc.entries
+        .where(
+          (line) =>
+              _matchesOption(doc, line) ||
+              (view.revealLine == line.number && line.block == _block),
+        )
+        .toList();
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final narrow = constraints.maxWidth < 440 * scale;
+        final baseHeight =
+            (narrow ? 88.0 : 60.0) + (scale - 1) * (narrow ? 68 : 40);
+        double rowHeight(int index) =>
+            baseHeight +
+            (_parameterFieldError(doc, entries[index]) == null
+                ? 0
+                : 32 * scale);
+        final target = view.formTarget;
+        if (target != null) {
+          final index = entries.indexWhere((entry) => entry.number == target);
+          if (index >= 0) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted ||
+                  !identical(draft, _activeDraft) ||
+                  view.formTarget != target ||
+                  !view.formScroll.hasClients) {
+                return;
+              }
+              view.formTarget = null;
+              var pixels = 0.0;
+              for (var row = 0; row < index; row++) {
+                pixels += rowHeight(row);
+              }
+              view.formScroll.jumpTo(
+                pixels.clamp(0.0, view.formScroll.position.maxScrollExtent),
+              );
+            });
+          }
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SizedBox(
+                      height: AppTheme.controlHeight + (scale - 1) * 20,
+                      child: SPSearchField(
+                        controller: _search,
+                        focusNode: _searchFocus,
+                        hintText: context.l10n.text('搜索参数'),
+                        onSearch: (_) => setState(() {}),
+                        onChanged: (_) => setState(() {
+                          view.selectedLine = null;
+                          view.revealLine = null;
+                        }),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: 200 * scale),
+                      child: SPDropdownButtonFormField<String>(
+                        key: ValueKey(('parameter-category', _category)),
+                        initialValue: _category,
+                        isExpanded: true,
+                        items: [
+                          for (final category in [
+                            '全部参数',
+                            '视频',
+                            '音频',
+                            '字幕',
+                            '窗口',
+                            '网络与缓存',
+                            '其他参数',
+                          ])
+                            DropdownMenuItem(
+                              value: category,
+                              child: AppText(category, maxLines: 1),
+                            ),
+                        ],
+                        onChanged: (value) {
+                          if (value == null) return;
+                          setState(() {
+                            _category = value;
+                            view.selectedLine = null;
+                            view.revealLine = null;
+                          });
+                        },
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: entries.isEmpty
+                  ? const Center(child: AppText('此作用域没有匹配项目，可新增参数或打开源码。'))
+                  : _ParameterFormList(
+                      key: ValueKey(doc.path),
+                      view: view,
+                      count: entries.length,
+                      rowHeight: rowHeight,
+                      rowBuilder: (context, index) => _parameterRow(
+                        draft,
+                        view,
+                        entries[index],
+                        disabled,
+                        narrow,
+                      ),
+                    ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  String? _parameterFieldError(MpvDocumentSnapshot doc, MpvLine line) =>
+      _fieldInputs[(p.canonicalize(doc.path), line.number, false)]?.error;
+
+  Widget _parameterRow(
+    MpvFileDraft draft,
+    _ParameterView view,
+    MpvLine line,
+    bool disabled,
+    bool narrow,
+  ) {
+    final doc = draft.document;
+    final info = _capabilities?.options[line.key];
+    final identity = Expanded(
+      child: Tooltip(
+        message: info == null
+            ? line.key
+            : '${line.key}\n${context.l10n.format('类型：{type} · 默认：{value}', {'type': info.type, 'value': info.defaultValue ?? ''})}',
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              line.key,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            Text(
+              context.l10n.format('第 {line} 行', {'line': line.number}),
+              maxLines: 1,
+            ),
+          ],
+        ),
+      ),
+    );
+    final toggle = Tooltip(
+      message: context.l10n.text('启用此行'),
+      child: Switch(
+        value: line.enabled,
+        onChanged: disabled
+            ? null
+            : (value) =>
+                  _perform(() => _stage(doc, doc.setEnabled(line, value))),
+      ),
+    );
+    final locate = IconButton(
+      tooltip: context.l10n.text('在源码中定位'),
+      onPressed: view.composing ? null : () => _locateSource(draft, view, line),
+      icon: const Icon(SPIcons.document),
+    );
+    final actions = SPPopupMenuButton<VoidCallback>(
+      tooltip: context.l10n.text('参数操作'),
+      onSelected: (action) => action(),
+      itemBuilder: (_) => [
+        PopupMenuItem(
+          enabled: !disabled,
+          value: () => _changeKey(doc, line),
+          child: const SPMenuItemContent(
+            icon: SPIcons.edit,
+            child: AppText('修改名称'),
+          ),
+        ),
+        PopupMenuItem(
+          enabled: !disabled,
+          value: () => _delete(doc, line),
+          child: const SPMenuItemContent(
+            icon: SPIcons.delete,
+            child: AppText('删除'),
+          ),
+        ),
+      ],
+    );
+    final value = _entryValue(doc, line, info, disabled, parameterView: view);
+    return ValueListenableBuilder(
+      valueListenable: view.changedLines,
+      builder: (context, changedLines, _) {
+        final scheme = Theme.of(context).colorScheme;
+        final changed = changedLines.contains(line.number);
+        final selected = view.selectedLine == line.number;
+        return DecoratedBox(
+          decoration: BoxDecoration(
+            color: selected
+                ? AppTheme.accentForeground(scheme).withValues(alpha: .08)
+                : null,
+            border: Border(
+              left: BorderSide(
+                color: changed
+                    ? AppTheme.accentForeground(scheme)
+                    : Colors.transparent,
+                width: 2,
+              ),
+              bottom: BorderSide(color: Theme.of(context).glass.borderColor),
+            ),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+            child: narrow
+                ? Column(
+                    children: [
+                      Expanded(
+                        child: Row(
+                          children: [toggle, identity, locate, actions],
+                        ),
+                      ),
+                      value,
+                    ],
+                  )
+                : Row(
+                    children: [
+                      toggle,
+                      const SizedBox(width: 8),
+                      identity,
+                      const SizedBox(width: 10),
+                      Expanded(flex: 2, child: value),
+                      locate,
+                      actions,
+                    ],
+                  ),
+          ),
+        );
+      },
+    );
+  }
+
+  List<Widget> _content() => switch (_contentTab) {
     _Tab.overview => _overview(),
-    _Tab.options || _Tab.input => _editor(),
+    _Tab.options => [],
+    _Tab.input => _editor(),
     _Tab.scripts => _scripts(),
     _Tab.shaders => _shaders(),
     _Tab.history => _historyWidgets(),
@@ -1105,7 +1947,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     ];
   }
 
-  Widget _draftControls(MpvFileDraft draft) {
+  Widget _draftControls(MpvFileDraft draft, {bool primarySave = false}) {
     final invalid = _hasInvalidFields(draft);
     return Wrap(
       spacing: 8,
@@ -1113,6 +1955,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         SPButton(
+          kind: primarySave ? SPButtonKind.primary : SPButtonKind.secondary,
           onPressed: !_busy && draft.isDirty && !invalid
               ? () => _perform(() => _saveDrafts([draft]))
               : null,
@@ -1366,8 +2209,9 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     MpvDocumentSnapshot doc,
     MpvLine line,
     MpvOptionInfo? info,
-    bool disabled,
-  ) {
+    bool disabled, {
+    _ParameterView? parameterView,
+  }) {
     if (info?.type == 'Flag' && ['yes', 'no', ''].contains(line.value)) {
       return SPDropdownButtonFormField<String>(
         key: ValueKey('${doc.revision}-${line.start}-flag'),
@@ -1409,7 +2253,13 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
               },
       );
     }
-    return _valueField(doc, line, enabled: !disabled, validate: info?.validate);
+    return _valueField(
+      doc,
+      line,
+      enabled: !disabled,
+      validate: info?.validate,
+      parameterView: parameterView,
+    );
   }
 
   Widget _valueField(
@@ -1418,6 +2268,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     required bool enabled,
     bool menu = false,
     String? Function(String)? validate,
+    _ParameterView? parameterView,
   }) {
     final address = (p.canonicalize(doc.path), line.number, menu);
     final draft = _drafts[address.$1]!;
@@ -1427,6 +2278,11 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       value: input?.value ?? (menu ? line.menuPath : line.value),
       error: input?.error,
       enabled: enabled,
+      compact: parameterView != null,
+      initialSelection: parameterView?.selections[line.number],
+      onSelection: parameterView == null
+          ? null
+          : (selection) => parameterView.selections[line.number] = selection,
       onBlur: () {
         draft.endEditGroup();
         if (_fieldInputs[address]?.pending == false) {
@@ -1917,20 +2773,25 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       return;
     }
     draft.endEditGroup();
-    await showGlassDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => _SourceDialog(
-        document: doc,
-        apply: (text) {
-          final current = draft.document;
-          return _stage(current, current.replaceText(text));
-        },
-        save: () => _saveDrafts([draft]),
-        diskDiff: () => _showDiskDiff(draft),
-        errorText: _message,
-      ),
-    );
+    try {
+      await showGlassDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _SourceDialog(
+          document: doc,
+          onEdit: (value) => _sourceBuffer = (draft: draft, value: value),
+          apply: (text) {
+            final current = draft.document;
+            return _stage(current, current.replaceText(text));
+          },
+          save: () => _saveDrafts([draft]),
+          diskDiff: () => _showDiskDiff(draft),
+          errorText: _message,
+        ),
+      );
+    } finally {
+      _sourceBuffer = null;
+    }
   });
 
   Future<bool?> _confirm(String message) => showGlassDialog<bool>(
@@ -1996,12 +2857,18 @@ class _DraftValueField extends StatefulWidget {
     required this.error,
     required this.onInput,
     required this.onBlur,
+    this.compact = false,
+    this.initialSelection,
+    this.onSelection,
   });
   final String value;
   final bool enabled;
   final String? error;
   final ValueChanged<TextEditingValue> onInput;
   final VoidCallback onBlur;
+  final bool compact;
+  final TextSelection? initialSelection;
+  final ValueChanged<TextSelection>? onSelection;
   @override
   State<_DraftValueField> createState() => _DraftValueFieldState();
 }
@@ -2013,6 +2880,12 @@ class _DraftValueFieldState extends State<_DraftValueField> {
   @override
   void initState() {
     super.initState();
+    final selection = widget.initialSelection;
+    if (selection != null &&
+        selection.isValid &&
+        selection.end <= widget.value.length) {
+      _controller.selection = selection;
+    }
     _lastValue = _controller.value;
     _controller.addListener(_changed);
     _focus.addListener(_blur);
@@ -2026,6 +2899,9 @@ class _DraftValueFieldState extends State<_DraftValueField> {
     final value = _controller.value;
     final previous = _lastValue;
     _lastValue = value;
+    if (value.selection != previous.selection) {
+      widget.onSelection?.call(value.selection);
+    }
     if (value.text != previous.text ||
         value.composing.isCollapsed != previous.composing.isCollapsed) {
       widget.onInput(value);
@@ -2063,7 +2939,7 @@ class _DraftValueFieldState extends State<_DraftValueField> {
     enabled: widget.enabled,
     contextMenuBuilder: buildClipboardHistoryMenu,
     minLines: 1,
-    maxLines: 3,
+    maxLines: widget.compact ? 1 : 3,
     keyboardType: TextInputType.text,
     textInputAction: TextInputAction.done,
     decoration: InputDecoration(
@@ -2296,12 +3172,14 @@ class _AddEntryDialogState extends State<_AddEntryDialog> {
 class _SourceDialog extends StatefulWidget {
   const _SourceDialog({
     required this.document,
+    required this.onEdit,
     required this.apply,
     required this.save,
     required this.diskDiff,
     required this.errorText,
   });
   final MpvDocumentSnapshot document;
+  final ValueChanged<TextEditingValue> onEdit;
   final Future<void> Function(String) apply;
   final Future<void> Function() save;
   final Future<void> Function() diskDiff;
@@ -2316,6 +3194,14 @@ class _SourceDialogState extends State<_SourceDialog> {
   Future<String>? _preview;
   String? _error;
   bool _conflict = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _text.addListener(_reportInput);
+  }
+
+  void _reportInput() => widget.onEdit(_text.value);
 
   Future<void> _finish({required bool save}) async {
     if (_saving) return;
@@ -2348,6 +3234,7 @@ class _SourceDialogState extends State<_SourceDialog> {
 
   @override
   void dispose() {
+    _text.removeListener(_reportInput);
     _text.dispose();
     super.dispose();
   }

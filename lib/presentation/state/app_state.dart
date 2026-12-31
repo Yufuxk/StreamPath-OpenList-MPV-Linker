@@ -1,3 +1,4 @@
+import '../../core/utils/window_exit_guard.dart';
 import '../../domain/services/mpv_window_coordinator.dart';
 import 'package:flutter/services.dart';
 import '../../domain/services/film_scan_scheduler.dart';
@@ -1114,6 +1115,7 @@ class AppState extends ChangeNotifier {
 
   FilmScanScheduler? _filmScanScheduler;
   VoidCallback? onTraySettingsRequested;
+  final windowExitGuards = <WindowExitGuard>{};
   Future<void> Function()? onTrayFastScanRequested;
   bool catalogWritesSuspended = false;
   final fullSpeedExclusive = ValueNotifier(false);

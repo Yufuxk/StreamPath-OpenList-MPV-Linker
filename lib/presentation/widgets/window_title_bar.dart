@@ -7,6 +7,7 @@ import '../localization/app_text.dart';
 import 'package:flutter/services.dart';
 
 import '../../domain/services/film_scan_scheduler.dart';
+import '../../core/utils/window_exit_guard.dart';
 import '../theme/glass_tokens.dart';
 import 'glass_dialog.dart';
 import 'sp_dialog.dart';
@@ -24,6 +25,8 @@ class WindowTitleBar extends StatefulWidget {
     super.key,
     this.detailScrollProgress,
     this.onCloseRequested,
+    this.closeGuards,
+    this.onCloseDecisionRequired,
     this.isTrayModeEnabled,
     this.onTrayScanRequested,
     this.onTrayFastScanRequested,
@@ -34,6 +37,8 @@ class WindowTitleBar extends StatefulWidget {
   final double? detailScrollProgress;
   final bool taskLocked;
   final Future<void> Function()? onCloseRequested;
+  final Set<WindowExitGuard>? closeGuards;
+  final Future<void> Function()? onCloseDecisionRequired;
   final bool Function()? isTrayModeEnabled;
   final Future<FilmScanRequestResult> Function()? onTrayScanRequested;
   final Future<void> Function()? onTrayFastScanRequested;
@@ -181,6 +186,17 @@ class _WindowTitleBarState extends State<WindowTitleBar>
     if (call.method == 'closeRequested') {
       if (call.arguments == true && widget.isTrayModeEnabled?.call() == true) {
         return _trayMenuLabels();
+      }
+      final guards = widget.closeGuards
+          ?.where((guard) => guard.needsDecision())
+          .toList(growable: false);
+      if (guards != null && guards.isNotEmpty) {
+        await _channel.invokeMethod<void>('setCloseConfirmationPending', true);
+        await widget.onCloseDecisionRequired?.call();
+        for (final guard in guards) {
+          if (!await guard.confirm()) return false;
+        }
+        await _channel.invokeMethod<void>('setCloseConfirmationPending', false);
       }
       _closeNoticeTimer = Timer(const Duration(milliseconds: 300), () {
         if (!mounted) return;

@@ -591,6 +591,13 @@ class _StreamPathAppState extends State<StreamPathApp> {
                               : Theme.of(context),
                           child: WindowTitleBar(
                             taskLocked: app.fullSpeedExclusive.value,
+                            closeGuards: app.windowExitGuards,
+                            onCloseDecisionRequired: () async {
+                              if (updates?.status ==
+                                  AppUpdateStatus.installing) {
+                                await updates!.cancelRestart();
+                              }
+                            },
                             isTrayModeEnabled: () => app
                                 .configStore
                                 .current
