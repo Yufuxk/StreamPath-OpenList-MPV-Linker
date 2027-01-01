@@ -183,6 +183,31 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('diagnostics expose a standalone check for one parameter', (
+    tester,
+  ) async {
+    await open(tester, AppLanguage.simplifiedChinese);
+    await selectTab(tester, '配置方案', find.text('静态诊断'));
+    await tester.tap(find.text('静态诊断'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('验证单项参数'));
+    await tester.pumpAndSettle();
+    final fields = find.descendant(
+      of: find.byType(SPDialog),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(fields.first, 'include');
+    await tester.enterText(fields.last, 'other.conf');
+    await tester.pump();
+    await tester.tap(find.text('验证参数'));
+    await tester.pumpAndSettle();
+    expect(find.text('该参数或值当前无法独立验证'), findsOneWidget);
+    await tester.tap(find.text('关闭').last);
+    await tester.pumpAndSettle();
+    expect(find.byType(SPDialog), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets(
     'scheme registration is staged and copying shares the real directory',
     (tester) async {

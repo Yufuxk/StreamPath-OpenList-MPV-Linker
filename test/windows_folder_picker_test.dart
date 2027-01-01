@@ -54,11 +54,13 @@ void main() {
     );
     expect(await WindowsFolderPicker.pickImage(title: title), isNull);
     expect(await WindowsFolderPicker.pickArchive(title: title), isNull);
+    expect(await WindowsFolderPicker.pickVideo(title: title), isNull);
     expect(methods, [
       'pickMpvScript',
       'pickMpvShader',
       'pickImage',
       'pickArchive',
+      'pickVideo',
     ]);
   });
 }

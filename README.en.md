@@ -77,6 +77,8 @@ Under **Settings → Playback settings → Player**, click **Manage MPV settings
 
 In **Configuration schemes**, register an existing folder and an optional startup profile. Preview argument changes for manual and category assignments, or run static diagnostics to jump to a source line. Return to Settings and choose **Save all configurations** to commit scheme settings. Scheme selection is currently available in the startup preview.
 
+Under **Static diagnostics**, choose **Validate one option** to check whether MPV parses a supported value. In **Independent preview playback**, choose a scheme and a local video, then select the saved configuration or current file drafts. Review the file sources before starting the separate window. The playback panel shows status and logs and provides a stop button.
+
 On Windows, use **Local scripts** or **Shaders** to choose a file or folder, or drop items from File Explorer into the import area. Review the source, destination, and name conflicts before confirming the copy. Imported scripts start disabled, and you can choose whether to copy an associated configuration file. To use an imported shader, insert it at the desired position in the selected configuration and Profile, then save the file.
 
 ## Installation & Software Updates

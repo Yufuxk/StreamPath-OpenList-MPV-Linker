@@ -173,10 +173,14 @@ class MpvPropertySubscription {
 /// 线程模型：写入在主 isolate（消息小、低频）；读取在独立 isolate
 /// （`ReadFile` 阻塞循环，句柄以 int 传递，不跨 isolate 共享指针）。
 class MpvSessionController {
-  MpvSessionController({this.pipeName = r'\\.\pipe\mpvsocket'});
+  MpvSessionController({
+    this.pipeName = r'\\.\pipe\mpvsocket',
+    this.onPlaybackEvent,
+  });
 
   /// named pipe 路径（与 mpv `--input-ipc-server` 参数一致）。
   final String pipeName;
+  final void Function(Map<String, dynamic>)? onPlaybackEvent;
 
   final _propertyEvents = StreamController<MpvPropertyEvent>.broadcast();
 
@@ -364,6 +368,11 @@ class MpvSessionController {
         _propertyEvents.add(
           MpvPropertyEvent(name: 'client-message', value: decoded['args']),
         );
+      } else if (decoded is Map<String, dynamic> &&
+          (decoded['event'] == 'file-loaded' ||
+              decoded['event'] == 'end-file' ||
+              decoded['event'] == 'log-message')) {
+        onPlaybackEvent?.call(decoded);
       }
     }
     if (!responseSeen) throw StateError('mpv IPC 响应缺少 request_id=$requestId');

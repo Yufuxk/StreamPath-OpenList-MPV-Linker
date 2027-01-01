@@ -312,7 +312,9 @@ std::wstring Utf16FromUtf8(const std::string& value) {
   return converted;
 }
 
-enum class PickerKind { kDirectory, kImage, kArchive, kMpvScript, kMpvShader };
+enum class PickerKind {
+  kDirectory, kImage, kArchive, kMpvScript, kMpvShader, kVideo
+};
 
 HRESULT PickPath(HWND owner, const std::wstring& title, PickerKind kind,
                  std::string* selected_path) {
@@ -351,6 +353,11 @@ HRESULT PickPath(HWND owner, const std::wstring& title, PickerKind kind,
       break;
     case PickerKind::kMpvShader:
       filter = {L"MPV shaders", L"*.glsl"};
+      break;
+    case PickerKind::kVideo:
+      filter = {L"Video",
+                L"*.mp4;*.mkv;*.avi;*.mov;*.wmv;*.flv;*.webm;"
+                L"*.ts;*.m2ts;*.rmvb;*.mpg;*.mpeg;*.3gp"};
       break;
   }
   if (filter.pszSpec != nullptr) {
@@ -447,6 +454,8 @@ bool FlutterWindow::OnCreate() {
           kind = PickerKind::kMpvScript;
         } else if (method == "pickMpvShader") {
           kind = PickerKind::kMpvShader;
+        } else if (method == "pickVideo") {
+          kind = PickerKind::kVideo;
         } else {
           result->NotImplemented();
           return;

@@ -47,9 +47,12 @@ import 'mpv_file_store.dart';
 import 'mpv_installation.dart';
 import 'mpv_launch_preview.dart';
 import 'mpv_option_guides.dart';
+import 'mpv_parameter_validation.dart';
 import 'mpv_resource_import.dart';
 import 'mpv_script_schema.dart';
 import 'mpv_text_diff.dart';
+import 'mpv_trial_plan.dart';
+import 'mpv_trial_session.dart';
 
 part 'mpv_parameter_editor.dart';
 part 'mpv_parameter_catalog.dart';
@@ -59,6 +62,7 @@ part 'mpv_resources.dart';
 part 'mpv_shortcut_editor.dart';
 part 'mpv_shortcut_menu.dart';
 part 'mpv_scheme_workspace.dart';
+part 'mpv_trial_workspace.dart';
 
 enum _Tab { overview, options, input, scripts, shaders, history, schemes }
 
@@ -145,6 +149,17 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   _SchemePane _schemePane = _SchemePane.settings;
   Future<List<MpvDiagnostic>>? _diagnostics;
   Map<String, String>? _checkedDrafts;
+  String? _trialVideo;
+  MpvTrialSource _trialSource = MpvTrialSource.saved;
+  Future<({MpvTrialPlan? plan, String? error})>? _trialPreview;
+  Map<String, String>? _trialDraftVersions;
+  MpvTrialSession? _trialSession;
+  MpvTrialPlan? _runningTrial;
+  MpvTrialState? _trialState;
+  final _trialLogs = <MpvTrialLog>[];
+  MpvTrialLogLevel? _trialMinimumLevel;
+  Timer? _trialLogRefresh;
+  Future<void> Function()? _stopParameterCheck;
   String _category = '全部参数';
   String _commandCategory = '全部命令';
   List<MpvHistoryEntry> _history = [];
@@ -165,6 +180,9 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     unawaited(_probe?.close());
     unawaited(_detailProbe?.close());
     _watchDebounce?.cancel();
+    _trialLogRefresh?.cancel();
+    unawaited(_trialSession?.stop());
+    unawaited(_stopParameterCheck?.call());
     _search.dispose();
     _scriptSearch.dispose();
     _scriptListScroll.dispose();
@@ -623,6 +641,8 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   bool _needsExitDecision() =>
       mounted &&
       (_busy ||
+          _trialSession != null ||
+          _stopParameterCheck != null ||
           _sourceBufferChanged ||
           _confirmingExit ||
           _drafts.values.any(_hasChanges));
@@ -634,6 +654,9 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   Future<bool> _confirmExit() async {
     if (!mounted) return true;
     if (_busy || _confirmingExit) return false;
+    await _stopParameterCheck?.call();
+    await _trialSession?.stop();
+    if (!mounted) return true;
     final buffer = _sourceBufferChanged ? _sourceBuffer : null;
     final changed = {
       ..._drafts.values.where(_hasChanges),

@@ -1,6 +1,6 @@
 part of 'mpv_manager_page.dart';
 
-enum _SchemePane { settings, preview, diagnostics }
+enum _SchemePane { settings, preview, diagnostics, trial }
 
 const _mediaLabels = {
   null: '无分类元数据',
@@ -24,6 +24,7 @@ extension _MpvSchemeWorkspace on _MpvManagerPageState {
       _schemes = settings;
       _selectedSchemeId = select ?? _schemes.find(_selectedSchemeId)?.id;
       _diagnostics = null;
+      _trialPreview = null;
     });
     widget.onSchemesChanged?.call(settings);
   }
@@ -106,6 +107,7 @@ extension _MpvSchemeWorkspace on _MpvManagerPageState {
   void _selectScheme(String? id) => _updateParameter(() {
     _selectedSchemeId = id;
     _diagnostics = null;
+    _trialPreview = null;
   });
 
   Widget _schemeDetails() {
@@ -158,6 +160,7 @@ extension _MpvSchemeWorkspace on _MpvManagerPageState {
               (_SchemePane.settings, '方案设置'),
               (_SchemePane.preview, '启动预览'),
               (_SchemePane.diagnostics, '静态诊断'),
+              (_SchemePane.trial, '独立试播'),
             ])
               SPButton.dialog(
                 selected: pane == _schemePane,
@@ -171,6 +174,7 @@ extension _MpvSchemeWorkspace on _MpvManagerPageState {
           _SchemePane.settings => _schemeAssignments(),
           _SchemePane.preview => _schemePreview(),
           _SchemePane.diagnostics => _schemeDiagnostics(),
+          _SchemePane.trial => _trialWorkspace(),
         },
       ],
     );
@@ -365,6 +369,7 @@ extension _MpvSchemeWorkspace on _MpvManagerPageState {
               ? null
               : MpvMediaCategory.values[value - 1];
           _diagnostics = null;
+          _trialPreview = null;
         });
       },
     ),
@@ -489,15 +494,24 @@ extension _MpvSchemeWorkspace on _MpvManagerPageState {
             _schemeText(
               '${_templateLine(conflict.index)} · ${context.l10n.text(_conflictLabel(conflict.kind))}\n${_argumentText(conflict.argument)}',
             ),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: SPButton(
-              onPressed: _loading || _installation == null
-                  ? null
-                  : _checkScheme,
-              label: const AppText('扫描所选配置'),
-              icon: const Icon(SPIcons.refresh),
-            ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              SPButton(
+                onPressed: _loading || _installation == null
+                    ? null
+                    : _checkScheme,
+                label: const AppText('扫描所选配置'),
+                icon: const Icon(SPIcons.refresh),
+              ),
+              SPButton(
+                onPressed: _loading || _installation == null
+                    ? null
+                    : _openParameterCheck,
+                label: const AppText('验证单项参数'),
+              ),
+            ],
           ),
           if (stale) const AppText('文件草稿已变化，请重新扫描。'),
           if (future != null && !stale)

@@ -40,6 +40,14 @@ class MpvLaunchPreview {
       blocked ? null : [for (final change in changes) ?change.after];
 }
 
+({String directory, String? profile}) mpvSchemeArguments(
+  MpvScheme scheme, {
+  String? configRoot,
+}) => (
+  directory: '--config-dir=${configRoot ?? scheme.directory}',
+  profile: scheme.profile == null ? null : '--profile=${scheme.profile}',
+);
+
 final _compoundOption = RegExp(r'\s+--(?:[\w{]|$)');
 final _schemeOption = RegExp(r'(?:^|\s)--(?:config-dir|profile)(?=[=\s]|$)');
 final _playingValue = RegExp(r'\{(?:url|subfile|start)\}');
@@ -57,10 +65,9 @@ MpvLaunchPreview previewMpvLaunch(
       ? (settings ?? player.mpvSchemes).select(info)
       : (scheme: inspect, source: MpvSchemeSource.manual);
   final scheme = selection.scheme;
-  final directory = scheme == null ? null : '--config-dir=${scheme.directory}';
-  final profile = scheme?.profile == null
-      ? null
-      : '--profile=${scheme!.profile}';
+  final schemeArgs = scheme == null ? null : mpvSchemeArguments(scheme);
+  final directory = schemeArgs?.directory;
+  final profile = schemeArgs?.profile;
   final filtered = player.argsFor(info);
   var included = 0;
   var optionsEnded = false;

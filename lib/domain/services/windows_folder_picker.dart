@@ -57,4 +57,12 @@ class WindowsFolderPicker {
       throw AppException.storage('无法打开 Windows 文件选择器', error);
     }
   }
+
+  static Future<String?> pickVideo({required String title}) async {
+    try {
+      return await _channel.invokeMethod<String>('pickVideo', {'title': title});
+    } on PlatformException catch (error) {
+      throw AppException.storage('无法打开 Windows 文件选择器', error);
+    }
+  }
 }
