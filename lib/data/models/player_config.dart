@@ -11,6 +11,7 @@ import 'episode_network_failure_mode.dart';
 import 'video_playlist_mode.dart';
 import 'video_window_mode.dart';
 import 'mpv_menu_shortcuts.dart';
+import 'mpv_scheme.dart';
 
 ///
 /// `args` 为启动参数模板列表，每项支持占位符：
@@ -51,6 +52,7 @@ class PlayerConfig {
     this.args = const [],
     this.videoWindowMode = VideoWindowMode.external,
     this.mpvMenuShortcuts,
+    this.mpvSchemes = const MpvSchemeSettings.empty(),
     this.argInjectionAllEnabled = true,
     this.argInjectionAnimeEnabled = false,
     this.argInjectionMovieEnabled = false,
@@ -101,6 +103,7 @@ class PlayerConfig {
   /// 视频窗口展示方式；缺省保持独立播放器。
   final VideoWindowMode videoWindowMode;
   final MpvMenuShortcuts? mpvMenuShortcuts;
+  final MpvSchemeSettings mpvSchemes;
 
   /// 每次播放都注入固定的附加参数行，不判断影片类型与元数据。
   final bool argInjectionAllEnabled;
@@ -223,6 +226,7 @@ class PlayerConfig {
     'videoWindowMode': videoWindowMode.name,
     if (mpvMenuShortcuts != null)
       'mpvMenuShortcuts': mpvMenuShortcuts!.toJson(),
+    if (!mpvSchemes.isEmpty) 'mpvSchemes': mpvSchemes.toJson(),
     'argInjectionAllEnabled': argInjectionAllEnabled,
     'argInjectionAnimeEnabled': argInjectionAnimeEnabled,
     'argInjectionMovieEnabled': argInjectionMovieEnabled,
@@ -271,6 +275,7 @@ class PlayerConfig {
             )
           : null,
       name: (json['name'] as String?) ?? '播放器',
+      mpvSchemes: MpvSchemeSettings.fromJson(json['mpvSchemes']),
       executable: (json['executable'] as String?) ?? '',
       args: (json['args'] as List?)?.whereType<String>().toList() ?? const [],
       argInjectionAllEnabled: (json['argInjectionAllEnabled'] as bool?) ?? true,

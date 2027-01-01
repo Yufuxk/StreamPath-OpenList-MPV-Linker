@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter/material.dart';
 
 import '../../presentation/theme/app_theme.dart';
@@ -13,9 +13,12 @@ import 'package:super_drag_and_drop/super_drag_and_drop.dart';
 import '../../core/errors/app_exception.dart';
 import '../../core/utils/window_exit_guard.dart';
 import '../../data/models/app_language.dart';
+import '../../data/models/mpv_scheme.dart';
 import '../../data/models/player_config.dart';
 import '../../data/models/playback_media_info.dart';
 import '../../domain/services/windows_folder_picker.dart';
+import '../../domain/services/diagnostic_service.dart';
+import '../../domain/services/playback_startup_trace.dart';
 import '../../presentation/localization/app_localizations.dart';
 import '../../presentation/localization/app_text.dart';
 import '../../presentation/controllers/smooth_wheel_scroll_controller.dart';
@@ -38,9 +41,11 @@ import '../../presentation/widgets/sp_notice.dart';
 import '../../presentation/widgets/sp_reorderable.dart';
 import '../../presentation/widgets/sp_search_field.dart';
 import 'mpv_document.dart';
+import 'mpv_diagnostics.dart';
 import 'mpv_file_draft.dart';
 import 'mpv_file_store.dart';
 import 'mpv_installation.dart';
+import 'mpv_launch_preview.dart';
 import 'mpv_option_guides.dart';
 import 'mpv_resource_import.dart';
 import 'mpv_script_schema.dart';
@@ -53,15 +58,16 @@ part 'mpv_import_ui.dart';
 part 'mpv_resources.dart';
 part 'mpv_shortcut_editor.dart';
 part 'mpv_shortcut_menu.dart';
+part 'mpv_scheme_workspace.dart';
 
-enum _Tab { overview, options, input, scripts, shaders, history }
+enum _Tab { overview, options, input, scripts, shaders, history, schemes }
 
 enum _DraftExit { save, discard }
 
 typedef _FieldAddress = (String path, int line, bool menu);
 typedef _FieldInput = ({String value, String? error, bool pending});
 
-const _labels = ['概览', 'MPV 参数', '快捷键', '本地插件', '着色器', '更改记录'];
+const _labels = ['概览', 'MPV 参数', '快捷键', '本地插件', '着色器', '更改记录', '配置方案'];
 
 class MpvManagerPage extends StatefulWidget {
   const MpvManagerPage({
@@ -71,12 +77,16 @@ class MpvManagerPage extends StatefulWidget {
     this.initialInstallation,
     this.probeFactory,
     this.exitGuards,
+    this.previewPlayer,
+    this.onSchemesChanged,
   });
   final PlayerConfig player;
   final MpvFileStore store;
   final MpvInstallationContext? initialInstallation;
   final MpvCapabilityProbe Function()? probeFactory;
   final Set<WindowExitGuard>? exitGuards;
+  final PlayerConfig? previewPlayer;
+  final ValueChanged<MpvSchemeSettings>? onSchemesChanged;
   @override
   State<MpvManagerPage> createState() => _MpvManagerPageState();
 }
@@ -128,6 +138,13 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   int _generation = 0, _block = 0;
   int _documentGeneration = 0;
   int _mediaContext = 0;
+  MpvMediaCategory? _previewCategory;
+  late MpvSchemeSettings _schemes =
+      (widget.previewPlayer ?? widget.player).mpvSchemes;
+  String? _selectedSchemeId;
+  _SchemePane _schemePane = _SchemePane.settings;
+  Future<List<MpvDiagnostic>>? _diagnostics;
+  Map<String, String>? _checkedDrafts;
   String _category = '全部参数';
   String _commandCategory = '全部命令';
   List<MpvHistoryEntry> _history = [];
@@ -168,6 +185,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       _probingOptions =
           widget.initialInstallation == null || widget.probeFactory != null;
       _optionDetails.clear();
+      _diagnostics = null;
     });
     await _probe?.close();
     await _detailProbe?.close();
@@ -919,6 +937,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   }
 
   Widget _body() {
+    if (_contentTab == _Tab.schemes) return _schemesWorkspace();
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_error != null) return Center(child: AppText(_error!));
     if (_contentTab != _Tab.scripts &&
@@ -1756,6 +1775,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     _Tab.scripts => [],
     _Tab.shaders => _shaders(),
     _Tab.history => _historyWidgets(),
+    _Tab.schemes => [],
   };
 
   List<Widget> _overview() {
@@ -2813,10 +2833,27 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     );
   }
 
-  Future<void> _source(String path, MpvDocumentKind kind) => _perform(() async {
+  Future<void> _source(
+    String path,
+    MpvDocumentKind kind, {
+    MpvDiagnosticLocation? target,
+  }) => _perform(() async {
     if (_busy) return;
     final disk = await widget.store.load(path, kind);
     if (!mounted) return;
+    if (target != null) {
+      final existing = _drafts[p.canonicalize(disk.path)];
+      final current = existing != null && _hasChanges(existing)
+          ? existing.document
+          : disk;
+      if (current.path != target.document.path ||
+          current.revision != target.document.revision ||
+          current.exists != target.document.exists) {
+        setState(() => _diagnostics = null);
+        _notice('定位目标已修改，请重新查找。');
+        return;
+      }
+    }
     late final MpvFileDraft draft;
     setState(() {
       draft = _useDisk(disk);
@@ -2835,6 +2872,12 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
         barrierDismissible: false,
         builder: (_) => _SourceDialog(
           document: doc,
+          selection: target == null
+              ? null
+              : TextSelection(
+                  baseOffset: _sourceOffset(doc, target.line.start),
+                  extentOffset: _sourceOffset(doc, target.line.contentEnd),
+                ),
           onEdit: (value) => _sourceBuffer = (draft: draft, value: value),
           apply: (text) {
             final current = draft.document;
@@ -3246,6 +3289,7 @@ class _SourceDialog extends StatefulWidget {
     required this.save,
     required this.diskDiff,
     required this.errorText,
+    this.selection,
   });
   final MpvDocumentSnapshot document;
   final ValueChanged<TextEditingValue> onEdit;
@@ -3253,12 +3297,19 @@ class _SourceDialog extends StatefulWidget {
   final Future<void> Function() save;
   final Future<void> Function() diskDiff;
   final String Function(Object) errorText;
+  final TextSelection? selection;
   @override
   State<_SourceDialog> createState() => _SourceDialogState();
 }
 
 class _SourceDialogState extends State<_SourceDialog> {
-  late final _text = TextEditingController(text: widget.document.text!);
+  final _sourceFocus = FocusNode();
+  late final _text = TextEditingController.fromValue(
+    TextEditingValue(
+      text: widget.document.text!,
+      selection: widget.selection ?? const TextSelection.collapsed(offset: -1),
+    ),
+  );
   bool _saving = false;
   Future<String>? _preview;
   String? _error;
@@ -3268,6 +3319,11 @@ class _SourceDialogState extends State<_SourceDialog> {
   void initState() {
     super.initState();
     _text.addListener(_reportInput);
+    if (widget.selection != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _sourceFocus.requestFocus();
+      });
+    }
   }
 
   void _reportInput() => widget.onEdit(_text.value);
@@ -3305,6 +3361,7 @@ class _SourceDialogState extends State<_SourceDialog> {
   void dispose() {
     _text.removeListener(_reportInput);
     _text.dispose();
+    _sourceFocus.dispose();
     super.dispose();
   }
 
@@ -3317,7 +3374,7 @@ class _SourceDialogState extends State<_SourceDialog> {
           unawaited(_finish(save: true));
         },
       },
-      child: Focus(autofocus: true, child: _dialog()),
+      child: Focus(autofocus: widget.selection == null, child: _dialog()),
     ),
   );
 
@@ -3380,6 +3437,7 @@ class _SourceDialogState extends State<_SourceDialog> {
                       )
                     : TextField(
                         controller: _text,
+                        focusNode: _sourceFocus,
                         enabled: !_saving,
                         maxLines: null,
                         minLines: 20,

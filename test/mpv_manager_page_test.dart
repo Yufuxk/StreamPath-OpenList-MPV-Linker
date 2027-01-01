@@ -9,6 +9,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:streampath/data/models/app_language.dart';
+import 'package:streampath/data/models/mpv_scheme.dart';
 import 'package:streampath/data/models/player_config.dart';
 import 'package:streampath/features/mpv_manager/mpv_document.dart';
 import 'package:streampath/features/mpv_manager/mpv_file_store.dart';
@@ -93,6 +94,8 @@ void main() {
     bool disableAnimations = false,
     bool fromRoute = false,
     MpvCapabilityProbe Function()? probeFactory,
+    PlayerConfig? previewPlayer,
+    ValueChanged<MpvSchemeSettings>? onSchemesChanged,
   }) async {
     tester.view.physicalSize =
         size ?? (narrow ? const Size(600, 900) : const Size(1280, 900));
@@ -106,6 +109,8 @@ void main() {
         store: store,
         initialInstallation: installation,
         probeFactory: probeFactory,
+        previewPlayer: previewPlayer,
+        onSchemesChanged: onSchemesChanged,
       ),
     );
     await tester.pumpWidget(
@@ -176,6 +181,152 @@ void main() {
     await tester.sendKeyEvent(key);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'scheme registration is staged and copying shares the real directory',
+    (tester) async {
+      final conf = File(p.join(temp.path, 'mpv.conf'));
+      final original = conf.readAsBytesSync();
+      MpvSchemeSettings? changed;
+      await open(
+        tester,
+        AppLanguage.simplifiedChinese,
+        onSchemesChanged: (value) => changed = value,
+      );
+      await selectTab(tester, '配置方案', find.text('登记方案'));
+      await tester.tap(find.text('登记方案'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('mpv-scheme-name')), '日常');
+      await tester.enterText(
+        find.byKey(const Key('mpv-scheme-profile')),
+        'anime',
+      );
+      await tester.tap(find.text('应用到设置'));
+      await pumpUntil(
+        tester,
+        () => changed?.schemes.length == 1,
+        reason: 'Registration reached the settings draft.',
+      );
+      final scheme = changed!.schemes.single;
+      expect(
+        scheme.directory,
+        await tester.runAsync(() => temp.resolveSymbolicLinks()),
+      );
+      await tester.tap(find.text('复制方案'));
+      await tester.pumpAndSettle();
+      expect(find.text('副本与原方案共用目录，文件编辑会影响两者。'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(changed!.schemes, hasLength(1));
+      await tester.tap(find.text('复制方案'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('应用到设置'));
+      await pumpUntil(
+        tester,
+        () => changed?.schemes.length == 2,
+        reason: 'Copy reached the settings draft.',
+      );
+      expect(changed!.schemes.last.directory, scheme.directory);
+      expect(changed!.schemes.last.id, isNot(scheme.id));
+      expect(conf.readAsBytesSync(), orderedEquals(original));
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'diagnostics target the physical source line and reject a changed file',
+    (tester) async {
+      final file = File(p.join(temp.path, 'mpv.conf'));
+      const shader = 'glsl-shader=~~/缺失.glsl';
+      const content = '# 中文😀\r\n[anime]\r\nvolume=20\n[anime]\r\n$shader\n';
+      file.writeAsStringSync(content);
+      await open(tester, AppLanguage.simplifiedChinese);
+      await selectTab(tester, '配置方案', find.text('静态诊断'));
+      await tester.tap(find.text('静态诊断'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('扫描所选配置'));
+      final locate = find.text('定位源码');
+      await pumpUntil(
+        tester,
+        () => locate.evaluate().isNotEmpty,
+        reason: 'Scan located the missing shader.',
+      );
+      await tester.tap(locate);
+      await pumpUntil(
+        tester,
+        () => find.byType(SPDialog).evaluate().isNotEmpty,
+        reason: 'The matching source opened.',
+      );
+      await tester.pumpAndSettle();
+      final editor = tester.widget<TextField>(
+        find.descendant(
+          of: find.byType(SPDialog),
+          matching: find.byType(TextField),
+        ),
+      );
+      expect(editor.controller!.selection.textInside(content), shader);
+      expect(editor.focusNode!.hasFocus, isTrue);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      file.writeAsStringSync('# appended externally\n$content');
+      await tester.tap(locate);
+      await pumpUntil(
+        tester,
+        () => find.text('定位目标已修改，请重新查找。').evaluate().isNotEmpty,
+        reason: 'The old source position was rejected.',
+      );
+      expect(find.byType(SPDialog), findsNothing);
+      expect(file.readAsStringSync(), '# appended externally\n$content');
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  for (final language in AppLanguage.values) {
+    testWidgets('scheme screens at 1.6 text scale in ${language.name}', (
+      tester,
+    ) async {
+      final l10n = AppLocalizations(language);
+      final player = PlayerConfig(
+        name: 'mpv',
+        executable: 'mpv',
+        args: const [
+          '--config-dir=D:/原配置',
+          '--http-header-fields=Authorization: Bearer TEST_SECRET',
+          '--profile=old',
+          '{url}',
+        ],
+        mpvSchemes: MpvSchemeSettings(
+          schemes: [
+            MpvScheme(
+              'anime',
+              'Anime4K',
+              p.join(temp.path, '长路径 目录 {保留}'),
+              profile: 'anime',
+            ),
+          ],
+          manualId: 'anime',
+        ),
+      );
+      await open(
+        tester,
+        language,
+        narrow: true,
+        previewPlayer: player,
+        onSchemesChanged: (_) {},
+      );
+      await tester.ensureVisible(find.text(l10n.text('配置方案')));
+      await selectTab(tester, l10n.text('配置方案'), find.text(l10n.text('启动预览')));
+      await tester.tap(find.text(l10n.text('启动预览')));
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.text('启动参数差异')), findsOneWidget);
+      expect(
+        find.textContaining('TEST_SECRET', findRichText: true),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
   }
 
   Future<void> parameterList(

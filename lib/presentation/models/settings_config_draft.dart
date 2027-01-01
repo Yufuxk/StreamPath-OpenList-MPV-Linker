@@ -16,6 +16,7 @@ import '../../data/models/disc_title_selection_policy.dart';
 import '../../data/models/film_directory_exclusions.dart';
 import '../../data/models/player_config.dart';
 import '../../data/models/mpv_menu_shortcuts.dart';
+import '../../data/models/mpv_scheme.dart';
 import '../../data/models/video_window_mode.dart';
 import '../../data/models/special_playlist_mode.dart';
 import '../../data/models/server_profile.dart';
@@ -79,6 +80,8 @@ class SettingsConfigDraft {
   bool subtitleInjectionEnabled = true;
   bool subtitleAutoSelectEnabled = true;
   bool argInjectionAllEnabled = true;
+  MpvSchemeSettings mpvSchemes = const MpvSchemeSettings.empty();
+  List<String> _loadedPlayerArgs = const [];
   bool argInjectionAnimeEnabled = false;
   bool argInjectionMovieEnabled = false;
   bool argInjectionSeriesEnabled = false;
@@ -146,6 +149,7 @@ class SettingsConfigDraft {
     final player = fullConfig.toPlayerConfig();
     videoWindowMode = player.videoWindowMode;
     menuShortcuts = player.mpvMenuShortcuts;
+    mpvSchemes = player.mpvSchemes;
     menuShortcutsChanged = false;
     final shortcuts = (menuShortcuts ?? const MpvMenuShortcuts()).values;
     for (var i = 0; i < shortcuts.length; i++) {
@@ -155,7 +159,8 @@ class SettingsConfigDraft {
     final connection = fullConfig.toConnectionConfig();
     nameController.text = player.name;
     executableController.text = player.executable;
-    argsController.text = player.args.join('\n');
+    _loadedPlayerArgs = List.unmodifiable(player.args);
+    argsController.text = _loadedPlayerArgs.join('\n');
     argInjectionAllEnabled = player.argInjectionAllEnabled;
     argInjectionAnimeEnabled = player.argInjectionAnimeEnabled;
     argInjectionMovieEnabled = player.argInjectionMovieEnabled;
@@ -275,16 +280,34 @@ class SettingsConfigDraft {
         .toString();
   }
 
+  List<String> get _playerArgs {
+    final text = argsController.text;
+    if (text == _loadedPlayerArgs.join('\n')) return _loadedPlayerArgs;
+    return text
+        .split('\n')
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty)
+        .toList();
+  }
+
+  PlayerConfig buildMpvPreviewPlayer() => PlayerConfig(
+    name: nameController.text,
+    executable: executableController.text.trim(),
+    args: _playerArgs,
+    mpvSchemes: mpvSchemes,
+    argInjectionAllEnabled: argInjectionAllEnabled,
+    argInjectionAnimeEnabled: argInjectionAnimeEnabled,
+    argInjectionMovieEnabled: argInjectionMovieEnabled,
+    argInjectionSeriesEnabled: argInjectionSeriesEnabled,
+  );
+
   PlayerConfig buildPlayerConfig({bool? audioInjection}) => PlayerConfig(
     name: nameController.text.trim().isEmpty
         ? '外部播放器'
         : nameController.text.trim(),
     executable: executableController.text.trim(),
-    args: argsController.text
-        .split('\n')
-        .map((value) => value.trim())
-        .where((value) => value.isNotEmpty)
-        .toList(),
+    args: _playerArgs,
+    mpvSchemes: mpvSchemes,
     videoWindowMode: videoWindowMode,
     mpvMenuShortcuts: menuShortcutsChanged
         ? MpvMenuShortcuts(

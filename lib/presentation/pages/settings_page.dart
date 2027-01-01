@@ -15,6 +15,8 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import '../../features/mpv_manager/mpv_manager_page.dart';
+import '../../features/mpv_manager/mpv_launch_preview.dart';
+import '../../data/models/mpv_scheme.dart';
 import '../../features/mpv_manager/mpv_file_store.dart';
 import '../widgets/sp_icons.dart';
 import '../widgets/sp_dialog.dart';
@@ -437,6 +439,15 @@ class SettingsPageState extends State<SettingsPage> {
           ? currentConfig.externalAudioInjectionEnabled
           : _draft.externalAudioInjectionEnabled,
     );
+    if ([null, ...MpvMediaCategory.values].any(
+      (category) => previewMpvLaunch(config, category?.mediaInfo).blocked,
+    )) {
+      _selectSection(SettingsSection.playback, animate: false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SPNotice(content: AppText('请在配置方案的启动预览中处理启动参数冲突后再保存。')),
+      );
+      return;
+    }
     final cacheConfig = _draft.buildCachePolicyConfig();
     final intelligenceConfig = _draft.buildIntelligenceConfig();
     final expirationConfig = _draft.buildExpirationConfig();
@@ -2214,13 +2225,16 @@ class SettingsPageState extends State<SettingsPage> {
               alignment: Alignment.centerLeft,
               child: SPButton(
                 controlKey: const Key('mpv-manager-button'),
-                onPressed: () {
+                onPressed: () async {
                   final app = context.read<AppState>();
                   final store = app.configStore;
-                  Navigator.of(context).push(
+                  await Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => MpvManagerPage(
                         player: store.current.toPlayerConfig(),
+                        previewPlayer: _draft.buildMpvPreviewPlayer(),
+                        onSchemesChanged: (schemes) =>
+                            _draft.mpvSchemes = schemes,
                         exitGuards: app.windowExitGuards,
                         store: MpvFileStore(
                           p.join(
@@ -2231,11 +2245,14 @@ class SettingsPageState extends State<SettingsPage> {
                       ),
                     ),
                   );
+                  if (mounted) setState(() {});
                 },
                 label: const Flexible(child: AppText('管理 MPV 配置')),
                 icon: Icon(SPIcons.playerSettings),
               ),
             ),
+            if (_draft.mpvSchemes != _draftBase.mpvSchemes)
+              const AppText('配置方案有待保存的设置更改。'),
             const SizedBox(height: 12),
             SPToggleTile(
               key: const Key('embedded-mpv-enabled'),

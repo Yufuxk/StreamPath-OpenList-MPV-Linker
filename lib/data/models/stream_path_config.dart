@@ -16,6 +16,7 @@ import 'episode_network_failure_mode.dart';
 import 'video_playlist_mode.dart';
 import 'video_window_mode.dart';
 import 'mpv_menu_shortcuts.dart';
+import 'mpv_scheme.dart';
 
 /// StreamPath 统一用户配置（平铺结构，集中存放，用户可自行编辑）。
 ///
@@ -76,6 +77,7 @@ class StreamPathConfig {
     this.playerExecutable = 'mpv',
     this.videoWindowMode = VideoWindowMode.external,
     this.mpvMenuShortcuts,
+    this.mpvSchemes = const MpvSchemeSettings.empty(),
     this.playerArgs = const [
       '--sub-file={subfile}',
       '{url}',
@@ -154,6 +156,7 @@ class StreamPathConfig {
   final String playerExecutable;
   final VideoWindowMode videoWindowMode;
   final MpvMenuShortcuts? mpvMenuShortcuts;
+  final MpvSchemeSettings mpvSchemes;
   final List<String> playerArgs;
 
   /// 启动参数分类注入开关；缺省值与 [PlayerConfig] 一致。
@@ -249,6 +252,7 @@ class StreamPathConfig {
     args: playerArgs,
     videoWindowMode: videoWindowMode,
     mpvMenuShortcuts: mpvMenuShortcuts,
+    mpvSchemes: mpvSchemes,
     argInjectionAllEnabled: argInjectionAllEnabled,
     argInjectionAnimeEnabled: argInjectionAnimeEnabled,
     argInjectionMovieEnabled: argInjectionMovieEnabled,
@@ -308,6 +312,7 @@ class StreamPathConfig {
       playerArgs: player.args,
       videoWindowMode: player.videoWindowMode,
       mpvMenuShortcuts: player.mpvMenuShortcuts,
+      mpvSchemes: player.mpvSchemes,
       argInjectionAllEnabled: player.argInjectionAllEnabled,
       argInjectionAnimeEnabled: player.argInjectionAnimeEnabled,
       argInjectionMovieEnabled: player.argInjectionMovieEnabled,
@@ -510,6 +515,7 @@ class StreamPathConfig {
     playerArgs: player.args,
     videoWindowMode: player.videoWindowMode,
     mpvMenuShortcuts: player.mpvMenuShortcuts,
+    mpvSchemes: player.mpvSchemes,
     argInjectionAllEnabled: player.argInjectionAllEnabled,
     argInjectionAnimeEnabled: player.argInjectionAnimeEnabled,
     argInjectionMovieEnabled: player.argInjectionMovieEnabled,
@@ -573,6 +579,7 @@ class StreamPathConfig {
     playerArgs: playerArgs,
     videoWindowMode: videoWindowMode,
     mpvMenuShortcuts: mpvMenuShortcuts,
+    mpvSchemes: mpvSchemes,
     argInjectionAllEnabled: argInjectionAllEnabled,
     argInjectionAnimeEnabled: argInjectionAnimeEnabled,
     argInjectionMovieEnabled: argInjectionMovieEnabled,
@@ -633,6 +640,7 @@ class StreamPathConfig {
     'videoWindowMode': videoWindowMode.name,
     if (mpvMenuShortcuts != null)
       'mpvMenuShortcuts': mpvMenuShortcuts!.toJson(),
+    if (!mpvSchemes.isEmpty) 'mpvSchemes': mpvSchemes.toJson(),
     'argInjectionAllEnabled': argInjectionAllEnabled,
     'argInjectionAnimeEnabled': argInjectionAnimeEnabled,
     'argInjectionMovieEnabled': argInjectionMovieEnabled,
@@ -746,6 +754,7 @@ class StreamPathConfig {
             )
           : null,
       playerExecutable: (json['playerExecutable'] as String?) ?? '',
+      mpvSchemes: MpvSchemeSettings.fromJson(json['mpvSchemes']),
       playerArgs:
           (json['playerArgs'] as List?)?.whereType<String>().toList() ??
           const [],
@@ -857,6 +866,7 @@ class StreamPathConfig {
         playerArgs: playerArgs,
         videoWindowMode: videoWindowMode,
         mpvMenuShortcuts: mpvMenuShortcuts,
+        mpvSchemes: mpvSchemes,
         argInjectionAllEnabled: argInjectionAllEnabled,
         argInjectionAnimeEnabled: argInjectionAnimeEnabled,
         argInjectionMovieEnabled: argInjectionMovieEnabled,
