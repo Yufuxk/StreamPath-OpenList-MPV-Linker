@@ -46,6 +46,8 @@ import 'mpv_text_diff.dart';
 part 'mpv_parameter_editor.dart';
 part 'mpv_parameter_catalog.dart';
 part 'mpv_profiles.dart';
+part 'mpv_shortcut_editor.dart';
+part 'mpv_shortcut_menu.dart';
 
 enum _Tab { overview, options, input, scripts, shaders, history }
 
@@ -89,6 +91,8 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   bool _probingOptions = false;
   String? _crossFileQuery;
   double _crossFileScroll = 0;
+  int? _locatedShortcutLine;
+  final _shortcutAnchor = GlobalKey();
   StreamSubscription<FileSystemEvent>? _watch;
   Timer? _watchDebounce;
   final _search = TextEditingController();
@@ -101,7 +105,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     needsDecision: _needsExitDecision,
     confirm: _confirmExit,
   );
-  String? _lastParameterFile;
+  String? _lastParameterFile, _lastShortcutFile;
   _ParameterMode _parameterMode = _ParameterMode.form;
   bool _parameterLocationCollapsed = false;
   int _generation = 0, _block = 0;
@@ -204,9 +208,11 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
         _history = history;
         _loading = false;
       });
-      final previous = _tab == _Tab.options
-          ? _lastParameterFile
-          : _document?.path;
+      final previous = switch (_tab) {
+        _Tab.options => _lastParameterFile,
+        _Tab.input => _lastShortcutFile,
+        _ => _document?.path,
+      };
       final tabFiles = _tabFiles;
       if (tabFiles.isNotEmpty) {
         await _open(
@@ -326,9 +332,15 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       _document = draft.document;
       _block = 0;
       _commandCategory = '全部命令';
+      _locatedShortcutLine = null;
       _external = !draft.matchesDisk(document);
-      if (_contentTab == _Tab.options) {
-        if (!discard) _lastParameterFile = file.path;
+      if (_contentTab == _Tab.options || _contentTab == _Tab.input) {
+        if (!discard && _contentTab == _Tab.options) {
+          _lastParameterFile = file.path;
+        }
+        if (!discard && _contentTab == _Tab.input) {
+          _lastShortcutFile = file.path;
+        }
         final view = _parameters.putIfAbsent(
           p.canonicalize(document.path),
           () => _ParameterView(draft.document.text ?? ''),
@@ -336,7 +348,16 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
         if (discard) view.composing = false;
         if (!view.composing) view.syncSource(draft.document.text ?? '');
         _block = view.block;
-        _category = view.category;
+        if (_contentTab == _Tab.options) _category = view.category;
+        if (_contentTab == _Tab.input &&
+            draft.document.entries.any(
+              (line) => _inputCategory(line) == view.category,
+            )) {
+          _commandCategory = view.category;
+        }
+        if (view.checkedRevision != draft.document.revision) {
+          view.checkedShortcuts.clear();
+        }
         _search.value = view.search;
         _validateBlock(draft.document);
         _refreshChangedLines(draft, view);
@@ -396,6 +417,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       'historyReadFailed' => '文件已写入，但无法刷新更改记录。',
       'globalProfile' => '[default] 用于恢复全局设置。',
       'probeChanged' => 'MPV 版本已变化，请重新扫描。',
+      'menuPath' => '菜单路径或命令无效，请检查层级与引号。',
       'replaceFailed' => '文件替换失败，请检查权限、占用及同目录的恢复文件。',
       _ => '操作失败，请检查文件是否存在、目录权限和磁盘空间。',
     };
@@ -431,6 +453,9 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     if (view != null) {
       if (!view.composing) view.syncSource(draft.document.text ?? '');
       _refreshChangedLines(draft, view);
+      if (view.checkedRevision != draft.document.revision) {
+        view.checkedShortcuts.clear();
+      }
     }
     if (!identical(draft, _activeDraft)) return;
     final fresh = _document = draft.document;
@@ -711,9 +736,13 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     });
     final files = _tabFiles;
     if (files.isNotEmpty) {
-      final file = tab == _Tab.options
+      final file = tab == _Tab.options || tab == _Tab.input
           ? files.firstWhere(
-              (file) => file.path == _lastParameterFile,
+              (file) =>
+                  file.path ==
+                  (tab == _Tab.options
+                      ? _lastParameterFile
+                      : _lastShortcutFile),
               orElse: () => _preferredFile(files),
             )
           : _preferredFile(files);
@@ -873,8 +902,18 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       return const SizedBox.expand();
     }
     if (_contentTab == _Tab.options) return _parameterWorkspace();
+    if (_contentTab == _Tab.input && _activeDraft != null) {
+      final draft = _activeDraft!;
+      final view = _parameterView(draft)!;
+      if (view.shortcutMode != _ShortcutMode.bindings) {
+        return _shortcutWorkspace(draft, view);
+      }
+    }
     return DirectoryScrollView(
       key: ValueKey(_tab),
+      controller: _contentTab == _Tab.input && _activeDraft != null
+          ? _parameterView(_activeDraft!)?.formScroll
+          : null,
       builder: (controller) => ListView(
         controller: controller,
         padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
@@ -894,11 +933,14 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
 
   void _rememberParameterLocation() {
     final draft = _activeDraft;
-    if (draft == null || _contentTab != _Tab.options) return;
+    if (draft == null ||
+        (_contentTab != _Tab.options && _contentTab != _Tab.input)) {
+      return;
+    }
     final view = _parameterView(draft);
     if (view == null) return;
     view.block = _block;
-    view.category = _category;
+    view.category = _contentTab == _Tab.input ? _commandCategory : _category;
     view.search = _search.value;
   }
 
@@ -973,7 +1015,9 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
 
   void _locateSource(MpvFileDraft draft, _ParameterView view, MpvLine line) {
     if (view.composing) return;
-    if (_parameterMode == _ParameterMode.form) {
+    if (draft.document.kind == MpvDocumentKind.input) {
+      _switchShortcutView(draft, _ShortcutMode.source);
+    } else if (_parameterMode == _ParameterMode.form) {
       _setParameterMode(draft, _ParameterMode.source);
     }
     final doc = draft.document;
@@ -1819,6 +1863,10 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     final files = _tabFiles;
     final doc = _document;
     if (files.isEmpty || doc == null) return [const AppText('没有找到可管理的文件。')];
+    final inputView = doc.kind == MpvDocumentKind.input
+        ? _parameterView(_activeDraft!)!
+        : null;
+    final sourceView = inputView?.shortcutMode == _ShortcutMode.source;
     final scope = _ManagerField(
       label: '编辑作用域',
       child: SPDropdownButtonFormField<int>(
@@ -1843,7 +1891,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     final category = _ManagerField(
       label: doc.kind == MpvDocumentKind.input ? '命令分类' : '参数分类',
       child: SPDropdownButtonFormField<String>(
-        key: ValueKey('${doc.path}-category'),
+        key: ValueKey((doc.path, _commandCategory, _category)),
         initialValue: doc.kind == MpvDocumentKind.input
             ? (doc.entries.any(
                     (line) => _inputCategory(line) == _commandCategory,
@@ -1931,11 +1979,21 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                SPButton(
-                  onPressed: () => _source(doc.path, doc.kind),
-                  icon: const Icon(SPIcons.document, size: 16),
-                  label: const AppText('源码'),
-                ),
+                if (inputView != null)
+                  for (final (mode, label) in _shortcutModes)
+                    SPButton(
+                      kind: mode == inputView.shortcutMode
+                          ? SPButtonKind.tonal
+                          : SPButtonKind.secondary,
+                      onPressed: () => _switchShortcutView(_activeDraft!, mode),
+                      label: AppText(label),
+                    )
+                else
+                  SPButton(
+                    onPressed: () => _source(doc.path, doc.kind),
+                    icon: const Icon(SPIcons.document, size: 16),
+                    label: const AppText('源码'),
+                  ),
                 SPButton(
                   onPressed: _busy
                       ? null
@@ -1943,12 +2001,17 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                   icon: const Icon(SPIcons.refresh, size: 16),
                   label: const AppText('重新加载'),
                 ),
-                SPButton(
-                  onPressed: _busy || _external || doc.text == null
-                      ? null
-                      : _add,
-                  label: const AppText('新增项目'),
-                ),
+                if (!sourceView)
+                  SPButton(
+                    onPressed:
+                        _busy ||
+                            _external ||
+                            doc.text == null ||
+                            (inputView?.composing ?? false)
+                        ? null
+                        : _add,
+                    label: const AppText('新增项目'),
+                  ),
                 if (doc.kind == MpvDocumentKind.options)
                   SPButton(
                     onPressed: _busy || _external || doc.text == null
@@ -1960,6 +2023,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
             ),
             const SizedBox(height: 8),
             _draftControls(_activeDraft!),
+            if (inputView?.composing == true) const AppText('请先完成输入法组合。'),
             if (doc.text == null) _description('文件不是有效 UTF-8，已保留原文件并设为只读。'),
             if (doc.lines.any((l) => l.kind == MpvLineKind.invalid))
               _description('部分行无法解析，已保留原文，可通过源码编辑。'),
@@ -1994,11 +2058,17 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                   },
                 ),
             ],
-            if (doc.kind == MpvDocumentKind.input) ...[
+            if (inputView != null && !sourceView) ...[
               const SizedBox(height: 12),
-              category,
+              Row(
+                children: [
+                  Expanded(child: category),
+                  const SizedBox(width: 8),
+                  Expanded(child: _shortcutSections(doc, inputView)),
+                ],
+              ),
             ],
-            if (_tab != _Tab.shaders) ...[
+            if (_tab != _Tab.shaders && !sourceView) ...[
               const SizedBox(height: 16),
               _ManagerField(
                 label: '搜索参数、按键或命令',
@@ -2010,6 +2080,10 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                 ),
               ),
             ],
+            if (inputView != null &&
+                !sourceView &&
+                inputView.checkedShortcuts.isNotEmpty)
+              _shortcutBulkActions(doc, inputView),
           ],
         ),
       ),
@@ -2090,12 +2164,11 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                                   .contains('=')) &&
                           (_category == '全部参数' ||
                               _optionCategory(line.key) == _category)) &&
-                  (doc.kind != MpvDocumentKind.input ||
-                      _commandCategory == '全部命令' ||
-                      _inputCategory(line) == _commandCategory) &&
-                  '${line.key} ${line.value} ${line.menuPath}'
-                      .toLowerCase()
-                      .contains(_search.text.toLowerCase()),
+                  (doc.kind != MpvDocumentKind.input
+                      ? '${line.key} ${line.value} ${line.menuPath}'
+                            .toLowerCase()
+                            .contains(_search.text.toLowerCase())
+                      : _matchesShortcut(line, _parameterView(_activeDraft!)!)),
             )
             .toList() ??
         [];
@@ -2128,7 +2201,21 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
         ),
       ],
       if (doc != null)
-        for (final line in entries) _entry(doc, line),
+        for (final line in entries)
+          if (doc.kind == MpvDocumentKind.input &&
+              line.number == _locatedShortcutLine)
+            DecoratedBox(
+              key: _shortcutAnchor,
+              decoration: BoxDecoration(
+                color: Theme.of(
+                  context,
+                ).colorScheme.primary.withValues(alpha: .12),
+                borderRadius: AppTheme.controlRadius,
+              ),
+              child: _entry(doc, line),
+            )
+          else
+            _entry(doc, line),
       if (entries.isEmpty) const AppText('此作用域没有匹配项目，可新增参数或打开源码。'),
     ];
   }
@@ -2137,19 +2224,18 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     final info = doc.kind == MpvDocumentKind.scriptOptions
         ? _currentScriptSchema?.options[line.key]
         : _capabilities?.options[line.key];
-    final disabled = _busy || _external || doc.text == null;
+    final view = doc.kind == MpvDocumentKind.input
+        ? _parameterView(_activeDraft!)
+        : null;
+    final disabled =
+        _busy || _external || doc.text == null || (view?.composing ?? false);
     final conflicts =
         doc.kind == MpvDocumentKind.input &&
         line.enabled &&
-        doc.entries
-                .where(
-                  (other) =>
-                      other.enabled &&
-                      other.key == line.key &&
-                      other.inputSection == line.inputSection,
-                )
-                .length >
-            1;
+        !line.menuOnly &&
+        doc
+            .inputConflicts(line.key, line.inputSection, except: line)
+            .isNotEmpty;
     final theme = Theme.of(context);
     final actions = Wrap(
       spacing: 8,
@@ -2161,14 +2247,24 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
               : () => _changeKey(doc, line),
           label: AppText(doc.kind == MpvDocumentKind.input ? '修改按键' : '修改名称'),
         ),
-        SPButton(
-          onPressed: disabled ? null : () => _delete(doc, line),
-          label: const AppText('删除'),
-        ),
+        if (view == null)
+          SPButton(
+            onPressed: disabled ? null : () => _delete(doc, line),
+            label: const AppText('删除'),
+          ),
+        if (view != null) _shortcutRowTools(doc, view, line, disabled),
       ],
     );
     final identity = Row(
       children: [
+        if (view != null)
+          Checkbox(
+            semanticLabel: context.l10n.format('选择第 {line} 行', {
+              'line': line.number,
+            }),
+            value: view.checkedShortcuts.contains(line.number),
+            onChanged: disabled ? null : (_) => _checkShortcut(doc, view, line),
+          ),
         Tooltip(
           message: context.l10n.text('启用此行'),
           child: Switch(
@@ -2436,7 +2532,19 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       recordKey: doc.kind == MpvDocumentKind.input,
     );
     if (value != null) {
-      await _perform(() => _stage(doc, doc.setKey(line, value)));
+      await _perform(() async {
+        if (doc.kind == MpvDocumentKind.input &&
+            value != line.key &&
+            !await _confirmShortcutKey(
+              doc,
+              value,
+              line.inputSection,
+              except: line,
+            )) {
+          return;
+        }
+        await _stage(doc, doc.setKey(line, value));
+      });
     }
   }
 
@@ -2464,15 +2572,17 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
 
   Future<void> _add() async {
     final doc = _document!;
+    if (doc.kind == MpvDocumentKind.input) {
+      await _perform(() => _addShortcut(doc));
+      return;
+    }
     final block = _block;
     final value = await showGlassDialog<(String, String)>(
       context: context,
       builder: (_) => _AddEntryDialog(
-        input: doc.kind == MpvDocumentKind.input,
         optionNames: doc.kind == MpvDocumentKind.scriptOptions
             ? _currentScriptSchema?.options.keys.toList() ?? []
             : _capabilities?.optionNames ?? [],
-        commands: _capabilities?.commands ?? [],
       ),
     );
     if (value != null) {
@@ -2810,6 +2920,8 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     String? confirmProfileAction,
     List<String> profileImpact = const [],
     List<String> compareProfiles = const [],
+    String? confirmMenuAction,
+    bool bindingPriorityChanged = false,
   }) async {
     final diff = await mpvTextDiff(before, after);
     if (!mounted) return null;
@@ -2817,7 +2929,9 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       context: context,
       builder: (dialogContext) => SPDialog(
         title: AppText(
-          confirmProfileAction != null
+          confirmMenuAction != null
+              ? '预览菜单变更'
+              : confirmProfileAction != null
               ? 'Profile 变更预览'
               : compareProfiles.isNotEmpty
               ? '比较 Profile 块'
@@ -2836,6 +2950,8 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (bindingPriorityChanged)
+                    const AppText('此次变更可能影响同区段同键绑定的优先级。'),
                   if (profileImpact.isNotEmpty) ...[
                     const AppText('受影响的声明与已知引用'),
                     for (final item in profileImpact) SelectableText(item),
@@ -2860,10 +2976,14 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
             onPressed: () => Navigator.of(dialogContext).pop(),
             child: const AppText('关闭'),
           ),
-          if (confirmRestore || confirmProfileAction != null)
+          if (confirmRestore ||
+              confirmProfileAction != null ||
+              confirmMenuAction != null)
             FilledButton(
               onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: AppText(confirmProfileAction ?? '恢复文件'),
+              child: AppText(
+                confirmMenuAction ?? confirmProfileAction ?? '恢复文件',
+              ),
             ),
         ],
       ),
@@ -3067,16 +3187,18 @@ class _ValueDialog extends StatefulWidget {
     this.label,
     this.initial, {
     this.recordKey = false,
+    this.startRecording = false,
   });
   final String title, label, initial;
   final bool recordKey;
+  final bool startRecording;
   @override
   State<_ValueDialog> createState() => _ValueDialogState();
 }
 
 class _ValueDialogState extends State<_ValueDialog> {
   late final _controller = TextEditingController(text: widget.initial);
-  bool _recording = false;
+  late bool _recording = widget.startRecording;
   @override
   void dispose() {
     _controller.dispose();
@@ -3121,6 +3243,22 @@ class _ValueDialogState extends State<_ValueDialog> {
             LogicalKeyboardKey.home: 'HOME',
             LogicalKeyboardKey.end: 'END',
             LogicalKeyboardKey.tab: 'TAB',
+            LogicalKeyboardKey.numpad0: 'KP0',
+            LogicalKeyboardKey.numpad1: 'KP1',
+            LogicalKeyboardKey.numpad2: 'KP2',
+            LogicalKeyboardKey.numpad3: 'KP3',
+            LogicalKeyboardKey.numpad4: 'KP4',
+            LogicalKeyboardKey.numpad5: 'KP5',
+            LogicalKeyboardKey.numpad6: 'KP6',
+            LogicalKeyboardKey.numpad7: 'KP7',
+            LogicalKeyboardKey.numpad8: 'KP8',
+            LogicalKeyboardKey.numpad9: 'KP9',
+            LogicalKeyboardKey.numpadDecimal: 'KP_DEC',
+            LogicalKeyboardKey.numpadEnter: 'KP_ENTER',
+            LogicalKeyboardKey.numpadAdd: 'KP_ADD',
+            LogicalKeyboardKey.numpadSubtract: 'KP_SUBTRACT',
+            LogicalKeyboardKey.numpadMultiply: 'KP_MULTIPLY',
+            LogicalKeyboardKey.numpadDivide: 'KP_DIVIDE',
           };
           final keyboard = HardwareKeyboard.instance;
           var name = names[key] ?? key.keyLabel;
@@ -3180,13 +3318,8 @@ class _ValueDialogState extends State<_ValueDialog> {
 }
 
 class _AddEntryDialog extends StatefulWidget {
-  const _AddEntryDialog({
-    required this.input,
-    required this.optionNames,
-    required this.commands,
-  });
-  final bool input;
-  final List<String> optionNames, commands;
+  const _AddEntryDialog({required this.optionNames});
+  final List<String> optionNames;
   @override
   State<_AddEntryDialog> createState() => _AddEntryDialogState();
 }
@@ -3205,7 +3338,7 @@ class _AddEntryDialogState extends State<_AddEntryDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final choices = (widget.input ? widget.commands : widget.optionNames)
+    final choices = widget.optionNames
         .where((name) => name.contains(_filter.text))
         .take(80)
         .toList();
@@ -3228,7 +3361,7 @@ class _AddEntryDialogState extends State<_AddEntryDialog> {
               ),
               const SizedBox(height: 16),
               _ManagerField(
-                label: widget.input ? '命令' : '参数值',
+                label: '参数值',
                 child: TextField(
                   controller: _value,
                   contextMenuBuilder: buildClipboardHistoryMenu,
@@ -3258,7 +3391,7 @@ class _AddEntryDialogState extends State<_AddEntryDialog> {
                         .toList(),
                     onChanged: (name) {
                       if (name != null) {
-                        (widget.input ? _value : _key).text = name;
+                        _key.text = name;
                       }
                     },
                   ),
@@ -3495,7 +3628,7 @@ String _optionCategory(String key) {
 }
 
 String _inputCategory(MpvLine line) {
-  if (line.menuPath.isNotEmpty) return line.menuPath.split('>').first.trim();
+  if (line.menuParts case final parts?) return parts.first.name;
   final command = line.value;
   final property = RegExp(
     r'(?:set|cycle|add|multiply|cycle-values)\s+([\w-]+)',

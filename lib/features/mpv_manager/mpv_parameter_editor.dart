@@ -21,6 +21,10 @@ class _ParameterView {
   bool composing = false, syncing = false;
   bool preferSourceWhenStackedIsTooShort = false;
   final selections = <int, TextSelection>{};
+  _ShortcutMode shortcutMode = _ShortcutMode.bindings;
+  String? shortcutSection, checkedRevision;
+  final checkedShortcuts = <int>{};
+  final emptyMenuGroups = <String>{};
   String? changeKey;
   final changedLines = ValueNotifier<Set<int>>(const {});
   Timer? changeTimer;
@@ -121,12 +125,14 @@ class _ParameterSource extends StatefulWidget {
     required this.readOnly,
     required this.onInput,
     required this.onBlur,
+    this.fieldKey = const ValueKey('mpv-parameter-source'),
   });
 
   final _ParameterView view;
   final bool readOnly;
   final ValueChanged<TextEditingValue> onInput;
   final VoidCallback onBlur;
+  final Key fieldKey;
 
   @override
   State<_ParameterSource> createState() => _ParameterSourceState();
@@ -189,7 +195,7 @@ class _ParameterSourceState extends State<_ParameterSource> {
             builder: (context, changed, _) {
               widget.view.source.marked = changed;
               return TextField(
-                key: const ValueKey('mpv-parameter-source'),
+                key: widget.fieldKey,
                 controller: widget.view.source,
                 focusNode: widget.view.sourceFocus,
                 scrollController: controller,

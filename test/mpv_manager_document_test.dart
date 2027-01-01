@@ -11,6 +11,79 @@ MpvDocumentSnapshot document(
 
 void main() {
   group('Lossless MPV documents', () {
+    test(
+      'menu hierarchy, binding and ordering preserve command and suffix bytes',
+      () {
+        const first =
+            '  a {tools} show-text "中#文" #! Tools > "字幕 > #一"  #@state=auto';
+        const separator = '#  #menu: Tools > ---';
+        const other = '#b seek 8 #menu: Tools > Go # tail';
+        const original = '\uFEFF$first\r\n# retained\n$separator\r$other';
+        final doc = document(original, MpvDocumentKind.input);
+        final [binding, divider, disabled] = doc.entries.toList();
+        expect(binding.menuParts!.map((part) => part.name), [
+          'Tools',
+          '"字幕 > #一"',
+        ]);
+        expect(divider.menuSeparator, isTrue);
+        expect(disabled.enabled, isFalse);
+        final unbound = doc.apply(doc.setMenuBinding(binding, null));
+        final rebound = MpvDocumentSnapshot.parse(doc.path, unbound, doc.kind);
+        expect(rebound.entries.first.menuOnly, isTrue);
+        expect(
+          rebound.apply(rebound.setMenuBinding(rebound.entries.first, 'a')),
+          doc.bytes,
+        );
+        expect(
+          doc.apply(
+            doc.reorderMenuRows(
+              [disabled, binding, divider],
+              disabled,
+              'Other > Go',
+            ),
+          ),
+          utf8.encode(
+            '\uFEFF${other.replaceFirst('Tools', 'Other')}\r\n# retained\n$first\r$separator',
+          ),
+        );
+        expect(
+          doc.apply(doc.copyMenuRows([(binding, 'Copy > Name')])),
+          utf8.encode(
+            '$original\r\n${first.replaceFirst('Tools > "字幕 > #一"', 'Copy > Name')}\r\n',
+          ),
+        );
+        expect(mpvMenuParts('Group >> Item'), isNull);
+        expect(mpvMenuParts('Group > "Unclosed'), isNull);
+      },
+    );
+    test(
+      'shortcut conflicts distinguish sections, comments and printable case',
+      () {
+        final doc = document(
+          'Shift+F1 seek 1\nShift+F1 {custom} seek 2\n#Shift+F1 seek 3\n'
+          '# ignore #menu: Navigation > Test\nShift+F1 {default} seek 4\n'
+          'Ctrl+Shift+F1 seek 5\na seek 6\nA seek 7\n',
+          MpvDocumentKind.input,
+        );
+        expect(doc.inputConflicts('Shift+F1', '').map((line) => line.number), [
+          1,
+          5,
+        ]);
+        expect(
+          doc.inputConflicts('Shift+F1', 'custom').map((line) => line.number),
+          [2],
+        );
+        expect(
+          doc
+              .inputConflicts('Shift+F1', 'default', except: doc.entries.first)
+              .map((line) => line.number),
+          [5],
+        );
+        expect(doc.inputConflicts('Shift+Ctrl+F1', '').single.number, 6);
+        expect(doc.inputConflicts('a', '').single.number, 7);
+        expect(doc.inputConflicts('ignore', ''), isEmpty);
+      },
+    );
     test('profile operations preserve BOM, raw bytes and physical blocks', () {
       const first = '\uFEFF# 配置🎬\r\nvolume=17\n[anime]\rsub-scale=1.0\n';
       const second =

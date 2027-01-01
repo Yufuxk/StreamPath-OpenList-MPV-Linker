@@ -54,6 +54,54 @@ class MpvLine {
   final String menuPath;
   final int? menuStart, menuEnd;
   final bool menuOnly;
+  String get effectiveInputSection => _inputScope(inputSection);
+
+  List<MpvMenuPart>? get menuParts =>
+      menuStart == null ? null : mpvMenuParts(menuPath);
+  bool get menuSeparator =>
+      menuOnly &&
+      (value.isEmpty || value == 'ignore') &&
+      menuParts?.last.name == '---';
+}
+
+typedef MpvMenuPart = ({String name, int start, int end});
+
+List<MpvMenuPart>? mpvMenuParts(String path) {
+  if (path.contains(RegExp(r'[\r\n]'))) return null;
+  final parts = <MpvMenuPart>[];
+  var quote = '', escape = false, start = 0;
+  for (var i = 0; i <= path.length; i++) {
+    final endOfPath = i == path.length;
+    if (endOfPath && (quote.isNotEmpty || escape)) return null;
+    if (!endOfPath) {
+      final char = path[i];
+      if (escape) {
+        escape = false;
+        continue;
+      }
+      if (char == r'\') {
+        escape = true;
+        continue;
+      }
+      if (quote.isNotEmpty) {
+        if (char == quote) quote = '';
+        continue;
+      }
+      if (char == '"' || char == "'") {
+        quote = char;
+        continue;
+      }
+      if (char == '#' || char == '\r' || char == '\n') return null;
+      if (char != '>') continue;
+    }
+    final raw = path.substring(start, i);
+    final name = raw.trim();
+    if (name.isEmpty) return null;
+    final first = start + raw.length - raw.trimLeft().length;
+    parts.add((name: name, start: first, end: first + name.length));
+    start = i + 1;
+  }
+  return parts;
 }
 
 /// 字节位置是编辑依据；界面的字符串只用于显示和输入。
@@ -90,6 +138,23 @@ class MpvDocumentSnapshot {
       lines.where((l) => l.kind == MpvLineKind.entry);
   Iterable<MpvLine> get profiles =>
       lines.where((line) => line.kind == MpvLineKind.section);
+
+  Iterable<MpvLine> inputConflicts(
+    String key,
+    String section, {
+    MpvLine? except,
+    bool includeDisabled = false,
+  }) {
+    final normalized = _normalizedInputKey(key);
+    return entries.where(
+      (line) =>
+          (line.enabled || includeDisabled) &&
+          !line.menuOnly &&
+          line.number != except?.number &&
+          line.effectiveInputSection == _inputScope(section) &&
+          _normalizedInputKey(line.key) == normalized,
+    );
+  }
 
   bool get hasBom =>
       bytes.length >= 3 &&
@@ -298,6 +363,11 @@ class MpvDocumentSnapshot {
     } else {
       entry = '$key${kind == MpvDocumentKind.input ? ' ' : '='}$value';
     }
+    if (kind == MpvDocumentKind.input &&
+        _parse(Uint8List.fromList(utf8.encode(entry)), kind).single.kind !=
+            MpvLineKind.entry) {
+      throw const MpvManagerException('singleLine');
+    }
     return [edit(position, position, utf8.encode('$prefix$entry$newline'))];
   }
 
@@ -310,6 +380,81 @@ class MpvDocumentSnapshot {
         bytes.length,
         utf8.encode('${_profilePrefix(newline)}[$name]$newline'),
       ),
+    ];
+  }
+
+  List<MpvTextEdit> setMenuBinding(MpvLine line, String? key) {
+    if (line.menuParts == null || line.menuSeparator) {
+      throw const MpvManagerException('key');
+    }
+    if (key != null) return setKey(line, key);
+    if (line.menuOnly) return [];
+    final clear = line.enabled ? line.tokenStart : line.tokenStart - 1;
+    return [
+      edit(clear, line.tokenStart + utf8.encode(line.key).length, [35]),
+    ];
+  }
+
+  List<MpvTextEdit> addMenuRow(
+    String path,
+    String command, {
+    bool bang = false,
+  }) {
+    final parts = mpvMenuParts(path);
+    if (parts == null ||
+        command.contains(RegExp(r'[\r\n]')) ||
+        _inputComment(command) != command.length ||
+        (command.trim().isEmpty && parts.last.name != '---')) {
+      throw const MpvManagerException('menuPath');
+    }
+    return _appendInputRows([
+      utf8.encode('# $command ${bang ? '#!' : '#menu:'} $path'),
+    ]);
+  }
+
+  List<MpvTextEdit> copyMenuRows(List<(MpvLine, String)> rows) =>
+      _appendInputRows([
+        for (final (line, path) in rows) _menuRowBytes(line, path),
+      ]);
+
+  List<int> _menuRowBytes(MpvLine line, String path) {
+    if (mpvMenuParts(path) == null) throw const MpvManagerException('menuPath');
+    return [
+      ...bytes.sublist(line.start, line.menuStart!),
+      ...utf8.encode(path),
+      ...bytes.sublist(line.menuEnd!, line.contentEnd),
+    ];
+  }
+
+  List<MpvTextEdit> _appendInputRows(List<List<int>> rows) {
+    final newline = _profileNewline;
+    return [
+      edit(bytes.length, bytes.length, [
+        ...utf8.encode(_profilePrefix(newline)),
+        for (final row in rows) ...[...row, ...utf8.encode(newline)],
+      ]),
+    ];
+  }
+
+  /// 菜单项在已有菜单声明位置间移动，行结束符和其他源码行保持原字节。
+  List<MpvTextEdit> reorderMenuRows(
+    List<MpvLine> order,
+    MpvLine moved,
+    String path,
+  ) {
+    final slots = [...order]..sort((a, b) => a.start.compareTo(b.start));
+    return [
+      for (var i = 0; i < slots.length; i++)
+        if (slots[i] != order[i] ||
+            (order[i] == moved && path != moved.menuPath))
+          edit(
+            slots[i].start,
+            slots[i].contentEnd,
+            _menuRowBytes(
+              order[i],
+              order[i] == moved ? path : order[i].menuPath,
+            ),
+          ),
     ];
   }
 
@@ -368,6 +513,21 @@ class MpvDocumentSnapshot {
       throw const MpvManagerException('key');
     }
   }
+}
+
+String _inputScope(String section) => section.isEmpty ? 'default' : section;
+
+String _normalizedInputKey(String key) {
+  final parts = key.split('+');
+  if (parts.length == 1 || parts.last.isEmpty) return key;
+  const namedModifiers = {'shift', 'ctrl', 'alt', 'meta'};
+  final modifiers = parts
+      .take(parts.length - 1)
+      .map((part) => part.toLowerCase())
+      .toList();
+  if (!modifiers.every(namedModifiers.contains)) return key;
+  modifiers.sort();
+  return [...modifiers, parts.last].join('+');
 }
 
 bool _same(List<int> a, List<int> b) {

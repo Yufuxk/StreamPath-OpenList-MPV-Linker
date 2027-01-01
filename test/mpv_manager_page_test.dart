@@ -232,6 +232,8 @@ void main() {
               'mpv_manager_page.dart',
               'mpv_parameter_catalog.dart',
               'mpv_profiles.dart',
+              'mpv_shortcut_editor.dart',
+              'mpv_shortcut_menu.dart',
               'mpv_option_guides.dart',
             ]
             .map(
@@ -1439,35 +1441,40 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('shortcut recording preserves Shift for function keys', (
-    tester,
-  ) async {
-    await open(tester, AppLanguage.english);
-    await tester.ensureVisible(find.text('Shortcuts'));
-    await tester.tap(find.text('Shortcuts'));
-    await pumpUntil(
-      tester,
-      () => find.text('Change key').evaluate().isNotEmpty,
-      reason: 'Input editor should load.',
-    );
-    await tester.tap(find.text('Change key'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Record shortcut'));
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.f1);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.f1);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
-    await tester.pumpAndSettle();
-    expect(find.widgetWithText(TextField, 'Shift+F1'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
-    expect(
-      File(p.join(temp.path, 'input.conf')).readAsStringSync(),
-      'a seek 2\n',
-    );
-    await tester.pumpWidget(const SizedBox());
-    await tester.pumpAndSettle();
-  });
+  testWidgets(
+    'shortcut recording preserves function and numeric keypad key names',
+    (tester) async {
+      await open(tester, AppLanguage.english);
+      await tester.ensureVisible(find.text('Shortcuts'));
+      await tester.tap(find.text('Shortcuts'));
+      await pumpUntil(
+        tester,
+        () => find.text('Change key').evaluate().isNotEmpty,
+        reason: 'Input editor should load.',
+      );
+      await tester.tap(find.text('Change key'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Record shortcut'));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.f1);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.f1);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextField, 'Shift+F1'), findsOneWidget);
+      await tester.tap(find.text('Record shortcut'));
+      await tester.sendKeyEvent(LogicalKeyboardKey.numpad6);
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextField, 'KP6'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(
+        File(p.join(temp.path, 'input.conf')).readAsStringSync(),
+        'a seek 2\n',
+      );
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+  );
 
   for (final language in AppLanguage.values) {
     testWidgets(
@@ -1647,6 +1654,183 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets(
+    'shortcut tree and source share one draft and undo menu ordering and batch removal',
+    (tester) async {
+      const one = 'a {tools} show-text "中#文" #! Tools > First #@state=auto';
+      const two = 'b future-command #menu: Tools > Second # tail';
+      const original = '\uFEFF$one\r\n$two\n#  #menu: Tools > ---\n';
+      final file = File(p.join(temp.path, 'input.conf'))
+        ..writeAsStringSync(original);
+      await open(tester, AppLanguage.english, size: const Size(1440, 1000));
+      await selectTab(tester, 'Shortcuts', find.text('Menu tree'));
+      await tester.tap(find.text('Menu tree'));
+      await tester.pumpAndSettle();
+      expect(find.text('Tools'), findsWidgets);
+      expect(find.text('Menu separator'), findsOneWidget);
+      final tree = find.byKey(const ValueKey('mpv-menu-tree'));
+      tester.widget<ReorderableListView>(tree).onReorderItem!(2, 1);
+      await pumpUntil(
+        tester,
+        () => find.text('Apply menu order').evaluate().isNotEmpty,
+        reason: 'Reordering needs a source diff preview.',
+      );
+      await tester.tap(find.text('Apply menu order'));
+      await tester.pumpAndSettle();
+      expect(file.readAsBytesSync(), utf8.encode(original));
+      await tester.ensureVisible(find.text('Source'));
+      await tester.tap(find.text('Source'));
+      await tester.pumpAndSettle();
+      final field = find.byKey(const ValueKey('mpv-input-source'));
+      var controller = tester.widget<TextField>(field).controller!;
+      expect(controller.text, '$two\r\n$one\n#  #menu: Tools > ---\n');
+      await tester.tap(find.text('Undo'));
+      await tester.pumpAndSettle();
+      expect(controller.text, original.substring(1));
+      await tester.enterText(
+        field,
+        controller.text.replaceFirst('Second', 'Renamed'),
+      );
+      await tester.pumpAndSettle();
+      controller.selection = TextSelection.collapsed(
+        offset: controller.text.indexOf('future-command'),
+      );
+      await tester.tap(find.text('Locate menu item'));
+      await tester.pumpAndSettle();
+      expect(find.text('Renamed'), findsOneWidget);
+      await tester.ensureVisible(find.byType(TextField).first);
+      await tester.enterText(find.byType(TextField).first, '');
+      await tester.pumpAndSettle();
+      final firstLeaf = find.descendant(
+        of: find.byKey(const ValueKey(('menu', 1))),
+        matching: find.byType(Checkbox),
+      );
+      await tester.ensureVisible(firstLeaf);
+      await tester.tap(firstLeaf);
+      await tester.pumpAndSettle();
+      final leaf = find.byKey(const ValueKey(('menu', 2)));
+      final select = find.descendant(of: leaf, matching: find.byType(Checkbox));
+      await tester.ensureVisible(select);
+      await tester.tap(select);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Delete selected lines'));
+      await tester.tap(find.text('Delete selected lines'));
+      final confirm = find.widgetWithText(
+        FilledButton,
+        'Delete selected lines',
+      );
+      await pumpUntil(
+        tester,
+        () => confirm.evaluate().isNotEmpty,
+        reason: 'Batch removal needs confirmation.',
+      );
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(find.text('Renamed'), findsNothing);
+      expect(find.text('First'), findsNothing);
+      await tester.ensureVisible(find.text('Undo'));
+      await tester.tap(find.text('Undo'));
+      await tester.pumpAndSettle();
+      expect(find.text('Renamed'), findsOneWidget);
+      expect(find.text('First'), findsOneWidget);
+      expect(file.readAsBytesSync(), utf8.encode(original));
+      expect(await tester.runAsync(store.history), isEmpty);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'new shortcut records without saving and previews a command before checking conflicts',
+    (tester) async {
+      const original =
+          'Shift+F1 seek 1 #menu: Navigation > A #@state=auto\r\n'
+          'Shift+F1 {other} seek 2\n#Shift+F1 seek 3\n';
+      final file = File(p.join(temp.path, 'input.conf'))
+        ..writeAsStringSync(original);
+      const localizations = AppLocalizations(AppLanguage.english);
+      final ok = localizations.text('确定');
+      final record = localizations.text('录入快捷键');
+      await open(tester, AppLanguage.english, probeFactory: _CatalogProbe.new);
+      await selectTab(
+        tester,
+        'Shortcuts',
+        find.widgetWithText(TextField, 'seek 1'),
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'seek 1'),
+        'seek 11',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add entry'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(record));
+      await tester.pumpAndSettle();
+      await controlKey(tester, LogicalKeyboardKey.keyS);
+      await tester.tap(find.text(ok).last);
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextField, 'Ctrl+s'), findsOneWidget);
+      expect(file.readAsStringSync(), original);
+      await tester.tap(find.text(record));
+      await tester.pumpAndSettle();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.f1);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(ok).last);
+      await tester.pumpAndSettle();
+      final filter = find.byKey(const ValueKey('mpv-shortcut-filter'));
+      await tester.ensureVisible(filter);
+      await tester.enterText(filter, 'seek');
+      await tester.pumpAndSettle();
+      final presets = find.byKey(const ValueKey('mpv-shortcut-presets'));
+      await tester.ensureVisible(presets);
+      await tester.tap(presets);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.text('Seek forward relative to the current position').last,
+      );
+      await tester.pumpAndSettle();
+      final command = find.byKey(const ValueKey('mpv-shortcut-command'));
+      expect(
+        tester.widget<TextField>(command).controller!.text,
+        'seek 10 relative',
+      );
+      await tester.tap(find.text(ok));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('This key is already bound in this section'),
+        findsOneWidget,
+      );
+      expect(find.text('Shift+F1 seek 11'), findsOneWidget);
+      expect(find.text('Shift+F1 seek 2'), findsNothing);
+      expect(find.text('Shift+F1 seek 3'), findsNothing);
+      await tester.tap(find.text('Keep both bindings'));
+      await tester.pumpAndSettle();
+      final added = find.widgetWithText(TextField, 'seek 10 relative');
+      expect(added, findsOneWidget);
+      await tester.ensureVisible(added);
+      final row = find.ancestor(of: added, matching: find.byType(Card)).first;
+      await tester.tap(
+        find.descendant(of: row, matching: find.byTooltip('Shortcut actions')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit command'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Seek forward relative to the current position'),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(TextField, '10'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(file.readAsStringSync(), original);
+      expect(await tester.runAsync(store.history), isEmpty);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+  );
+
   testWidgets('shader reordering is reversible within the file draft', (
     tester,
   ) async {
@@ -1719,7 +1903,7 @@ class _CatalogProbe extends MpvCapabilityProbe {
           'auto',
         ]),
       },
-      const [],
+      const ['seek', 'cycle', 'screenshot', 'playlist-next'],
       const [],
     );
   }
