@@ -39,6 +39,7 @@ dependencies:
   # ── 剪贴板：super_clipboard 深层原生支持（Win+V 剪贴板历史
   #    兼容方案：读取文本更稳健，绕过 Flutter 引擎剪贴板事件限制）──
   super_clipboard: ^0.9.1
+  super_drag_and_drop: ^0.9.1
   win32: ^5.15.0
   ffi: ^2.2.0
   image: 4.5.4

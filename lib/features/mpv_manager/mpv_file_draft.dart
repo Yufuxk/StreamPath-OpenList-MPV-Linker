@@ -14,6 +14,8 @@ class MpvFileDraft {
 
   MpvDocumentSnapshot get baseline => _baseline;
   MpvDocumentSnapshot get document => _document;
+  MpvDocumentSnapshot? get previousDocument =>
+      _undo.isEmpty ? null : _undo.last;
   bool get isDirty => _document.revision != _baseline.revision;
   bool get canUndo => _undo.isNotEmpty;
   bool get canRedo => _redo.isNotEmpty;

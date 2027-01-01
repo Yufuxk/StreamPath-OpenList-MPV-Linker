@@ -75,6 +75,8 @@ During embedded playback, press `Ctrl+Alt+M` to open the window menu. Use the mo
 
 Under **Settings → Playback settings → Player**, click **Manage MPV settings** to edit local options, profiles, keyboard shortcuts, plugin configuration, and source files, as well as to enable or disable scripts and reorder shader references. **MPV options** offers form, source, and split views with a searchable local option catalog. **Configuration tools** can locate declarations across files and manage and compare profile blocks. **Shortcuts** offers a binding list, a menu tree, and a source editor. You can record keys, preview commands, check for conflicts in the same section, and batch enable, disable, or delete bindings. Use the menu tree to move and reorder static menu items. Text edits stay in each file's draft until you choose **Save file** or press Ctrl+S. **Changes** shows diffs and lets you restore earlier versions. Saved changes take effect the next time MPV starts.
 
+On Windows, use **Local scripts** or **Shaders** to choose a file or folder, or drop items from File Explorer into the import area. Review the source, destination, and name conflicts before confirming the copy. Imported scripts start disabled, and you can choose whether to copy an associated configuration file. To use an imported shader, insert it at the desired position in the selected configuration and Profile, then save the file.
+
 ## Installation & Software Updates
 
 The installed version uses `%LOCALAPPDATA%\Programs\StreamPath` as its default installation directory. It is available only to the current Windows user and does not require administrator privileges. You can change the installation directory or create a desktop shortcut. Uninstalling does not delete user data.

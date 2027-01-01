@@ -21,6 +21,7 @@ import 'package:streampath/presentation/theme/app_theme.dart';
 import 'package:streampath/presentation/widgets/film_segmented_control.dart';
 import 'package:streampath/presentation/widgets/section_switcher.dart';
 import 'package:streampath/presentation/widgets/sp_dialog.dart';
+import 'package:streampath/presentation/widgets/sp_menu.dart';
 
 import 'helpers/pump_until.dart';
 
@@ -525,16 +526,17 @@ void main() {
                         .byKey(const ValueKey('mpv-parameter-workspace'))
                         .evaluate()
                         .isNotEmpty
-                  : !['快捷键', '本地插件', '着色器'].contains(label) ||
+                  : label == '本地插件'
+                  ? find
+                        .widgetWithText(OutlinedButton, l10n.text('配置'))
+                        .evaluate()
+                        .isNotEmpty
+                  : !['快捷键', '着色器'].contains(label) ||
                         find
                             .text(
                               p.join(
                                 temp.path,
-                                label == '快捷键'
-                                    ? 'input.conf'
-                                    : label == '本地插件'
-                                    ? 'test.conf'
-                                    : 'mpv.conf',
+                                label == '快捷键' ? 'input.conf' : 'mpv.conf',
                               ),
                             )
                             .evaluate()
@@ -1586,10 +1588,16 @@ void main() {
         () => find.text('Add entry').evaluate().isNotEmpty,
         reason: 'The long configuration should load.',
       );
-      final page = tester
-          .widget<ListView>(find.byType(ListView).first)
-          .controller!;
-      final viewport = tester.getRect(find.byType(ListView).first);
+      final scrollList = tab == 'Local scripts'
+          ? find
+                .descendant(
+                  of: find.byKey(const Key('mpv-script-config-scroll')),
+                  matching: find.byType(ListView),
+                )
+                .first
+          : find.byType(ListView).first;
+      final page = tester.widget<ListView>(scrollList).controller!;
+      final viewport = tester.getRect(scrollList);
       var inspected = 0;
       for (final offset in [1600.0, 3200.0, 4800.0, 2400.0, 800.0]) {
         page.jumpTo(offset);
@@ -1866,6 +1874,201 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
   });
+
+  testWidgets('the second of thirty scripts opens its own configuration', (
+    tester,
+  ) async {
+    final files = [...installation.files];
+    final scripts = <MpvLocalScript>[];
+    for (var index = 0; index < 30; index++) {
+      final source = File(p.join(temp.path, 'script_$index.lua'))
+        ..writeAsStringSync('return $index');
+      final settings = File(p.join(temp.path, 'script_$index.conf'))
+        ..writeAsStringSync('value=setting_$index\n');
+      scripts.add(
+        MpvLocalScript(source.path, source.path, true, false, settings.path),
+      );
+      files.add(
+        MpvManagedFile(
+          settings.path,
+          MpvDocumentKind.scriptOptions,
+          'script-opts',
+        ),
+      );
+    }
+    installation = MpvInstallationContext(
+      installation.executable,
+      installation.roots,
+      files,
+      scripts,
+      installation.shaders,
+      false,
+      [],
+    );
+    await open(tester, AppLanguage.english);
+    final second = find.byKey(ValueKey(scripts[1].path));
+    await selectTab(tester, 'Local scripts', second);
+    await tester.ensureVisible(second);
+    await tester.tap(second);
+    final field = find.widgetWithText(TextField, 'setting_1');
+    await pumpUntil(
+      tester,
+      () => field.evaluate().isNotEmpty,
+      reason: 'The second script has its own configuration.',
+    );
+    await tester.ensureVisible(field);
+    await tester.enterText(field, 'draft_second');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    final first = find.byKey(ValueKey(scripts.first.path));
+    tester.widget<ListView>(find.byType(ListView).first).controller!.jumpTo(0);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(first);
+    await tester.tap(first);
+    await pumpUntil(
+      tester,
+      () => find.widgetWithText(TextField, 'setting_0').evaluate().isNotEmpty,
+      reason: 'Selection loads the first file.',
+    );
+    expect(find.widgetWithText(TextField, 'draft_second'), findsNothing);
+    await tester.ensureVisible(second);
+    await tester.tap(second);
+    await pumpUntil(
+      tester,
+      () =>
+          find.widgetWithText(TextField, 'draft_second').evaluate().isNotEmpty,
+      reason: 'The unsaved second-script draft survives switching.',
+    );
+    expect(
+      File(scripts[1].configPath!).readAsStringSync(),
+      'value=setting_1\n',
+    );
+    expect(
+      File(scripts.first.configPath!).readAsStringSync(),
+      'value=setting_0\n',
+    );
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('script details can locate an explicit load without a rename', (
+    tester,
+  ) async {
+    final file = installation.files.first;
+    final script = installation.scripts.single;
+    File(
+      file.path,
+    ).writeAsStringSync('[anime]\r\nscript=${script.path}\nvolume=10\n');
+    installation = MpvInstallationContext(
+      installation.executable,
+      installation.roots,
+      installation.files,
+      [
+        MpvLocalScript(
+          script.path,
+          script.source,
+          true,
+          true,
+          script.configPath,
+          loads: [
+            (file: file.path, line: 2, key: 'script', value: script.path),
+          ],
+        ),
+      ],
+      installation.shaders,
+      false,
+      [],
+    );
+    await open(tester, AppLanguage.english);
+    final load = find.text('mpv.conf · Line 2');
+    await selectTab(tester, 'Local scripts', load);
+    expect(find.text('Disable script'), findsNothing);
+    await tester.tap(load);
+    await pumpUntil(
+      tester,
+      () => find.widgetWithText(TextField, script.path).evaluate().isNotEmpty,
+      reason: 'The explicitly loaded declaration is selected in its Profile.',
+    );
+    expect(File(script.path).existsSync(), isTrue);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+    'inserting and removing a shader preserves the selected chain bytes',
+    (tester) async {
+      final file = File(installation.files.first.path);
+      final selected = 'A.glsl${Platform.isWindows ? ';' : ':'}C.glsl';
+      final original =
+          'glsl-shader=global.glsl # keep\r\n[anime]\n'
+          'glsl-shaders=$selected # target\r\n[anime]\n'
+          'glsl-shaders=other.glsl # duplicate profile';
+      file.writeAsStringSync(original);
+      final shader = File(p.join(temp.path, 'B;#测试.glsl'))
+        ..writeAsStringSync('//!HOOK MAIN');
+      installation = MpvInstallationContext(
+        installation.executable,
+        installation.roots,
+        installation.files,
+        installation.scripts,
+        [shader.path],
+        false,
+        [],
+      );
+      await open(tester, AppLanguage.english);
+      await selectTab(tester, 'Shaders', find.text('Global settings'));
+      final scope = find.text('Global settings').first;
+      await tester.ensureVisible(scope);
+      await tester.tap(scope);
+      await tester.pumpAndSettle();
+      final firstAnime = find.text('[anime] · 2').last;
+      await tester.tap(firstAnime);
+      await tester.pumpAndSettle();
+      final add = find.text('Insert local shader');
+      await tester.ensureVisible(add);
+      await tester.tap(add);
+      await tester.pumpAndSettle();
+      final dialog = find.byType(SPDialog);
+      final assetField = find.descendant(
+        of: dialog,
+        matching: find.byType(SPDropdownButtonFormField<String>),
+      );
+      await tester.tap(assetField);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip(shader.path).last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('End of chain'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Before item 2 · C.glsl').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Insert'));
+      await tester.pumpAndSettle();
+      final token = escapeMpvPathToken(shader.path);
+      final shaderRow = find.widgetWithText(ListTile, token);
+      expect(shaderRow, findsOneWidget);
+      final chain = find.byType(ReorderableListView);
+      final found = find.descendant(of: chain, matching: find.byType(ListTile));
+      expect(
+        tester
+            .widgetList<ListTile>(found)
+            .map((tile) => (tile.title as Text).data),
+        ['A.glsl', token, 'C.glsl'],
+      );
+      expect(file.readAsStringSync(), original);
+      final remove = find.descendant(
+        of: shaderRow,
+        matching: find.text('Remove reference'),
+      );
+      await tester.ensureVisible(remove);
+      await tester.tap(remove);
+      await tester.pumpAndSettle();
+      expect(find.text('Unsaved changes'), findsNothing);
+      expect(file.readAsStringSync(), original);
+      expect(shader.existsSync(), isTrue);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+  );
 }
 
 class _RecordingStore extends MpvFileStore {

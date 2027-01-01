@@ -1,6 +1,7 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
+#include <ole2.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -29,6 +30,14 @@ struct SingleInstance {
     }
     if (mutex) CloseHandle(mutex);
     if (activation) CloseHandle(activation);
+  }
+};
+
+struct OleScope {
+  HRESULT result = ::OleInitialize(nullptr);
+
+  ~OleScope() {
+    if (SUCCEEDED(result)) ::OleUninitialize();
   }
 };
 
@@ -75,9 +84,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     return EXIT_SUCCESS;
   }
 
-  // Initialize COM, so that it is available for use in the library and/or
-  // plugins.
-  ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  OleScope ole;
+  if (FAILED(ole.result)) {
+    std::fprintf(stderr, "OLE initialization failed: 0x%08lx\n", ole.result);
+    return EXIT_FAILURE;
+  }
 
   // 须在创建 Flutter 引擎之前调用。
   InstallStableFramePacing();
@@ -117,6 +128,5 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     }
   }
 
-  ::CoUninitialize();
   return exit_code;
 }

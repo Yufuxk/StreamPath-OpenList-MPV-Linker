@@ -33,13 +33,17 @@ class MpvLocalScript {
     this.explicit,
     this.configPath, {
     this.schema,
+    this.loads = const [],
   });
   final String path;
   final String? source, configPath;
   final bool automatic, explicit;
   final MpvScriptSchema? schema;
+  final List<MpvScriptLoad> loads;
   bool get disabled => path.toLowerCase().endsWith('.disable');
 }
+
+typedef MpvScriptLoad = ({String? file, int? line, String key, String value});
 
 class MpvInstallationContext {
   const MpvInstallationContext(
@@ -300,59 +304,27 @@ MpvInstallationContext _discover(
   }
   final files = <MpvManagedFile>[];
   final visited = <String>{};
-  final explicit = <String>{}, shaders = <String>{};
-  String? expand(String value) {
-    if (value.isEmpty || value.contains('://') || value.contains('\n')) {
-      return null;
-    }
-    if (value.startsWith('~~/')) {
-      final rest = value.substring(3);
-      for (final root in roots) {
-        final candidate = p.join(root, rest);
-        if (FileSystemEntity.typeSync(candidate) !=
-            FileSystemEntityType.notFound) {
-          return p.normalize(candidate);
-        }
-      }
-      return p.normalize(p.join(roots.first, rest));
-    }
-    if (value.startsWith('~~home/')) {
-      return p.normalize(p.join(roots.first, value.substring(7)));
-    }
-    if (value.startsWith('~~exe_dir/')) {
-      return p.normalize(p.join(exeDir, value.substring(10)));
-    }
-    if (value.startsWith('~/')) {
-      return p.normalize(
-        p.join(
-          environment['USERPROFILE'] ?? environment['HOME']!,
-          value.substring(2),
-        ),
-      );
-    }
-    return p.normalize(p.absolute(value));
-  }
+  final explicit = <String, List<MpvScriptLoad>>{};
+  final explicitPaths = <String, String>{};
+  final shaders = <String>{};
+  String? expand(String value) => resolveMpvPath(value, roots, executable);
 
-  void reference(String key, String value) {
-    if (key == 'script' || key == 'scripts' || key == 'scripts-append') {
-      for (final item
-          in key == 'script' || key.endsWith('-append')
-              ? [value]
-              : splitMpvPaths(value)) {
-        final path = expand(item);
-        if (path != null) explicit.add(path);
-      }
+  void reference(String key, String value, {String? file, int? line}) {
+    for (final item in mpvScriptPaths(key, value)) {
+      final path = expand(item);
+      if (path == null) continue;
+      final canonical = p.canonicalize(path);
+      explicitPaths[canonical] = path;
+      (explicit[canonical] ??= []).add((
+        file: file,
+        line: line,
+        key: key,
+        value: value,
+      ));
     }
-    if (key == 'glsl-shader' ||
-        key == 'glsl-shaders' ||
-        key == 'glsl-shaders-append') {
-      for (final item
-          in key == 'glsl-shader' || key.endsWith('-append')
-              ? [value]
-              : splitMpvPaths(value)) {
-        final path = expand(item);
-        if (path != null) shaders.add(path);
-      }
+    for (final item in mpvShaderPaths(key, value)) {
+      final path = expand(item);
+      if (path != null) shaders.add(path);
     }
   }
 
@@ -386,7 +358,7 @@ MpvInstallationContext _discover(
       kind,
     );
     for (final line in document.entries.where((l) => l.enabled)) {
-      reference(line.key, line.value);
+      reference(line.key, line.value, file: canonical, line: line.number);
       if (line.scope.isEmpty || line.scope == 'default') {
         if (line.key == 'load-scripts') autoScripts = line.value != 'no';
         if (line.key == 'no-load-scripts') autoScripts = false;
@@ -461,13 +433,15 @@ MpvInstallationContext _discover(
           in shaderDir
               .listSync(recursive: true, followLinks: false)
               .whereType<File>()
-              .where((f) => f.path.endsWith('.glsl'))) {
+              .where((f) => f.path.toLowerCase().endsWith('.glsl'))) {
         shaders.add(file.path);
       }
     }
   }
-  for (final path in explicit) {
-    scripts.putIfAbsent(path, () => false);
+  for (final path in explicitPaths.values) {
+    if (!scripts.keys.any((existing) => p.equals(existing, path))) {
+      scripts[path] = false;
+    }
   }
   final scriptList = <MpvLocalScript>[];
   for (final entry in scripts.entries) {
@@ -522,15 +496,23 @@ MpvInstallationContext _discover(
         path,
         source,
         entry.value,
-        explicit.any((e) => p.equals(e, path)),
+        explicit.containsKey(p.canonicalize(path)),
         conf,
         schema: schema,
+        loads: explicit[p.canonicalize(path)] ?? const [],
       ),
     );
   }
   if (disabled || !(autoScriptsOverride ?? autoScripts)) {
     diagnostics.add('noAutoScripts');
   }
+  scriptList.sort((first, second) {
+    final byName = p
+        .basename(first.path)
+        .toLowerCase()
+        .compareTo(p.basename(second.path).toLowerCase());
+    return byName == 0 ? first.path.compareTo(second.path) : byName;
+  });
   return MpvInstallationContext(
     executable,
     roots,
@@ -542,13 +524,71 @@ MpvInstallationContext _discover(
   );
 }
 
+String? resolveMpvPath(String value, List<String> roots, String executable) {
+  final environment = Platform.environment;
+  final exeDir = p.dirname(executable);
+  if (value.isEmpty || value.contains('://') || value.contains('\n')) {
+    return null;
+  }
+  if (value.startsWith('~~/')) {
+    final rest = value.substring(3);
+    for (final root in roots) {
+      final candidate = p.join(root, rest);
+      if (FileSystemEntity.typeSync(candidate) !=
+          FileSystemEntityType.notFound) {
+        return p.normalize(candidate);
+      }
+    }
+    return p.normalize(p.join(roots.first, rest));
+  }
+  if (value.startsWith('~~home/')) {
+    return p.normalize(p.join(roots.first, value.substring(7)));
+  }
+  if (value.startsWith('~~exe_dir/')) {
+    return p.normalize(p.join(exeDir, value.substring(10)));
+  }
+  if (value.startsWith('~/')) {
+    return p.normalize(
+      p.join(
+        environment['USERPROFILE'] ?? environment['HOME']!,
+        value.substring(2),
+      ),
+    );
+  }
+  return p.normalize(p.absolute(value));
+}
+
+List<String> mpvScriptPaths(String key, String value) => switch (key) {
+  'script' || 'scripts-append' => [value],
+  'scripts' ||
+  'scripts-set' ||
+  'scripts-add' ||
+  'scripts-pre' => splitMpvPaths(value),
+  _ => const [],
+};
+
+const mpvSingleShaderOptions = {'glsl-shader', 'glsl-shaders-append'};
+const mpvShaderListOptions = {
+  'glsl-shaders',
+  'glsl-shaders-set',
+  'glsl-shaders-add',
+  'glsl-shaders-pre',
+};
+
+List<String> mpvShaderPaths(String key, String value) {
+  if (mpvSingleShaderOptions.contains(key)) return [value];
+  if (mpvShaderListOptions.contains(key)) return splitMpvPaths(value);
+  return const [];
+}
+
+final mpvPathSeparator = Platform.isWindows ? ';' : ':';
+
 List<String> splitMpvPathTokens(String value) {
   if (value.isEmpty) return [];
-  final separator = Platform.isWindows ? ';' : ':';
   final result = <String>[];
   var start = 0;
   for (var i = 0; i < value.length; i++) {
-    if (value[i] == separator && (i == 0 || value[i - 1] != r'\')) {
+    if (value[i] == mpvPathSeparator && (i == 0 || value[i - 1] != r'\')) {
       result.add(value.substring(start, i));
       start = i + 1;
     }
@@ -614,11 +654,25 @@ String? scriptOptionsIdentifier(String source, String defaultName) {
   return null;
 }
 
-List<String> splitMpvPaths(String value) => splitMpvPathTokens(value)
-    .map(
-      (part) => part.replaceAll(
-        Platform.isWindows ? r'\;' : r'\:',
-        Platform.isWindows ? ';' : ':',
-      ),
-    )
-    .toList();
+List<String> splitMpvPaths(String value) =>
+    splitMpvPathTokens(value).map(unescapeMpvPathToken).toList();
+
+String unescapeMpvPathToken(String token) =>
+    token.replaceAll('\\$mpvPathSeparator', mpvPathSeparator);
+
+String escapeMpvPathToken(String path) =>
+    path.replaceAll(mpvPathSeparator, '\\$mpvPathSeparator');
+
+Future<Map<String, (String?, bool)>> inspectMpvPaths(
+  List<String> paths,
+  List<String> roots,
+  String executable,
+) => Isolate.run(() {
+  return {
+    for (final path in paths)
+      path: switch (resolveMpvPath(path, roots, executable)) {
+        final String resolved => (resolved, File(resolved).existsSync()),
+        null => (null, false),
+      },
+  };
+});

@@ -312,7 +312,9 @@ std::wstring Utf16FromUtf8(const std::string& value) {
   return converted;
 }
 
-HRESULT PickPath(HWND owner, const std::wstring& title, bool image, bool archive,
+enum class PickerKind { kDirectory, kImage, kArchive, kMpvScript, kMpvShader };
+
+HRESULT PickPath(HWND owner, const std::wstring& title, PickerKind kind,
                  std::string* selected_path) {
   Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
   HRESULT result = ::CoCreateInstance(CLSID_FileOpenDialog, nullptr,
@@ -328,17 +330,31 @@ HRESULT PickPath(HWND owner, const std::wstring& title, bool image, bool archive
     return result;
   }
   result = dialog->SetOptions(options | FOS_FORCEFILESYSTEM |
-                              FOS_PATHMUSTEXIST | (image || archive ? FOS_FILEMUSTEXIST : FOS_PICKFOLDERS));
+                              FOS_PATHMUSTEXIST |
+                              (kind == PickerKind::kDirectory
+                                   ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST));
   if (FAILED(result)) {
     return result;
   }
-  if (image) {
-    const COMDLG_FILTERSPEC filters[] = {{L"JPG / PNG / WebP / BMP", L"*.jpg;*.jpeg;*.png;*.webp;*.bmp"}};
-    result = dialog->SetFileTypes(1, filters);
-    if (FAILED(result)) return result;
-  } else if (archive) {
-    const COMDLG_FILTERSPEC filters[] = {{L"ZIP", L"*.zip"}};
-    result = dialog->SetFileTypes(1, filters);
+  COMDLG_FILTERSPEC filter{};
+  switch (kind) {
+    case PickerKind::kDirectory:
+      break;
+    case PickerKind::kImage:
+      filter = {L"JPG / PNG / WebP / BMP", L"*.jpg;*.jpeg;*.png;*.webp;*.bmp"};
+      break;
+    case PickerKind::kArchive:
+      filter = {L"ZIP", L"*.zip"};
+      break;
+    case PickerKind::kMpvScript:
+      filter = {L"MPV scripts", L"*.lua;*.js;*.lua.disable;*.js.disable"};
+      break;
+    case PickerKind::kMpvShader:
+      filter = {L"MPV shaders", L"*.glsl"};
+      break;
+  }
+  if (filter.pszSpec != nullptr) {
+    result = dialog->SetFileTypes(1, &filter);
     if (FAILED(result)) return result;
   }
   if (!title.empty()) {
@@ -419,7 +435,19 @@ bool FlutterWindow::OnCreate() {
           &flutter::StandardMethodCodec::GetInstance());
   folder_picker_channel_->SetMethodCallHandler(
       [this](const auto& call, auto result) {
-        if (call.method_name() != "pickDirectory" && call.method_name() != "pickImage" && call.method_name() != "pickArchive") {
+        const auto& method = call.method_name();
+        PickerKind kind;
+        if (method == "pickDirectory") {
+          kind = PickerKind::kDirectory;
+        } else if (method == "pickImage") {
+          kind = PickerKind::kImage;
+        } else if (method == "pickArchive") {
+          kind = PickerKind::kArchive;
+        } else if (method == "pickMpvScript") {
+          kind = PickerKind::kMpvScript;
+        } else if (method == "pickMpvShader") {
+          kind = PickerKind::kMpvShader;
+        } else {
           result->NotImplemented();
           return;
         }
@@ -437,7 +465,7 @@ bool FlutterWindow::OnCreate() {
         }
         std::string selected_path;
         const HRESULT picker_result =
-            PickPath(GetHandle(), Utf16FromUtf8(title), call.method_name() == "pickImage", call.method_name() == "pickArchive", &selected_path);
+            PickPath(GetHandle(), Utf16FromUtf8(title), kind, &selected_path);
         if (picker_result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
           result->Success();
           return;

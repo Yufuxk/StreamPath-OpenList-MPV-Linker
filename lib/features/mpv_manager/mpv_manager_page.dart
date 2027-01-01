@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import '../../presentation/theme/app_theme.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
+import 'package:super_drag_and_drop/super_drag_and_drop.dart';
 
 import '../../core/errors/app_exception.dart';
 import '../../core/utils/window_exit_guard.dart';
@@ -40,12 +42,15 @@ import 'mpv_file_draft.dart';
 import 'mpv_file_store.dart';
 import 'mpv_installation.dart';
 import 'mpv_option_guides.dart';
+import 'mpv_resource_import.dart';
 import 'mpv_script_schema.dart';
 import 'mpv_text_diff.dart';
 
 part 'mpv_parameter_editor.dart';
 part 'mpv_parameter_catalog.dart';
 part 'mpv_profiles.dart';
+part 'mpv_import_ui.dart';
+part 'mpv_resources.dart';
 part 'mpv_shortcut_editor.dart';
 part 'mpv_shortcut_menu.dart';
 
@@ -96,6 +101,10 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   StreamSubscription<FileSystemEvent>? _watch;
   Timer? _watchDebounce;
   final _search = TextEditingController();
+  final _scriptSearch = TextEditingController();
+  final _scriptListScroll = ScrollController();
+  final _scriptDetailsAnchor = GlobalKey();
+  final _scriptConfigAnchor = GlobalKey();
   final _searchFocus = FocusNode();
   String? _error, _probeError, _browseRoot;
   bool _loading = true, _busy = false, _external = false;
@@ -106,6 +115,14 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     confirm: _confirmExit,
   );
   String? _lastParameterFile, _lastShortcutFile;
+  String? _scriptPath;
+  String? _scriptRevealPath;
+  bool _independentScriptOptions = false;
+  bool? _scriptLoadFilter, _scriptDisabledFilter;
+  MpvScriptLoad? _pendingScriptLoad;
+  String? _selectedShaderPath;
+  (String, String, int, int)? _shaderLookupKey;
+  Future<Map<String, (String?, bool)>>? _shaderLookup;
   _ParameterMode _parameterMode = _ParameterMode.form;
   bool _parameterLocationCollapsed = false;
   int _generation = 0, _block = 0;
@@ -132,6 +149,8 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     unawaited(_detailProbe?.close());
     _watchDebounce?.cancel();
     _search.dispose();
+    _scriptSearch.dispose();
+    _scriptListScroll.dispose();
     _searchFocus.dispose();
     for (final view in _parameters.values) {
       view.dispose();
@@ -190,6 +209,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
           script.explicit,
           config,
           schema: script.schema,
+          loads: script.loads,
         );
       }).toList();
       installation = MpvInstallationContext(
@@ -268,11 +288,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
               .where((f) => f.kind == MpvDocumentKind.input)
               .toList() ??
           [],
-    _Tab.scripts =>
-      _installation?.files
-              .where((f) => f.kind == MpvDocumentKind.scriptOptions)
-              .toList() ??
-          [],
+    _Tab.scripts => _scriptOptionFiles,
     _Tab.shaders =>
       _installation?.files
               .where((f) => f.kind == MpvDocumentKind.options)
@@ -413,6 +429,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       'singleLine' || 'commandComment' || 'key' => '输入格式无效，请检查参数名、命令和换行。',
       'destinationExists' => '目标文件已存在，未覆盖任何文件。',
       'scriptLink' => '链接脚本请在加载声明中管理，不能直接重命名。',
+      'scriptReferenced' => '该脚本有显式加载声明，请先处理相关配置。',
       'archiveFailed' => '文件已写入，但历史归档失败；请检查同目录的恢复文件。',
       'historyReadFailed' => '文件已写入，但无法刷新更改记录。',
       'globalProfile' => '[default] 用于恢复全局设置。',
@@ -734,6 +751,12 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       _document = null;
       _search.clear();
     });
+    final scriptLoad = _pendingScriptLoad;
+    _pendingScriptLoad = null;
+    if (tab == _Tab.options && scriptLoad != null) {
+      unawaited(_perform(() => _openScriptLoad(scriptLoad)));
+      return;
+    }
     final files = _tabFiles;
     if (files.isNotEmpty) {
       final file = tab == _Tab.options || tab == _Tab.input
@@ -898,10 +921,13 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   Widget _body() {
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_error != null) return Center(child: AppText(_error!));
-    if (_tabFiles.isNotEmpty && _document == null) {
+    if (_contentTab != _Tab.scripts &&
+        _tabFiles.isNotEmpty &&
+        _document == null) {
       return const SizedBox.expand();
     }
     if (_contentTab == _Tab.options) return _parameterWorkspace();
+    if (_contentTab == _Tab.scripts) return _scriptWorkspace();
     if (_contentTab == _Tab.input && _activeDraft != null) {
       final draft = _activeDraft!;
       final view = _parameterView(draft)!;
@@ -1727,7 +1753,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     _Tab.overview => _overview(),
     _Tab.options => [],
     _Tab.input => _editor(),
-    _Tab.scripts => _scripts(),
+    _Tab.scripts => [],
     _Tab.shaders => _shaders(),
     _Tab.history => _historyWidgets(),
   };
@@ -2610,82 +2636,17 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     }
   }
 
-  List<Widget> _scripts() => [
-    _description('自动加载脚本可启停；显式加载请编辑对应声明。自定义加载器的动态内容通过源码管理。'),
-    if (_installation!.diagnostics.contains('noAutoScripts'))
-      const AppText('此目录当前未自动加载脚本，文件启停不会覆盖全局设置。'),
-    const SizedBox(height: 12),
-    for (final script in _installation!.scripts)
-      _resourceCard(
-        title: script.source == null
-            ? context.l10n.format('{path}（尚不存在）', {
-                'path': p.basename(script.path),
-              })
-            : p.basename(script.path),
-        path:
-            '${script.path}\n${context.l10n.text(script.explicit ? '存在显式加载声明，请在 MPV 参数中管理。' : '自动加载目录')}',
-        leading: Switch(
-          value: !script.disabled,
-          onChanged: _busy || !script.automatic || script.explicit
-              ? null
-              : (enabled) => _perform(() async {
-                  final source = script.source;
-                  if (source != null) {
-                    final disk = await widget.store.load(
-                      source,
-                      MpvDocumentKind.source,
-                    );
-                    _requireCleanDraft(disk.path);
-                  }
-                  await widget.store.renameScript(script.path, enabled);
-                  await _scan();
-                }),
-        ),
-        actions: [
-          if (script.source != null)
-            SPButton(
-              onPressed: () => _source(script.source!, MpvDocumentKind.source),
-              icon: const Icon(SPIcons.document, size: 16),
-              label: const AppText('源码'),
-            ),
-          if (script.configPath != null)
-            SPButton(
-              onPressed: () async {
-                _select(_Tab.scripts);
-                await _perform(
-                  () => _open(
-                    MpvManagedFile(
-                      script.configPath!,
-                      MpvDocumentKind.scriptOptions,
-                      'script-opts',
-                    ),
-                  ),
-                );
-              },
-              label: const AppText('配置'),
-            ),
-          SPButton(
-            onPressed: () => _associate(script),
-            label: const AppText('关联配置'),
-          ),
-        ],
-      ),
-    const Divider(height: 32),
-    AppText('脚本配置', style: Theme.of(context).textTheme.titleMedium),
-    _description('按脚本自身规则读取键和值，未知参数保持文本编辑。'),
-    const SizedBox(height: 12),
-    ..._editor(),
-  ];
-
   Widget _resourceCard({
     required String title,
     required String path,
     Widget? leading,
+    bool selected = false,
     required List<Widget> actions,
   }) => Padding(
     padding: const EdgeInsets.only(bottom: 12),
     child: Card(
       margin: EdgeInsets.zero,
+      color: selected ? Theme.of(context).colorScheme.primaryContainer : null,
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -2717,144 +2678,6 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
       ),
     ),
   );
-
-  Future<void> _associate(MpvLocalScript script) async {
-    final path = await _ask(
-      '关联配置',
-      '配置文件路径',
-      script.configPath ??
-          p.join(
-            _installation!.roots.first,
-            'script-opts',
-            '${p.basenameWithoutExtension(script.path)}.conf',
-          ),
-    );
-    if (path == null) return;
-    await _perform(() async {
-      await widget.store.associate(script.path, path);
-      await _scan();
-      await _open(
-        MpvManagedFile(path, MpvDocumentKind.scriptOptions, 'script-opts'),
-      );
-    });
-  }
-
-  MpvScriptSchema? get _currentScriptSchema {
-    final document = _document;
-    if (document?.kind != MpvDocumentKind.scriptOptions) return null;
-    for (final script in _installation!.scripts) {
-      if (script.configPath != null &&
-          p.equals(script.configPath!, document!.path)) {
-        return script.schema;
-      }
-    }
-    return null;
-  }
-
-  List<Widget> _shaders() {
-    final doc = _document;
-    final lines =
-        doc?.entries
-            .where(
-              (l) =>
-                  l.block == _block &&
-                  [
-                    'glsl-shader',
-                    'glsl-shaders',
-                    'glsl-shaders-append',
-                  ].contains(l.key),
-            )
-            .toList() ??
-        [];
-    return [
-      _description('启停和排序只修改所选声明中的引用，着色器文件保留原名。'),
-      ..._fileControls(),
-      if (doc != null)
-        for (final line in lines) ...[
-          _entry(doc, line),
-          if (line.key == 'glsl-shaders' && line.enabled)
-            _shaderOrder(doc, line),
-        ],
-      const Divider(height: 32),
-      AppText('本地着色器文件', style: Theme.of(context).textTheme.titleMedium),
-      const SizedBox(height: 12),
-      for (final shader in _installation!.shaders)
-        _resourceCard(
-          title: p.basename(shader),
-          path: shader,
-          actions: [
-            SPButton(
-              onPressed: () => _source(shader, MpvDocumentKind.source),
-              icon: const Icon(SPIcons.document, size: 16),
-              label: const AppText('源码'),
-            ),
-            SPButton(
-              onPressed: doc == null || doc.text == null || _busy || _external
-                  ? null
-                  : () => _perform(
-                      () => _stage(
-                        doc,
-                        doc.addEntry('glsl-shader', shader, block: _block),
-                      ),
-                    ),
-              label: const AppText('加入当前作用域'),
-            ),
-          ],
-        ),
-    ];
-  }
-
-  Widget _shaderOrder(MpvDocumentSnapshot doc, MpvLine line) {
-    final paths = splitMpvPathTokens(line.value);
-    return ReorderableListView.builder(
-      key: ValueKey('${doc.revision}-${line.start}-order'),
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      buildDefaultDragHandles: false,
-      proxyDecorator: spReorderProxy,
-      itemCount: paths.length,
-      onReorderItem: (oldIndex, newIndex) {
-        if (_busy || _external) return;
-        paths.insert(newIndex, paths.removeAt(oldIndex));
-        unawaited(
-          _perform(
-            () => _stage(
-              doc,
-              doc.setValue(line, paths.join(Platform.isWindows ? ';' : ':')),
-            ),
-          ),
-        );
-      },
-      itemBuilder: (context, index) => ListTile(
-        key: ValueKey('$index-${paths[index]}'),
-        leading: SPReorderHandle(
-          index: index,
-          tooltip: context.l10n.text('调整顺序'),
-          enabled: !_busy && !_external,
-        ),
-        title: Text(paths[index]),
-        trailing: SPButton(
-          onPressed: _busy || _external
-              ? null
-              : () {
-                  paths.removeAt(index);
-                  unawaited(
-                    _perform(
-                      () => _stage(
-                        doc,
-                        doc.setValue(
-                          line,
-                          paths.join(Platform.isWindows ? ';' : ':'),
-                        ),
-                      ),
-                    ),
-                  );
-                },
-          label: const AppText('移除引用'),
-        ),
-      ),
-    );
-  }
 
   List<Widget> _historyWidgets() => [
     _description('恢复会核对当前内容；外部修改过的文件不会被旧备份覆盖。'),

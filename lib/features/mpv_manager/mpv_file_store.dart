@@ -140,7 +140,11 @@ class MpvFileStore {
         if (type == FileSystemEntityType.link) {
           throw const MpvManagerException('scriptLink');
         }
-        if (type == FileSystemEntityType.directory) {
+        if (Platform.isWindows &&
+            (type == FileSystemEntityType.directory ||
+                type == FileSystemEntityType.file)) {
+          publishMpvPath(path, target);
+        } else if (type == FileSystemEntityType.directory) {
           Directory(path).renameSync(target);
         } else if (type == FileSystemEntityType.file) {
           File(path).renameSync(target);
@@ -182,6 +186,33 @@ class MpvFileStore {
     );
     _tail = result.then<void>((_) {}, onError: (Object _, StackTrace stack) {});
     return result;
+  }
+}
+
+/// 发布已准备好的资源，Windows 原生移动拒绝覆盖现有目标。
+void publishMpvPath(String source, String target) {
+  if (!Platform.isWindows) throw const MpvManagerException('windowsOnly');
+  final kernel = DynamicLibrary.open('kernel32.dll');
+  final move = kernel.lookupFunction<_MoveNative, _MoveDart>('MoveFileExW');
+  final lastError = kernel.lookupFunction<_LastErrorNative, _LastErrorDart>(
+    'GetLastError',
+  );
+  final from = source.toNativeUtf16(), to = target.toNativeUtf16();
+  try {
+    if (move(from, to, 0) != 0) return;
+    final error = lastError();
+    if (FileSystemEntity.typeSync(target, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      throw const MpvManagerException('destinationExists');
+    }
+    throw FileSystemException(
+      'Could not publish MPV resource',
+      target,
+      OSError('MoveFileExW', error),
+    );
+  } finally {
+    calloc.free(from);
+    calloc.free(to);
   }
 }
 

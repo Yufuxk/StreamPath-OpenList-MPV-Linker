@@ -31,4 +31,34 @@ void main() {
 
     expect(await WindowsFolderPicker.pickDirectory(title: '选择本地文件夹'), isNull);
   });
+
+  test('MPV 文件选择器使用独立筛选且保留现有文件通道', () async {
+    final methods = <String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          methods.add(call.method);
+          expect(call.arguments, {'title': '选择本地资源'});
+          return switch (call.method) {
+            'pickMpvScript' => r'D:\配置\测试.lua',
+            _ => null,
+          };
+        });
+    const title = '选择本地资源';
+    expect(
+      await WindowsFolderPicker.pickMpvResource(title: title, shader: false),
+      r'D:\配置\测试.lua',
+    );
+    expect(
+      await WindowsFolderPicker.pickMpvResource(title: title, shader: true),
+      isNull,
+    );
+    expect(await WindowsFolderPicker.pickImage(title: title), isNull);
+    expect(await WindowsFolderPicker.pickArchive(title: title), isNull);
+    expect(methods, [
+      'pickMpvScript',
+      'pickMpvShader',
+      'pickImage',
+      'pickArchive',
+    ]);
+  });
 }
