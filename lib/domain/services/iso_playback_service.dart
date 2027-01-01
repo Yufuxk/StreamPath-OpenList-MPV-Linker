@@ -14,6 +14,7 @@ import '../../data/local/stream_path_config_store.dart';
 import '../../data/models/disc_title_selection_policy.dart';
 import '../../data/models/playback_media_info.dart';
 import '../../data/models/player_config.dart';
+import '../../features/mpv_manager/mpv_launch_preview.dart';
 import '../../data/models/media_source.dart';
 import '../../data/models/web_dav_file.dart';
 import '../../data/models/webdav_bdmv.dart';
@@ -420,6 +421,8 @@ class IsoPlaybackService implements IsoLibraryProgressReader {
 
   final PlayerProcessController _processController;
   final IsoPlayerConfigLoader _configLoader;
+
+  Future<PlayerConfig> loadPlayerConfig() => _configLoader();
   final IsoProcessStarter _processStarter;
   final IsoTempRootProvider _tempRootProvider;
   final IsoOwnerIdentityLoader? _ownerIdentityLoader;
@@ -518,6 +521,7 @@ class IsoPlaybackService implements IsoLibraryProgressReader {
     Stopwatch? startupClock,
     DiscStartupTrace? startupTrace,
     PlaybackMediaInfo? mediaInfo,
+    PlayerConfig? playerSnapshot,
     bool resumeFromSavedPosition = false,
   }) async {
     if (_disposed) throw AppException.process('ISO 远程播放测试模块已关闭');
@@ -545,7 +549,7 @@ class IsoPlaybackService implements IsoLibraryProgressReader {
           fileName: file.name,
         ),
       );
-      final config = await _configLoader();
+      final config = playerSnapshot ?? await _configLoader();
       if (_cancelRequested) return null;
       if (!_isMpvExecutable(config.executable)) {
         throw AppException.config('ISO 远程播放测试需要使用 MPV 播放器');
@@ -630,7 +634,10 @@ class IsoPlaybackService implements IsoLibraryProgressReader {
           final analysis = MainFeatureAnalyzer.analyze(
             candidates,
             navigationAmbiguous: navigationAmbiguous,
-            knownSeries: mediaInfo?.isSeries == true,
+            // 全部注入启用时，额外查询的方案分类不参与主标题分析。
+            knownSeries:
+                playerSnapshot?.argInjectionAllEnabled != true &&
+                mediaInfo?.isSeries == true,
             confirmedPlaylist: confirmed?.revision == revision
                 ? confirmed?.title.playlist
                 : null,
@@ -1251,6 +1258,7 @@ class IsoPlaybackService implements IsoLibraryProgressReader {
     DiscStartupTrace? startupTrace,
     String? precheckedMenuExecutable,
     PlaybackMediaInfo? mediaInfo,
+    PlayerConfig? playerSnapshot,
   }) async {
     if (_disposed || isBusy) {
       throw AppException.process('ISO 远程播放测试模块正在执行其他任务');
@@ -1264,7 +1272,7 @@ class IsoPlaybackService implements IsoLibraryProgressReader {
     Directory? directory;
     var registered = false;
     try {
-      final config = await _configLoader();
+      final config = playerSnapshot ?? await _configLoader();
       final cachedDisc = await webDavService.cachedDiscPath(file);
       final executable =
           file is WebDavBdmv && precheckedMenuExecutable == config.executable
@@ -1783,7 +1791,11 @@ class IsoPlaybackService implements IsoLibraryProgressReader {
     int? mpvMaxBytes,
     PlaybackMediaInfo? mediaInfo,
   }) {
-    final args = filterIsoPlayerArguments(config.argsFor(mediaInfo));
+    final startup = resolveMpvStartupArguments(config, mediaInfo);
+    final args = filterIsoPlayerArguments(
+      startup.arguments,
+      schemeLiterals: startup.schemeLiterals,
+    );
     final safeTitle = title.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), ' ').trim();
     args.addAll([
       '--resume-playback=no',

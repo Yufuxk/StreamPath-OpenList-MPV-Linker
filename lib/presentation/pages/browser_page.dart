@@ -54,6 +54,7 @@ import '../../data/models/subtitle_item.dart';
 import '../../data/models/web_dav_file.dart';
 import '../../data/models/media_entry.dart';
 import '../../data/models/playback_media_info.dart';
+import '../../data/models/player_config.dart';
 import '../../domain/services/external_player_service.dart';
 import '../../domain/services/playback_startup_trace.dart';
 import '../playback/playback_request_notice.dart';
@@ -393,6 +394,7 @@ class _IsoStreamingDialog extends StatefulWidget {
     this.precheckedMenuExecutable,
     this.cancelPreparation,
     this.mediaInfo,
+    required this.playerSnapshot,
     this.resumeFromSavedPosition = false,
   });
 
@@ -409,6 +411,7 @@ class _IsoStreamingDialog extends StatefulWidget {
   final bool cached;
   final String? menuUnavailableReason;
   final PlaybackMediaInfo? mediaInfo;
+  final PlayerConfig playerSnapshot;
   final bool resumeFromSavedPosition;
 
   @override
@@ -460,6 +463,7 @@ class _IsoStreamingDialogState extends State<_IsoStreamingDialog> {
               startupTrace: widget.startupTrace,
               precheckedMenuExecutable: widget.precheckedMenuExecutable,
               mediaInfo: widget.mediaInfo,
+              playerSnapshot: widget.playerSnapshot,
               onProgress: (progress) {
                 if (mounted) setState(() => _progress = progress);
               },
@@ -475,6 +479,7 @@ class _IsoStreamingDialogState extends State<_IsoStreamingDialog> {
               startupClock: widget.startupClock,
               startupTrace: widget.startupTrace,
               mediaInfo: widget.mediaInfo,
+              playerSnapshot: widget.playerSnapshot,
               resumeFromSavedPosition: widget.resumeFromSavedPosition,
               onProgress: (progress) {
                 if (mounted) setState(() => _progress = progress);
@@ -2601,9 +2606,12 @@ class BrowserPageState extends State<BrowserPage> {
       final discRelativePath = _localSource!.discRelativePath(devicePath);
       final subtitles = await _isoSubtitlesForPath(_source, discRelativePath);
       if (!mounted) return;
-      final mediaInfo = await context.read<AppState>().playbackMediaInfo(
+      final app = context.read<AppState>();
+      final playerSnapshot = app.configStore.current.toPlayerConfig();
+      final mediaInfo = await app.playbackMediaInfo(
         _sourceId,
         discRelativePath,
+        player: playerSnapshot,
       );
       if (!mounted) return;
       final result = await _localDiscPlaybackService.launch(
@@ -2618,6 +2626,7 @@ class BrowserPageState extends State<BrowserPage> {
             ? resumeSnapshot?.fingerprint
             : null,
         mediaInfo: mediaInfo,
+        playerSnapshot: playerSnapshot,
       );
       final normalized = normalizeLibraryPath(discRelativePath);
       final segments = normalized.isEmpty
@@ -2935,11 +2944,14 @@ class BrowserPageState extends State<BrowserPage> {
         discType = type;
         if (type == DiscType.dvd) titleOnly = true;
       }
-      // 分类注入：光盘资源与普通视频共用同一份影视库元数据；未收录或
-      // 关闭「全部注入」以外的查询失败都按无元数据处理。
-      final mediaInfo = await context.read<AppState>().playbackMediaInfo(
+      // 附加参数和自动方案共用一次分类查询。
+      final app = context.read<AppState>();
+      final playerSnapshot = await isoService.loadPlayerConfig();
+      if (!mounted) return;
+      final mediaInfo = await app.playbackMediaInfo(
         _sourceId,
         path,
+        player: playerSnapshot,
       );
       Stopwatch? startupClock;
       var remoteMenu = false;
@@ -3076,6 +3088,7 @@ class BrowserPageState extends State<BrowserPage> {
         discType: discType,
         menuUnavailableReason: titleOnly ? null : menuReason,
         mediaInfo: mediaInfo,
+        playerSnapshot: playerSnapshot,
         resumeFromSavedPosition: resumeFromSavedPosition,
       );
       final pending = _isoPreparationWindow;

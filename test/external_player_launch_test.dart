@@ -8,6 +8,7 @@ import 'package:streampath/data/local/stream_path_config_store.dart';
 import 'package:streampath/data/models/app_language.dart';
 import 'package:streampath/data/models/connection_config.dart';
 import 'package:streampath/data/models/media_entry.dart';
+import 'package:streampath/data/models/mpv_scheme.dart';
 import 'package:streampath/data/models/external_audio_track.dart';
 import 'package:streampath/data/models/playback_media_info.dart';
 import 'package:streampath/data/models/player_config.dart';
@@ -108,6 +109,7 @@ void main() {
     bool argInjectionAnimeEnabled = false,
     bool argInjectionMovieEnabled = false,
     bool argInjectionSeriesEnabled = false,
+    MpvSchemeSettings mpvSchemes = const MpvSchemeSettings.empty(),
     PlayerProcessController? processController,
     bool useDefaultWatchLaterDirectory = false,
     WebDavFontCache? fontCache,
@@ -138,6 +140,7 @@ void main() {
           argInjectionAnimeEnabled: argInjectionAnimeEnabled,
           argInjectionMovieEnabled: argInjectionMovieEnabled,
           argInjectionSeriesEnabled: argInjectionSeriesEnabled,
+          mpvSchemes: mpvSchemes,
         ),
         const ConnectionConfig(baseUrl: 'http://h/dav'),
         language: language,
@@ -296,6 +299,7 @@ void main() {
   test('显式 WebDAV 来源决定候选季 M3U 的同源凭据范围', () async {
     final (service, dir) = await makeService();
     addTearDown(() async {
+      await service.waitForExitSync('other-profile-season');
       await service.terminateSession('other-profile-season');
       if (dir.existsSync()) await dir.delete(recursive: true);
     });
@@ -580,7 +584,10 @@ void main() {
       expect(script, contains('mp.add_hook("on_load", 5'));
       expect(
         script,
-        contains('mp.set_property("file-local-options/" .. OPTION, FONT_DIR)'),
+        contains(
+          'mp.set_property("file-local-options/" .. OPTION, '
+          'video_source().fonts or FONT_DIR)',
+        ),
       );
       expect(script, contains(fontDirectoryPath.replaceAll('\\', '\\\\')));
       expect(
@@ -1948,10 +1955,16 @@ void main() {
       expect(subScript, contains('local MODE = "select"'));
       expect(subScript, contains('register_event("file-loaded"'));
       expect(subScript, contains('get_property_number("playlist-pos", -1)'));
-      expect(subScript, contains('local url = SUBS[pos]'));
       expect(
         subScript,
-        contains('mp.commandv("sub-add", url, MODE, TITLES[pos], LANGS[pos])'),
+        contains('local url = routed and routed.url or SUBS[pos]'),
+      );
+      expect(
+        subScript,
+        matches(
+          r'mp\.commandv\("sub-add", url, MODE, routed and routed\.name or '
+          r'TITLES\[pos\],\s+routed and routed\.lang or LANGS\[pos\]\)',
+        ),
       );
       expect(
         subScript,
@@ -1984,10 +1997,16 @@ void main() {
       expect(content, contains('SUBS[1] = "http://h/dav/02.chs.srt"'));
       expect(content, contains('register_event("file-loaded"'));
       expect(content, contains('get_property_number("playlist-pos", -1)'));
-      expect(content, contains('local url = SUBS[pos]'));
       expect(
         content,
-        contains('mp.commandv("sub-add", url, MODE, TITLES[pos], LANGS[pos])'),
+        contains('local url = routed and routed.url or SUBS[pos]'),
+      );
+      expect(
+        content,
+        matches(
+          r'mp\.commandv\("sub-add", url, MODE, routed and routed\.name or '
+          r'TITLES\[pos\],\s+routed and routed\.lang or LANGS\[pos\]\)',
+        ),
       );
       expect(content, contains('mp.set_property("sid", previous_sid)'));
     });
@@ -2198,6 +2217,115 @@ void main() {
     const shaderArg =
         '--glsl-shaders=~~/shaders/Anime4K/Anime4K_Clamp_Highlights.glsl';
     const categoryArgs = [shaderArg, '--sub-file={subfile}', '{url}'];
+
+    const scheme = MpvScheme(
+      'anime',
+      'Anime4K',
+      r'D:\配置\动漫  {url}',
+      profile: 'anime',
+    );
+
+    test('自动方案按列表实际起点的来源路径匹配并保留字面目录', () async {
+      final (service, dir) = await makeService(
+        args: ['--config-dir=old', '--profile=old', ...categoryArgs],
+        mpvSchemes: MpvSchemeSettings(
+          schemes: [scheme],
+          automatic: true,
+          categoryIds: {MpvMediaCategory.animeSeries: scheme.id},
+        ),
+      );
+      addTearDown(() => dir.delete(recursive: true));
+      final queried = <(String, String)>[];
+      service.mediaInfoResolver = (source, path) async {
+        queried.add((source, path));
+        return const PlaybackMediaInfo(isSeries: true, isAnime: true);
+      };
+      final result = await service.launch(
+        webDavSourceId: 'video-source',
+        playlistStart: 1,
+        entries: const [
+          MediaEntry(
+            url: 'http://h/dav/movie.mkv',
+            catalogPath: 'Movie/movie.mkv',
+          ),
+          MediaEntry(
+            url: 'http://127.0.0.1/cache/episode.mkv',
+            catalogPath: 'Anime/episode.strm',
+          ),
+        ],
+      );
+      expect(queried, [('video-source', 'Anime/episode.strm')]);
+      expect(result.args.take(3), [
+        '--config-dir=${scheme.directory}',
+        '--profile=anime',
+        shaderArg,
+      ]);
+      expect(
+        result.args.where((arg) => arg.startsWith('--playlist=')),
+        hasLength(1),
+      );
+      expect(result.args, contains('--playlist-start=1'));
+      await service.waitForExitSync(result.sessionId);
+    });
+
+    test('分类查询失败时单文件沿用手动方案和真实媒体参数', () async {
+      final (service, dir) = await makeService(
+        args: ['--config-dir=old', '--profile=old', ...categoryArgs],
+        mpvSchemes: MpvSchemeSettings(
+          schemes: [scheme],
+          automatic: true,
+          manualId: scheme.id,
+          categoryIds: {MpvMediaCategory.animeSeries: scheme.id},
+        ),
+      );
+      addTearDown(() => dir.delete(recursive: true));
+      service.mediaInfoResolver = (_, _) async =>
+          throw const FormatException('broken metadata');
+      final result = await service.launch(
+        webDavSourceId: 'video-source',
+        entries: const [
+          MediaEntry(url: 'http://h/dav/one.mkv', catalogPath: 'one.mkv'),
+        ],
+      );
+      expect(result.args.take(3), [
+        '--config-dir=${scheme.directory}',
+        '--profile=anime',
+        shaderArg,
+      ]);
+      expect(result.args, contains('http://h/dav/one.mkv'));
+      await service.waitForExitSync(result.sessionId);
+    });
+
+    test('非 MPV 播放器只使用原模板且自动方案不请求分类', () async {
+      final (service, dir) = await makeService(
+        executable: exe,
+        args: ['--config-dir=old', '--profile=old', '{url}'],
+        mpvSchemes: MpvSchemeSettings(
+          schemes: [scheme],
+          automatic: true,
+          manualId: scheme.id,
+          categoryIds: {MpvMediaCategory.animeSeries: scheme.id},
+        ),
+      );
+      addTearDown(() => dir.delete(recursive: true));
+      var queries = 0;
+      service.mediaInfoResolver = (_, _) async {
+        ++queries;
+        return const PlaybackMediaInfo(isSeries: true, isAnime: true);
+      };
+      final result = await service.launch(
+        entries: const [
+          MediaEntry(url: 'http://h/dav/one.mkv', catalogPath: 'one.mkv'),
+        ],
+      );
+      expect(result.args, [
+        '--config-dir=old',
+        '--profile=old',
+        'http://h/dav/one.mkv',
+      ]);
+      expect(queries, 0);
+      await service.waitForExitSync(result.sessionId);
+    });
 
     test('全部注入开启时不查询元数据，附加参数照常注入', () async {
       var calls = 0;

@@ -255,7 +255,18 @@ void main() {
 
       expect(provider.buildCalls, 0);
       expect(hasCacheArgs(result.args), isFalse);
-      expect(result.args, contains(localPath));
+      final playlist = result.args.singleWhere(
+        (arg) => arg.startsWith('--playlist='),
+      );
+      expect(
+        await File(playlist.substring('--playlist='.length)).readAsLines(),
+        [
+          '#EXTM3U',
+          '#EXTINF:0,movie.mkv',
+          '#EXTVLCOPT:force-media-title=movie.mkv',
+          localPath,
+        ],
+      );
     });
 
     test(

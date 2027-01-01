@@ -1,6 +1,8 @@
 /// 外部播放器配置模型（JSON 持久化，见 [ConfigManager]）。
 library;
 
+import 'package:path/path.dart' as p;
+
 import '../../core/constants.dart';
 import '../../core/utils/extension_filter.dart';
 import '../../core/utils/file_sort.dart';
@@ -104,6 +106,14 @@ class PlayerConfig {
   final VideoWindowMode videoWindowMode;
   final MpvMenuShortcuts? mpvMenuShortcuts;
   final MpvSchemeSettings mpvSchemes;
+
+  bool get isMpv => p.basename(executable.trim()).toLowerCase().contains('mpv');
+
+  bool get needsMpvSchemeCategory =>
+      isMpv && mpvSchemes.automatic && mpvSchemes.categoryIds.isNotEmpty;
+
+  bool get hasMpvSchemeSelection =>
+      isMpv && (mpvSchemes.manualId != null || needsMpvSchemeCategory);
 
   /// 每次播放都注入固定的附加参数行，不判断影片类型与元数据。
   final bool argInjectionAllEnabled;

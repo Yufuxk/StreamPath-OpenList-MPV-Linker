@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:streampath/data/models/mpv_scheme.dart';
 import 'package:streampath/data/models/playback_media_info.dart';
 import 'package:streampath/data/models/player_config.dart';
 import 'package:streampath/data/models/stream_path_config.dart';
@@ -168,6 +169,68 @@ void main() {
   });
 
   group('光盘链路参数过滤', () {
+    test('三个光盘入口保留方案路径字面值和各自的启动参数边界', () {
+      const directory = r'D:\配置\动漫  {url}';
+      const scriptPath = r'C:\tmp\session\iso-current.txt';
+      const pipe = r'\\.\pipe\trusted';
+      final player = PlayerConfig(
+        name: 'mpv',
+        executable: 'mpv',
+        args: const [
+          '--config-dir=legacy',
+          '--profile=legacy',
+          '--hwdec=auto',
+          '--input-ipc-server=untrusted',
+          '{url}',
+        ],
+        mpvSchemes: MpvSchemeSettings(
+          schemes: const [
+            MpvScheme('anime', '动漫', directory, profile: 'anime'),
+          ],
+          automatic: true,
+          categoryIds: const {MpvMediaCategory.animeSeries: 'anime'},
+        ),
+      );
+      final title = IsoPlaybackService.buildMpvArgs(
+        config: player,
+        title: 'disc',
+        playlistPath: r'C:\tmp\disc.m3u',
+        playlistStart: 0,
+        progressScriptPath: scriptPath,
+        ipcPipeName: pipe,
+        mediaInfo: animeSeries,
+      );
+      final local = LocalDiscPlaybackService.buildMpvArgs(
+        player,
+        devicePath: r'D:\movie.iso',
+        mode: LocalDiscLaunchMode.longestTitle,
+        ipcPipeName: pipe,
+        mediaInfo: animeSeries,
+      );
+      final remote = RemoteMenuPlaybackService.buildArgs(
+        player,
+        endpoint: Uri.file(r'C:\tmp\session\disc\disc.iso'),
+        ipcPipeName: pipe,
+        scriptPath: scriptPath,
+        mediaInfo: animeSeries,
+      );
+      for (final args in [title, local, remote]) {
+        expect(args.where((arg) => arg.startsWith('--config-dir=')), [
+          '--config-dir=$directory',
+        ]);
+        expect(args.where((arg) => arg.startsWith('--profile=')), [
+          '--profile=anime',
+        ]);
+        expect(args, contains('--hwdec=auto'));
+        expect(args.where((arg) => arg.startsWith('--input-ipc-server=')), [
+          '--input-ipc-server=$pipe',
+        ]);
+      }
+      expect(title, contains(r'--playlist=C:\tmp\disc.m3u'));
+      expect(local, contains('bd://longest'));
+      expect(remote, contains('bd://menu'));
+    });
+
     const gated = PlayerConfig(
       name: 'mpv',
       executable: 'mpv',

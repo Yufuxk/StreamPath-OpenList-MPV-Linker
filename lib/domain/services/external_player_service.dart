@@ -16,6 +16,7 @@ import '../../data/local/stream_path_config_store.dart';
 import '../../data/local/playback_progress_db.dart';
 import '../../data/models/media_entry.dart';
 import '../../data/models/episode_network_failure_mode.dart';
+import '../../features/mpv_manager/mpv_launch_preview.dart';
 import '../../data/models/media_source.dart';
 import '../../data/models/subtitle_item.dart';
 import '../../data/models/playback_media_entry.dart';
@@ -130,6 +131,7 @@ class _PlaybackLaunchContext {
         name: player.name,
         executable: player.executable,
         args: List<String>.unmodifiable(player.args),
+        mpvSchemes: player.mpvSchemes,
         videoWindowMode: player.videoWindowMode,
         argInjectionAllEnabled: player.argInjectionAllEnabled,
         argInjectionAnimeEnabled: player.argInjectionAnimeEnabled,
@@ -340,6 +342,7 @@ class _PlayerSessionRuntime {
     this.password,
     this.profileId = '',
     this.launchContext,
+    this.schemeStartupArguments,
     this.webDavFonts,
     this.webDavFontsByEntry,
     this.localFontDirectories,
@@ -398,6 +401,7 @@ class _PlayerSessionRuntime {
   String? password;
   final String profileId;
   _PlaybackLaunchContext? launchContext;
+  final MpvStartupArguments? schemeStartupArguments;
   final WebDavFontDirectory? webDavFonts;
   final List<WebDavFontDirectory?>? webDavFontsByEntry;
   final List<String?>? localFontDirectories;
@@ -896,6 +900,7 @@ class ExternalPlayerService {
     int? resumeSeconds,
     bool automaticRecovery = false,
     required int ownershipGeneration,
+    MpvStartupArguments? frozenSchemeArguments,
     WebDavFontDirectory? webDavFonts,
     List<WebDavFontDirectory?>? webDavFontsByEntry,
     List<String?>? localFontDirectories,
@@ -915,13 +920,12 @@ class ExternalPlayerService {
     final trace = PlaybackStartupTrace.current;
     trace?.mark('externalPlayerPreparationStart');
     final config = launchContext.player;
-    // 分类注入：仅在关闭「全部注入」时查询影片元数据。查询与后续准备
-    // 并行，构建参数前才等待结果，不额外增加起播等待。
-    final mediaInfo = _resolveMediaInfo(
-      entries[playlistStart],
-      launchContext.profileId,
-      config,
-    )..ignore();
+    final startEntry = entries[playlistStart];
+    // 分类查询与后续准备并行，恢复复用已经解析的方案参数。
+    final mediaInfo = frozenSchemeArguments == null
+        ? (_resolveMediaInfo(startEntry, launchContext.profileId, config)
+            ..ignore())
+        : null;
     final launchNumber = ++_launchSequence;
     // 本次注入的缓存策略结果（供播放中动态监控的初值/码率基准）。
     CachePolicySessionState? cacheSession;
@@ -957,12 +961,11 @@ class ExternalPlayerService {
     }
 
     // ── 2. 认证注入 ───────────────────────────────────────────
-    final startEntry = entries[playlistStart];
     if (startEntry.progressTarget == null &&
         ['http', 'https'].contains(Uri.tryParse(startEntry.url)?.scheme)) {
       await beforeNetworkLoad?.call();
     }
-    final isMpv = _isMpvExecutable(config.executable);
+    final isMpv = config.isMpv;
     if (!launchContext.isLocal && isMpv && launchContext.recovery.enabled) {
       unawaited(_serverRestarter.capture(launchContext.recovery.baseUrl));
     }
@@ -1095,7 +1098,10 @@ class ExternalPlayerService {
         : null;
     if (nextPlaylistPath != null) artifactPaths.add(nextPlaylistPath);
     await ensureOwned();
-    final userArgs = config.argsFor(await mediaInfo);
+    final startup =
+        frozenSchemeArguments ??
+        resolveMpvStartupArguments(config, await mediaInfo);
+    final userArgs = startup.arguments;
     final singleUrl = listMode ? null : authUrl(entries.first.url);
     String? singlePlaylistPath;
     // 旧版 MPV 直开文件时不会把 force-media-title 写入播放项。
@@ -1104,7 +1110,10 @@ class ExternalPlayerService {
         p.isAbsolute(singleUrl) &&
         entries.first.title?.trim().isNotEmpty == true &&
         userArgs.every(
-          (arg) => !arg.contains('{url}') || arg.trim() == '{url}',
+          (arg) =>
+              startup.schemeLiterals.contains(arg) ||
+              !arg.contains('{url}') ||
+              arg.trim() == '{url}',
         )) {
       try {
         singlePlaylistPath = await MpvScripts.ensurePlaylistM3u(
@@ -1125,6 +1134,7 @@ class ExternalPlayerService {
             userArgs: userArgs,
             playlistPath: playlistPath!,
             playlistStart: playlistStart,
+            schemeLiterals: startup.schemeLiterals,
           )
         : _buildArgs(
             userArgs,
@@ -1137,6 +1147,7 @@ class ExternalPlayerService {
                 ? authUrl(entries.first.subtitle!.url)
                 : null,
             startSec,
+            schemeLiterals: startup.schemeLiterals,
           );
 
     if (implicit) {
@@ -1814,6 +1825,7 @@ class ExternalPlayerService {
       password: password,
       profileId: launchContext.profileId,
       launchContext: launchContext,
+      schemeStartupArguments: config.hasMpvSchemeSelection ? startup : null,
       webDavFonts: webDavFonts,
       webDavFontsByEntry: webDavFontsByEntry,
       localFontDirectories: localFontDirectories,
@@ -1981,13 +1993,6 @@ class ExternalPlayerService {
       }
     }
     return null;
-  }
-
-  static bool _isMpvExecutable(String executable) {
-    final name = p.basename(executable.trim()).toLowerCase();
-    // 只检查 basename，避免目录名含 mpv 导致 VLC 等播放器误判；同时
-    // 兼容 mpvnet、便携版和测试用 fake_mpv 可执行文件。
-    return name.contains('mpv');
   }
 
   // ── 智能缓存动态更新（mpv 时长上报 → 平均码率 → IPC 推送） ──
@@ -2744,19 +2749,29 @@ class ExternalPlayerService {
 
   /// 分类注入：解析本次播放条目的影片元数据。
   ///
-  /// 关闭「全部注入」时才查询；条目没有来源逻辑路径或未接入解析器时
-  /// 按无元数据处理。查询结果同时用于影视库与本地来源。
+  /// 分类注入与启用的自动方案共用一次实际起播条目查询。
   Future<PlaybackMediaInfo?> _resolveMediaInfo(
     MediaEntry entry,
     String sourceId,
     PlayerConfig config,
-  ) {
+  ) async {
     final resolver = mediaInfoResolver;
     final path = entry.catalogPath;
-    if (config.argInjectionAllEnabled || resolver == null || path == null) {
-      return Future<PlaybackMediaInfo?>.value(null);
+    if ((config.argInjectionAllEnabled && !config.needsMpvSchemeCategory) ||
+        resolver == null ||
+        path == null) {
+      return null;
     }
-    return resolver(sourceId, path);
+    final trace = PlaybackStartupTrace.current;
+    trace?.mark('mediaCategoryLookupStart');
+    try {
+      return await resolver(sourceId, path);
+    } on Exception {
+      debugPrint('Playback media category lookup failed');
+      return null;
+    } finally {
+      trace?.mark('mediaCategoryLookupFinished');
+    }
   }
 
   /// 展开参数模板；返回最终参数列表。
@@ -2768,8 +2783,9 @@ class ExternalPlayerService {
     List<String> userArgs,
     String videoUrl,
     String? subUrl,
-    int? startSec,
-  ) {
+    int? startSec, {
+    Set<String> schemeLiterals = const {},
+  }) {
     final values = <String, String>{
       'url': videoUrl,
       'subfile': subUrl ?? '',
@@ -2778,12 +2794,16 @@ class ExternalPlayerService {
 
     final args = <String>[];
     for (final template in userArgs) {
-      final resolved = _resolveTemplate(template, values);
+      final resolved = schemeLiterals.contains(template)
+          ? template
+          : _resolveTemplate(template, values);
       if (resolved != null) args.add(resolved);
     }
 
     // 兜底：模板里没有任何 {url} 占位符时，保证视频地址一定传入。
-    final hasUrlPlaceholder = userArgs.any((a) => a.contains('{url}'));
+    final hasUrlPlaceholder = userArgs.any(
+      (a) => !schemeLiterals.contains(a) && a.contains('{url}'),
+    );
     if (!hasUrlPlaceholder) args.add(videoUrl);
 
     return args;
@@ -2846,12 +2866,13 @@ class ExternalPlayerService {
     required List<String> userArgs,
     required String playlistPath,
     required int playlistStart,
+    Set<String> schemeLiterals = const {},
   }) {
     final args = <String>[];
 
     // 无占位符的静态模板项 → 全局参数。
     for (final t in userArgs) {
-      if (!t.contains('{')) args.add(t);
+      if (schemeLiterals.contains(t) || !t.contains('{')) args.add(t);
     }
 
     // 多集由 M3U 的 EXTINF 绑定条目标题，播放地址原样保留。
@@ -3165,6 +3186,7 @@ class ExternalPlayerService {
                       entryIndex,
             resumeSeconds: resumeSeconds,
             automaticRecovery: true,
+            frozenSchemeArguments: runtime.schemeStartupArguments,
             ownershipGeneration: runtime.ownershipGeneration,
             webDavFonts: implicitPlan == null ? runtime.webDavFonts : null,
             webDavFontsByEntry: implicitPlan == null

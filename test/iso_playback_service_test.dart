@@ -6,6 +6,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:streampath/core/errors/app_exception.dart';
 import 'package:streampath/data/local/stream_path_config_store.dart';
+import 'package:streampath/data/models/disc_title_selection_policy.dart';
+import 'package:streampath/data/models/mpv_scheme.dart';
+import 'package:streampath/data/models/playback_media_info.dart';
 import 'package:streampath/data/models/player_config.dart';
 import 'package:streampath/data/models/web_dav_file.dart';
 import 'package:streampath/data/models/webdav_bdmv.dart';
@@ -204,9 +207,10 @@ class _FakeMenuService extends RemoteMenuPlaybackService {
 }
 
 class _FakeIsoAccessProvider implements IsoAccessProvider {
-  _FakeIsoAccessProvider({this.handleFactory});
+  _FakeIsoAccessProvider({this.handleFactory, this.probeMainFeature});
 
   final _FakeIsoHandle Function(Directory sessionDirectory)? handleFactory;
+  final Future<void> Function(MainFeatureProbe)? probeMainFeature;
   bool prepareCalled = false;
   bool cancelCalled = false;
   _FakeIsoHandle? handle;
@@ -230,6 +234,7 @@ class _FakeIsoAccessProvider implements IsoAccessProvider {
     await onHelperStarted?.call(_helperIdentity);
     onPhase?.call(IsoAccessPhase.probingStream);
     onPhase?.call(IsoAccessPhase.parsingTitles);
+    if (selectMainFeature != null) await probeMainFeature?.call(selectMainFeature);
     return handle =
         handleFactory?.call(sessionDirectory) ??
         _FakeIsoHandle(sessionDirectory);
@@ -382,6 +387,60 @@ void main() {
       p.join(tempDirectory.path, IsoPlaybackService.tempDirectoryName),
     ),
   );
+
+  test('仅为自动方案追加的剧集分类不改变 ISO 主标题选择', () async {
+    const series = PlaybackMediaInfo(isSeries: true, isAnime: true);
+    const candidates = [
+      MainFeatureCandidate(
+        playlist: 1,
+        duration: Duration(minutes: 96),
+        chapters: 12,
+        clips: 3,
+        video: true,
+        alternate: false,
+      ),
+    ];
+    for (final (automatic, all, expected, dialogs) in [
+      (false, true, 1, 0),
+      (true, true, 1, 0),
+      (true, false, null, 1),
+    ]) {
+      alive[playerIdentity.pid] = true;
+      alive[_helperIdentity.pid] = true;
+      var confirmations = 0;
+      final service = buildService(
+        _FakeIsoAccessProvider(
+          probeMainFeature: (probe) async {
+            expect(await probe(candidates, null, false), expected);
+          },
+        ),
+      );
+      final launch = await service.start(
+        webDavService: webDavService,
+        file: isoFile,
+        playerSnapshot: PlayerConfig(
+          name: 'MPV',
+          executable: r'C:\Tools\mpv.exe',
+          discTitleSelectionPolicy: DiscTitleSelectionPolicy.single,
+          argInjectionAllEnabled: all,
+          mpvSchemes: MpvSchemeSettings(
+            schemes: const [MpvScheme('series', 'Series', r'C:\Scheme')],
+            automatic: automatic,
+            categoryIds: const {MpvMediaCategory.animeSeries: 'series'},
+          ),
+        ),
+        mediaInfo: automatic ? series : null,
+        selectMainFeature: (choices) async {
+          expect(choices, candidates);
+          confirmations++;
+          return const MainFeatureChoice.full();
+        },
+      );
+      expect(confirmations, dialogs);
+      expect(launch!.args.contains(r'--config-dir=C:\Scheme'), automatic);
+      await service.terminateSession(launch.sessionDirectoryPath);
+    }
+  });
 
   test('BDMV 准备先打开 Bridge，等待字幕后才启动播放器并记录完整耗时', () async {
     final provider = _FakeIsoAccessProvider();

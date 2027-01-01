@@ -40,6 +40,33 @@ class MpvLaunchPreview {
       blocked ? null : [for (final change in changes) ?change.after];
 }
 
+typedef MpvStartupArguments = ({
+  List<String> arguments,
+  Set<String> schemeLiterals,
+});
+
+MpvStartupArguments resolveMpvStartupArguments(
+  PlayerConfig player,
+  PlaybackMediaInfo? info,
+) {
+  if (player.hasMpvSchemeSelection) {
+    final preview = previewMpvLaunch(player, info);
+    if (!preview.blocked && preview.selection.scheme != null) {
+      return (
+        arguments: List.unmodifiable(preview.plannedArgs!),
+        schemeLiterals: Set.unmodifiable({
+          for (final change in preview.changes)
+            if (change.after != null &&
+                (change.action == MpvArgumentAction.directory ||
+                    change.action == MpvArgumentAction.profile))
+              change.after!,
+        }),
+      );
+    }
+  }
+  return (arguments: player.argsFor(info), schemeLiterals: const {});
+}
+
 ({String directory, String? profile}) mpvSchemeArguments(
   MpvScheme scheme, {
   String? configRoot,

@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../../core/errors/app_exception.dart';
 import '../../data/models/playback_media_info.dart';
 import '../../data/models/player_config.dart';
+import '../../features/mpv_manager/mpv_launch_preview.dart';
 import '../../data/models/app_language.dart';
 import '../../presentation/playback/menu_cache_panel_script.dart';
 import 'local_disc_playback_service.dart';
@@ -280,9 +281,14 @@ end)
             .contains(endpoint.toFilePath(windows: true))) {
       throw ArgumentError('Invalid mounted disc path');
     }
+    final startup = resolveMpvStartupArguments(config, mediaInfo);
     return [
       ...LocalDiscPlaybackService.filterUserArgs(
-        filterIsoPlayerArguments(config.argsFor(mediaInfo)),
+        filterIsoPlayerArguments(
+          startup.arguments,
+          schemeLiterals: startup.schemeLiterals,
+        ),
+        schemeLiterals: startup.schemeLiterals,
       ).where(
         (arg) => !RegExp(
           r'^--(?:no-)?(?:bluray-|cache|demuxer|stream|start|end|length|log-file|resume|save-position|watch-later|video-latency-hacks)',

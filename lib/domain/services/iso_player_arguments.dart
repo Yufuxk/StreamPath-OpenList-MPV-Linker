@@ -1,8 +1,15 @@
 /// WebDAV ISO 两种播放模式共用的受控参数过滤。
-List<String> filterIsoPlayerArguments(List<String> arguments) {
+List<String> filterIsoPlayerArguments(
+  List<String> arguments, {
+  Set<String> schemeLiterals = const {},
+}) {
   final args = <String>[];
   var skipControlledValue = false;
   for (final raw in arguments) {
+    if (schemeLiterals.contains(raw)) {
+      args.add(raw);
+      continue;
+    }
     final value = raw.trim();
     final lower = value.toLowerCase();
     if (skipControlledValue) {

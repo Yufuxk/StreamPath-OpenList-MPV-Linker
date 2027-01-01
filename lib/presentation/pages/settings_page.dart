@@ -439,9 +439,10 @@ class SettingsPageState extends State<SettingsPage> {
           ? currentConfig.externalAudioInjectionEnabled
           : _draft.externalAudioInjectionEnabled,
     );
-    if ([null, ...MpvMediaCategory.values].any(
-      (category) => previewMpvLaunch(config, category?.mediaInfo).blocked,
-    )) {
+    if (config.hasMpvSchemeSelection &&
+        [null, ...MpvMediaCategory.values].any(
+          (category) => previewMpvLaunch(config, category?.mediaInfo).blocked,
+        )) {
       _selectSection(SettingsSection.playback, animate: false);
       ScaffoldMessenger.of(context).showSnackBar(
         const SPNotice(content: AppText('请在配置方案的启动预览中处理启动参数冲突后再保存。')),

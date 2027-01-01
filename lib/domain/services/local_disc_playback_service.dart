@@ -18,6 +18,7 @@ import '../../data/models/media_library_item.dart';
 import '../../data/models/media_source.dart';
 import '../../data/models/playback_media_info.dart';
 import '../../data/models/player_config.dart';
+import '../../features/mpv_manager/mpv_launch_preview.dart';
 import 'iso_playback_service.dart';
 import 'mpv_scripts.dart';
 import 'player_process_controller.dart';
@@ -176,11 +177,13 @@ class LocalDiscPlaybackService implements IsoLibraryProgressReader {
     String? expectedFingerprint,
     IsoSubtitleContext? subtitles,
     PlaybackMediaInfo? mediaInfo,
+    PlayerConfig? playerSnapshot,
   }) async {
     if (_disposed) {
       throw AppException.process('本地蓝光播放服务已关闭');
     }
-    final config = (await _configStore.load()).toPlayerConfig();
+    final config =
+        playerSnapshot ?? (await _configStore.load()).toPlayerConfig();
     final executableError = validateExecutable(config);
     if (executableError != null) {
       throw AppException.config(executableError);
@@ -789,22 +792,36 @@ class LocalDiscPlaybackService implements IsoLibraryProgressReader {
     int? resumeSeconds,
     int? resumeEdition,
     PlaybackMediaInfo? mediaInfo,
-  }) => <String>[
-    ...filterUserArgs(config.argsFor(mediaInfo)),
-    '--fullscreen=yes',
-    '--idle=no',
-    '--keep-open=no',
-    '--input-ipc-server=$ipcPipeName',
-    '--bluray-device=$devicePath',
-    if (progressScriptPath != null) '--script=$progressScriptPath',
-    if (resumeEdition != null && resumeEdition >= 0) '--edition=$resumeEdition',
-    if (resumeSeconds != null && resumeSeconds > 0) '--start=$resumeSeconds',
-    mode == LocalDiscLaunchMode.menu ? 'bd://menu' : 'bd://longest',
-  ];
+  }) {
+    final startup = resolveMpvStartupArguments(config, mediaInfo);
+    return <String>[
+      ...filterUserArgs(
+        startup.arguments,
+        schemeLiterals: startup.schemeLiterals,
+      ),
+      '--fullscreen=yes',
+      '--idle=no',
+      '--keep-open=no',
+      '--input-ipc-server=$ipcPipeName',
+      '--bluray-device=$devicePath',
+      if (progressScriptPath != null) '--script=$progressScriptPath',
+      if (resumeEdition != null && resumeEdition >= 0)
+        '--edition=$resumeEdition',
+      if (resumeSeconds != null && resumeSeconds > 0) '--start=$resumeSeconds',
+      mode == LocalDiscLaunchMode.menu ? 'bd://menu' : 'bd://longest',
+    ];
+  }
 
-  static List<String> filterUserArgs(List<String> arguments) {
+  static List<String> filterUserArgs(
+    List<String> arguments, {
+    Set<String> schemeLiterals = const {},
+  }) {
     final output = <String>[];
     for (final raw in arguments) {
+      if (schemeLiterals.contains(raw)) {
+        output.add(raw);
+        continue;
+      }
       final value = raw.trim();
       if (value.isEmpty || value.contains('{') || value.contains('}')) continue;
       final normalized = value.toLowerCase();

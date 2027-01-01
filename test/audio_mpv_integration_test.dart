@@ -11,7 +11,9 @@ import 'package:streampath/data/models/audio_media_entry.dart';
 import 'package:streampath/domain/services/audio_mpv_scripts.dart';
 
 void main() {
-  const mpvExecutable = r'D:\MPV_Player\mpv_config-2026.04.14\mpv.exe';
+  final mpvExecutable =
+      Platform.environment['STREAMPATH_PATH_MPV'] ??
+      r'D:\MPV_Player\mpv_config-2026.04.14\mpv.exe';
 
   test(
     '真实 MPV 可加载 M3U8、自定义曲名、LRC 与外挂封面',

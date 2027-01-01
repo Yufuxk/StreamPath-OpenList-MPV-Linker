@@ -12,7 +12,9 @@ import 'package:streampath/data/models/connection_config.dart';
 import 'package:streampath/data/models/episode_network_failure_mode.dart';
 import 'package:streampath/data/models/video_queue.dart';
 import 'package:streampath/data/models/media_entry.dart';
+import 'package:streampath/data/models/mpv_scheme.dart';
 import 'package:streampath/data/models/openlist_recovery_config.dart';
+import 'package:streampath/data/models/playback_media_info.dart';
 import 'package:streampath/data/models/player_config.dart';
 import 'package:streampath/data/models/server_profile.dart';
 import 'package:streampath/data/models/stream_path_config.dart';
@@ -181,7 +183,11 @@ void main() {
     return target.path;
   }
 
-  PlayerConfig playerConfig(String executable, String marker) => PlayerConfig(
+  PlayerConfig playerConfig(
+    String executable,
+    String marker, {
+    MpvSchemeSettings mpvSchemes = const MpvSchemeSettings.empty(),
+  }) => PlayerConfig(
     name: 'mpv-$marker',
     executable: executable,
     args: <String>[
@@ -190,11 +196,14 @@ void main() {
       '/c',
       'ping -n 8 127.0.0.1 >nul & rem {url}',
       '--launch-context=$marker',
+      if (!mpvSchemes.isEmpty) '--config-dir=template',
+      if (!mpvSchemes.isEmpty) '--profile=template',
     ],
     subtitleInjectionEnabled: false,
     subtitleAutoSelectEnabled: false,
     resumeEnabled: false,
     autoSeasonTransitionEnabled: false,
+    mpvSchemes: mpvSchemes,
   );
 
   StreamPathConfig configFor({
@@ -763,6 +772,18 @@ void main() {
     );
     ExternalPlayerService? service;
     try {
+      const firstScheme = MpvScheme(
+        'a',
+        'A',
+        r'D:\起播  {url}',
+        profile: 'anime',
+      );
+      const laterScheme = MpvScheme('b', 'B', r'D:\另一个方案');
+      MpvSchemeSettings settings(MpvScheme scheme) => MpvSchemeSettings(
+        automatic: true,
+        schemes: [scheme],
+        categoryIds: {MpvMediaCategory.animeSeries: scheme.id},
+      );
       final executable = await createLongRunningFakeMpv(directory);
       final store = StreamPathConfigStore.forPath(
         p.join(directory.path, 'config.json'),
@@ -770,7 +791,11 @@ void main() {
       );
       await store.save(
         configFor(
-          player: playerConfig(executable, 'A'),
+          player: playerConfig(
+            executable,
+            'A',
+            mpvSchemes: settings(firstScheme),
+          ),
           activeProfileId: 'profile-a',
         ),
       );
@@ -784,6 +809,7 @@ void main() {
       final restarter = _RecordingRestarter();
       final processController = _FakePlayerProcessController();
       final terminalEvent = Completer<PlaybackRecoveryEvent>();
+      var lookupCount = 0;
       service = ExternalPlayerService(
         configStore: store,
         progressService: progress,
@@ -791,6 +817,8 @@ void main() {
         linkRecoveryProvider: provider,
         serverRestarter: restarter,
         processController: processController,
+        mediaInfoResolver: (_, _) async =>
+            PlaybackMediaInfo(isSeries: true, isAnime: ++lookupCount == 1),
         onPlaybackRecovery: (event) {
           if (event.stage == PlaybackRecoveryStage.relaunched ||
               event.stage == PlaybackRecoveryStage.failed) {
@@ -800,7 +828,13 @@ void main() {
       );
 
       final initial = await service.launch(
-        entries: const [MediaEntry(url: mediaUrl, title: 'movie.mkv')],
+        entries: const [
+          MediaEntry(
+            url: mediaUrl,
+            title: 'movie.mkv',
+            catalogPath: 'movie.mkv',
+          ),
+        ],
         sessionId: 'snapshot-session',
         username: 'a-user',
         password: 'a-pass',
@@ -808,7 +842,11 @@ void main() {
       processes.add(initial.process);
       await store.save(
         configFor(
-          player: playerConfig(executable, 'B'),
+          player: playerConfig(
+            executable,
+            'B',
+            mpvSchemes: settings(laterScheme),
+          ),
           activeProfileId: 'profile-b',
         ),
       );
@@ -825,6 +863,13 @@ void main() {
       expect(provider.calls.single.webDavUsername, 'a-user');
       expect(provider.calls.single.webDavPassword, 'a-pass');
       expect(relaunched.args, contains('--launch-context=A'));
+      expect(initial.args, contains('--config-dir=${firstScheme.directory}'));
+      expect(
+        relaunched.args,
+        contains('--config-dir=${firstScheme.directory}'),
+      );
+      expect(relaunched.args, contains('--profile=anime'));
+      expect(lookupCount, 1);
       expect(relaunched.args, isNot(contains('--launch-context=B')));
       expect(
         relaunched.args.any(

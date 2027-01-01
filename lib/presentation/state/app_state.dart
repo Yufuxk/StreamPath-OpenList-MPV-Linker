@@ -37,6 +37,7 @@ import '../../data/local/media_library_store.dart';
 import '../../data/local/film_catalog_store.dart';
 import '../../data/models/film_catalog_item.dart';
 import '../../data/models/playback_media_info.dart';
+import '../../data/models/player_config.dart';
 import '../../data/models/media_source.dart';
 import '../../domain/services/film_catalog_image_cache.dart';
 import '../../domain/services/bangumi_relation_provider.dart';
@@ -542,7 +543,7 @@ class AppState extends ChangeNotifier {
     _connectVideoCachePlayback(_playerService);
     _playerService.videoResetBefore = (source, path) async =>
         (await getFilmCatalogStore()).manualWatchResetAt(source, path);
-    _playerService.mediaInfoResolver = playbackMediaInfo;
+    _playerService.mediaInfoResolver = _lookupPlaybackMediaInfo;
     _audioPlayerService =
         audioPlayerService ??
         (audioProgressService == null
@@ -621,14 +622,23 @@ class AppState extends ChangeNotifier {
         return store;
       }();
 
-  /// 分类注入所需的影片元数据；仅在关闭「全部注入」时查询影视库。
-  ///
-  /// 元数据只决定附加参数是否注入，查询失败按无元数据处理，不阻断播放。
+  /// 光盘入口以同一份播放器设置判断是否需要查询媒体分类。
   Future<PlaybackMediaInfo?> playbackMediaInfo(
+    String sourceId,
+    String path, {
+    PlayerConfig? player,
+  }) async {
+    final config = player ?? _configStore.current.toPlayerConfig();
+    if (config.argInjectionAllEnabled && !config.needsMpvSchemeCategory) {
+      return null;
+    }
+    return _lookupPlaybackMediaInfo(sourceId, path);
+  }
+
+  Future<PlaybackMediaInfo?> _lookupPlaybackMediaInfo(
     String sourceId,
     String path,
   ) async {
-    if (_configStore.current.argInjectionAllEnabled) return null;
     try {
       final store = await getFilmCatalogStore();
       return await store.playbackMediaInfoAt(sourceId, path);
