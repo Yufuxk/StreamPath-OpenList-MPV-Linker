@@ -19,6 +19,7 @@ import 'package:streampath/features/mpv_manager/mpv_option_guides.dart';
 import 'package:streampath/presentation/localization/app_localizations.dart';
 import 'package:streampath/presentation/localization/mpv_manager_translations.dart';
 import 'package:streampath/presentation/theme/app_theme.dart';
+import 'package:streampath/presentation/widgets/code_highlight/code_highlight.dart';
 import 'package:streampath/presentation/widgets/film_segmented_control.dart';
 import 'package:streampath/presentation/widgets/section_switcher.dart';
 import 'package:streampath/presentation/widgets/sp_dialog.dart';
@@ -51,6 +52,12 @@ void main() {
             .load();
       }
     }
+    final codeFont = await rootBundle.load(
+      'assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf',
+    );
+    await (FontLoader(
+      'JetBrains Mono',
+    )..addFont(Future.value(codeFont))).load();
   });
   late Directory temp;
   late MpvFileStore store;
@@ -292,6 +299,7 @@ void main() {
       );
       expect(editor.controller!.selection.textInside(content), shader);
       expect(editor.focusNode!.hasFocus, isTrue);
+      expect(editor.style?.fontFamily, 'JetBrains Mono');
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
       file.writeAsStringSync('# appended externally\n$content');
@@ -934,6 +942,10 @@ void main() {
         reason: 'The history diff should finish computing.',
       );
       await tester.pumpAndSettle();
+      expect(
+        tester.widget<CodeText>(find.byType(CodeText)).language,
+        CodeLanguage.configuration,
+      );
       expect(tester.takeException(), isNull);
       await click('关闭');
       await tester.pumpWidget(const SizedBox());
@@ -1011,7 +1023,10 @@ void main() {
     await tester.enterText(find.widgetWithText(TextField, '2'), '35');
     await tester.pumpAndSettle();
     final sourceField = find.byKey(const ValueKey('mpv-parameter-source'));
-    final controller = tester.widget<TextField>(sourceField).controller!;
+    final editor = tester.widget<TextField>(sourceField);
+    final controller = editor.controller! as CodeEditingController;
+    expect(controller.language, CodeLanguage.configuration);
+    expect(editor.style?.fontFamily, 'JetBrains Mono');
     final formText = original
         .substring(1)
         .replaceFirst('sub-scale=2', 'sub-scale=35');
@@ -1430,17 +1445,9 @@ void main() {
         () => find.text('Disk contents and draft').evaluate().isNotEmpty,
         reason: 'The disk difference should open.',
       );
-      expect(
-        tester
-            .widget<SelectableText>(
-              find.descendant(
-                of: find.byType(SPDialog),
-                matching: find.byType(SelectableText),
-              ),
-            )
-            .data,
-        contains('- volume=77\n+ volume=35'),
-      );
+      final diff = tester.widget<CodeText>(find.byType(CodeText));
+      expect(diff.language, CodeLanguage.configuration);
+      expect(diff.text, contains('- volume=77\n+ volume=35'));
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
     },
@@ -1859,6 +1866,10 @@ void main() {
         () => find.text('Apply menu order').evaluate().isNotEmpty,
         reason: 'Reordering needs a source diff preview.',
       );
+      expect(
+        tester.widget<CodeText>(find.byType(CodeText)).language,
+        CodeLanguage.inputBindings,
+      );
       await tester.tap(find.text('Apply menu order'));
       await tester.pumpAndSettle();
       expect(file.readAsBytesSync(), utf8.encode(original));
@@ -1866,7 +1877,9 @@ void main() {
       await tester.tap(find.text('Source'));
       await tester.pumpAndSettle();
       final field = find.byKey(const ValueKey('mpv-input-source'));
-      var controller = tester.widget<TextField>(field).controller!;
+      final controller =
+          tester.widget<TextField>(field).controller! as CodeEditingController;
+      expect(controller.language, CodeLanguage.inputBindings);
       expect(controller.text, '$two\r\n$one\n#  #menu: Tools > ---\n');
       await tester.tap(find.text('Undo'));
       await tester.pumpAndSettle();
@@ -2126,6 +2139,76 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
   });
+
+  testWidgets(
+    'resource source dialogs use the file grammar in editing and diff',
+    (tester) async {
+      await open(tester, AppLanguage.english, size: const Size(1440, 1050));
+      for (final (tab, file, language, source) in [
+        ('Local scripts', 'test.lua', CodeLanguage.lua, 'return 2'),
+        (
+          'Shaders',
+          'test.glsl',
+          CodeLanguage.glsl,
+          '//!HOOK OUTPUT\nvec4 hook(){return vec4(1);}',
+        ),
+      ]) {
+        final resource = find.widgetWithText(Card, file);
+        await selectTab(tester, tab, resource);
+        final sourceButton = find.descendant(
+          of: resource,
+          matching: find.text('Source'),
+        );
+        await tester.ensureVisible(sourceButton);
+        await tester.tap(sourceButton);
+        final editor = find.descendant(
+          of: find.byType(SPDialog),
+          matching: find.byType(TextField),
+        );
+        await pumpUntil(
+          tester,
+          () => editor.evaluate().isNotEmpty,
+          reason: 'The resource source should open.',
+        );
+        await tester.pumpAndSettle();
+        final field = tester.widget<TextField>(editor);
+        expect(field.style?.fontFamily, 'JetBrains Mono');
+        expect((field.controller! as CodeEditingController).language, language);
+        await tester.tap(find.text('View diff').last);
+        final empty = find.text('No content changes');
+        await pumpUntil(
+          tester,
+          () => empty.evaluate().isNotEmpty,
+          reason: 'The unchanged file should display the empty diff message.',
+        );
+        expect(
+          find.ancestor(of: empty, matching: find.byType(SelectableText)),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Continue editing'));
+        await tester.pumpAndSettle();
+        await tester.enterText(editor, source);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('View diff').last);
+        final preview = find.byType(CodeText);
+        await pumpUntil(
+          tester,
+          () => preview.evaluate().isNotEmpty,
+          reason: 'The edited source diff should open.',
+        );
+        expect(tester.widget<CodeText>(preview).language, language);
+        expect(
+          tester.widget<CodeText>(preview).text,
+          contains('+ ${source.split('\n').first}'),
+        );
+        await tester.tap(find.text('Cancel').last);
+        await tester.pumpAndSettle();
+      }
+      expect(await tester.runAsync(store.history), isEmpty);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+  );
 
   testWidgets('script details can locate an explicit load without a rename', (
     tester,

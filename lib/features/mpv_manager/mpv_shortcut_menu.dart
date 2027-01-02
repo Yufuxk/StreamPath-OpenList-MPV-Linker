@@ -749,6 +749,7 @@ extension _ShortcutWorkspace on _MpvManagerPageState {
     if (await _showTextDiff(
               doc.text!,
               after,
+              language: CodeLanguage.inputBindings,
               confirmMenuAction: action,
               bindingPriorityChanged: priority,
             ) ==

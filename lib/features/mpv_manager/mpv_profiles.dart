@@ -233,6 +233,7 @@ extension _ParameterProfiles on _MpvManagerPageState {
     if (await _showTextDiff(
           doc.text!,
           utf8.decode(doc.apply(edits)),
+          language: CodeLanguage.configuration,
           confirmProfileAction: label,
           profileImpact: impact,
         ) !=
@@ -311,6 +312,7 @@ extension _ParameterProfiles on _MpvManagerPageState {
     await _showTextDiff(
       source.$1.$2.profileText(source.$2),
       target.$1.$2.profileText(target.$2),
+      language: CodeLanguage.configuration,
       compareProfiles: [_locationLabel(source), _locationLabel(target)],
     );
   }

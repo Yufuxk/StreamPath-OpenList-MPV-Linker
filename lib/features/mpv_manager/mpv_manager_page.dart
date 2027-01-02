@@ -24,6 +24,7 @@ import '../../presentation/localization/app_text.dart';
 import '../../presentation/controllers/smooth_wheel_scroll_controller.dart';
 import '../../presentation/theme/glass_tokens.dart';
 import '../../presentation/widgets/clipboard_history_menu.dart';
+import '../../presentation/widgets/code_highlight/code_highlight.dart';
 import '../../presentation/widgets/directory_scroll_view.dart';
 import '../../presentation/widgets/film_library_layout.dart';
 import '../../presentation/widgets/film_segmented_control.dart';
@@ -72,6 +73,22 @@ typedef _FieldAddress = (String path, int line, bool menu);
 typedef _FieldInput = ({String value, String? error, bool pending});
 
 const _labels = ['概览', 'MPV 参数', '快捷键', '本地插件', '着色器', '更改记录', '配置方案'];
+
+CodeLanguage _mpvCodeLanguage(String path, MpvDocumentKind kind) =>
+    switch (kind) {
+      MpvDocumentKind.options => CodeLanguage.configuration,
+      MpvDocumentKind.input => CodeLanguage.inputBindings,
+      MpvDocumentKind.scriptOptions => CodeLanguage.scriptOptions,
+      MpvDocumentKind.source => CodeLanguage.fromPath(path),
+    };
+
+Widget _mpvDiffText(BuildContext context, String diff, CodeLanguage language) =>
+    diff.isEmpty
+    ? SelectableText(
+        context.l10n.text('没有内容变化'),
+        contextMenuBuilder: buildSPTextSelectionMenu,
+      )
+    : CodeText(diff, language: language, isDiff: true);
 
 class MpvManagerPage extends StatefulWidget {
   const MpvManagerPage({
@@ -395,7 +412,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
         }
         final view = _parameters.putIfAbsent(
           p.canonicalize(document.path),
-          () => _ParameterView(draft.document.text ?? ''),
+          () => _ParameterView(draft.document),
         );
         if (discard) view.composing = false;
         if (!view.composing) view.syncSource(draft.document.text ?? '');
@@ -2236,7 +2253,14 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
         SPButton(
           onPressed: !draft.isDirty
               ? null
-              : () => _showTextDiff(draft.baseline.text!, draft.document.text!),
+              : () => _showTextDiff(
+                  draft.baseline.text!,
+                  draft.document.text!,
+                  language: _mpvCodeLanguage(
+                    draft.document.path,
+                    draft.document.kind,
+                  ),
+                ),
           label: const AppText('查看差异'),
         ),
         SPButton(
@@ -2795,6 +2819,10 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                       if (await _showTextDiff(
                                 utf8.decode(entry.after),
                                 utf8.decode(entry.before),
+                                language: _mpvCodeLanguage(
+                                  entry.path,
+                                  entry.kind,
+                                ),
                                 confirmRestore: true,
                               ) !=
                               true ||
@@ -2819,7 +2847,11 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   }
 
   Future<void> _showDiff(MpvHistoryEntry entry) async {
-    await _showTextDiff(utf8.decode(entry.before), utf8.decode(entry.after));
+    await _showTextDiff(
+      utf8.decode(entry.before),
+      utf8.decode(entry.after),
+      language: _mpvCodeLanguage(entry.path, entry.kind),
+    );
   }
 
   Future<void> _showDiskDiff(MpvFileDraft draft) async {
@@ -2827,12 +2859,18 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     final disk = await widget.store.load(doc.path, doc.kind);
     if (!mounted) return;
     if (disk.text == null) throw const MpvManagerException('encoding');
-    await _showTextDiff(disk.text!, doc.text ?? '', diskDiff: true);
+    await _showTextDiff(
+      disk.text!,
+      doc.text ?? '',
+      language: _mpvCodeLanguage(doc.path, doc.kind),
+      diskDiff: true,
+    );
   }
 
   Future<bool?> _showTextDiff(
     String before,
     String after, {
+    required CodeLanguage language,
     bool confirmRestore = false,
     bool diskDiff = false,
     String? confirmProfileAction,
@@ -2880,10 +2918,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                   for (final profile in compareProfiles)
                     SelectableText(profile),
                   if (compareProfiles.isNotEmpty) const SizedBox(height: 12),
-                  SelectableText(
-                    diff.isEmpty ? context.l10n.text('没有内容变化') : diff,
-                    contextMenuBuilder: buildSPTextSelectionMenu,
-                  ),
+                  _mpvDiffText(dialogContext, diff, language),
                 ],
               ),
             ),
@@ -3379,8 +3414,13 @@ class _SourceDialog extends StatefulWidget {
 
 class _SourceDialogState extends State<_SourceDialog> {
   final _sourceFocus = FocusNode();
-  late final _text = TextEditingController.fromValue(
-    TextEditingValue(
+  late final _language = _mpvCodeLanguage(
+    widget.document.path,
+    widget.document.kind,
+  );
+  late final _text = CodeEditingController.fromValue(
+    language: _language,
+    value: TextEditingValue(
       text: widget.document.text!,
       selection: widget.selection ?? const TextSelection.collapsed(offset: -1),
     ),
@@ -3504,10 +3544,7 @@ class _SourceDialogState extends State<_SourceDialog> {
                           }
                           final diff = snapshot.data;
                           if (diff == null) return const SizedBox.shrink();
-                          return SelectableText(
-                            diff.isEmpty ? context.l10n.text('没有内容变化') : diff,
-                            contextMenuBuilder: buildSPTextSelectionMenu,
-                          );
+                          return _mpvDiffText(context, diff, _language);
                         },
                       )
                     : TextField(
@@ -3517,10 +3554,7 @@ class _SourceDialogState extends State<_SourceDialog> {
                         maxLines: null,
                         minLines: 20,
                         contextMenuBuilder: buildClipboardHistoryMenu,
-                        style: const TextStyle(
-                          fontFamily: 'monospace',
-                          fontWeight: FontWeight.w500,
-                        ),
+                        style: codeTextStyle(context),
                         decoration: const InputDecoration(
                           border: OutlineInputBorder(),
                         ),

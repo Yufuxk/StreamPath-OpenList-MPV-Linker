@@ -6,9 +6,13 @@ const _parameterModeLabels = ['表单', '源码', '双向对照'];
 const _sourceEditGroup = #sourceEditing;
 
 class _ParameterView {
-  _ParameterView(String text) : source = _ParameterSourceController(text);
+  _ParameterView(MpvDocumentSnapshot document)
+    : source = CodeEditingController(
+        language: _mpvCodeLanguage(document.path, document.kind),
+        text: document.text ?? '',
+      );
 
-  final _ParameterSourceController source;
+  final CodeEditingController source;
   final sourceFocus = FocusNode();
   final sourceScroll = SmoothWheelScrollController(keepScrollOffset: false);
   final formScroll = SmoothWheelScrollController(keepScrollOffset: false);
@@ -78,43 +82,6 @@ class _ParameterView {
     sourceFocus.dispose();
     sourceScroll.dispose();
     formScroll.dispose();
-  }
-}
-
-class _ParameterSourceController extends TextEditingController {
-  _ParameterSourceController(String text) : super(text: text);
-
-  Set<int> marked = const {};
-
-  @override
-  TextSpan buildTextSpan({
-    required BuildContext context,
-    TextStyle? style,
-    required bool withComposing,
-  }) {
-    if (marked.isEmpty || (withComposing && !value.composing.isCollapsed)) {
-      return super.buildTextSpan(
-        context: context,
-        style: style,
-        withComposing: withComposing,
-      );
-    }
-    final scheme = Theme.of(context).colorScheme;
-    final highlight = AppTheme.accentForeground(scheme).withValues(alpha: .17);
-    final ends = RegExp(r'\r\n|\r|\n').allMatches(text);
-    var offset = 0, line = 1;
-    final spans = <TextSpan>[];
-    TextStyle? lineStyle() =>
-        marked.contains(line) ? TextStyle(backgroundColor: highlight) : null;
-    for (final end in ends) {
-      spans.add(
-        TextSpan(text: text.substring(offset, end.end), style: lineStyle()),
-      );
-      offset = end.end;
-      line++;
-    }
-    spans.add(TextSpan(text: text.substring(offset), style: lineStyle()));
-    return TextSpan(style: style, children: spans);
   }
 }
 
@@ -204,7 +171,7 @@ class _ParameterSourceState extends State<_ParameterSource> {
           builder: (controller) => ValueListenableBuilder(
             valueListenable: widget.view.changedLines,
             builder: (context, changed, _) {
-              widget.view.source.marked = changed;
+              widget.view.source.markedLines = changed;
               return ScrollConfiguration(
                 behavior: const _SourceScrollBehavior(),
                 child: TextField(
@@ -218,9 +185,7 @@ class _ParameterSourceState extends State<_ParameterSource> {
                   maxLines: null,
                   keyboardType: TextInputType.multiline,
                   textAlignVertical: TextAlignVertical.top,
-                  style: Theme.of(
-                    context,
-                  ).textTheme.bodyMedium?.copyWith(fontFamily: 'monospace'),
+                  style: codeTextStyle(context),
                   decoration: const InputDecoration(
                     border: InputBorder.none,
                     filled: false,
