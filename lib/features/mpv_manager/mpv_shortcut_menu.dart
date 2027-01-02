@@ -476,6 +476,7 @@ extension _ShortcutWorkspace on _MpvManagerPageState {
     final parts = line.menuParts!;
     return SPTile(
       key: _locatedShortcutLine == line.number ? _shortcutAnchor : null,
+      outlinedSelection: true,
       selected: _locatedShortcutLine == line.number,
       onTap: () => _updateParameter(() => _locatedShortcutLine = line.number),
       child: ListTile(

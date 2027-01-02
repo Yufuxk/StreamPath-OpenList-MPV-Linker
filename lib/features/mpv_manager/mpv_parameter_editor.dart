@@ -118,6 +118,17 @@ class _ParameterSourceController extends TextEditingController {
   }
 }
 
+// 多行输入框会重新启用自动滚动条，滚动条由外层 DirectoryScrollView 绘制。
+class _SourceScrollBehavior extends MaterialScrollBehavior {
+  const _SourceScrollBehavior();
+  @override
+  Widget buildScrollbar(
+    BuildContext context,
+    Widget child,
+    ScrollableDetails details,
+  ) => child;
+}
+
 class _ParameterSource extends StatefulWidget {
   const _ParameterSource({
     super.key,
@@ -194,23 +205,26 @@ class _ParameterSourceState extends State<_ParameterSource> {
             valueListenable: widget.view.changedLines,
             builder: (context, changed, _) {
               widget.view.source.marked = changed;
-              return TextField(
-                key: widget.fieldKey,
-                controller: widget.view.source,
-                focusNode: widget.view.sourceFocus,
-                scrollController: controller,
-                contextMenuBuilder: buildClipboardHistoryMenu,
-                readOnly: widget.readOnly,
-                expands: true,
-                maxLines: null,
-                keyboardType: TextInputType.multiline,
-                textAlignVertical: TextAlignVertical.top,
-                style: Theme.of(
-                  context,
-                ).textTheme.bodyMedium?.copyWith(fontFamily: 'monospace'),
-                decoration: const InputDecoration(
-                  border: InputBorder.none,
-                  filled: false,
+              return ScrollConfiguration(
+                behavior: const _SourceScrollBehavior(),
+                child: TextField(
+                  key: widget.fieldKey,
+                  controller: widget.view.source,
+                  focusNode: widget.view.sourceFocus,
+                  scrollController: controller,
+                  contextMenuBuilder: buildClipboardHistoryMenu,
+                  readOnly: widget.readOnly,
+                  expands: true,
+                  maxLines: null,
+                  keyboardType: TextInputType.multiline,
+                  textAlignVertical: TextAlignVertical.top,
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodyMedium?.copyWith(fontFamily: 'monospace'),
+                  decoration: const InputDecoration(
+                    border: InputBorder.none,
+                    filled: false,
+                  ),
                 ),
               );
             },

@@ -232,6 +232,7 @@ class SPTile extends StatelessWidget {
     this.onSecondaryTapDown,
     this.selected = false,
     this.selectedColor,
+    this.outlinedSelection = false,
     this.borderRadius = AppTheme.controlRadius,
   });
 
@@ -240,17 +241,26 @@ class SPTile extends StatelessWidget {
   final GestureTapDownCallback? onSecondaryTapDown;
   final bool selected;
   final Color? selectedColor;
+  final bool outlinedSelection;
   final BorderRadius borderRadius;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final scheme = Theme.of(context).colorScheme;
+    final scheme = theme.colorScheme;
+    final outlined = selected && outlinedSelection;
     return Ink(
       decoration: BoxDecoration(
-        color: selected
+        color: outlined
+            ? scheme.primary.withValues(alpha: .08)
+            : selected
             ? (selectedColor ?? scheme.primaryContainer)
             : Colors.transparent,
+        border: outlined
+            ? Border.all(
+                color: AppTheme.accentForeground(scheme).withValues(alpha: .72),
+              )
+            : null,
         borderRadius: borderRadius,
       ),
       child: InkWell(

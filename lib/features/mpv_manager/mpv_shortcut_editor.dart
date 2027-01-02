@@ -246,9 +246,9 @@ class _AddShortcutDialogState extends State<_AddShortcutDialog> {
       title: AppText(widget.initialCommand == null ? '新增项目' : '编辑命令'),
       content: SizedBox(
         width: 620,
-        height: 515,
         child: DirectoryScrollView(
           builder: (controller) => ListView(
+            shrinkWrap: true,
             controller: controller,
             children: [
               if (widget.initialCommand == null) ...[
@@ -260,6 +260,7 @@ class _AddShortcutDialogState extends State<_AddShortcutDialog> {
                     onChanged: (_) => setState(() {}),
                   ),
                 ),
+                const SizedBox(height: 8),
                 Align(
                   alignment: AlignmentDirectional.centerStart,
                   child: SPButton(
@@ -327,7 +328,8 @@ class _AddShortcutDialogState extends State<_AddShortcutDialog> {
                     onChanged: (_) => setState(() {}),
                   ),
                 ),
-                if (presets.isNotEmpty)
+                if (presets.isNotEmpty) ...[
+                  const SizedBox(height: 12),
                   _ManagerField(
                     label: '常用命令',
                     child: KeyedSubtree(
@@ -349,7 +351,9 @@ class _AddShortcutDialogState extends State<_AddShortcutDialog> {
                       ),
                     ),
                   ),
-                if (commands.isNotEmpty)
+                ],
+                if (commands.isNotEmpty) ...[
+                  const SizedBox(height: 12),
                   _ManagerField(
                     label: '选择建议',
                     child: SPDropdownButtonFormField<String>(
@@ -372,6 +376,7 @@ class _AddShortcutDialogState extends State<_AddShortcutDialog> {
                       },
                     ),
                   ),
+                ],
               ],
               if (preset?.initialAmount != null) ...[
                 const SizedBox(height: 12),

@@ -1168,54 +1168,85 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        for (final mode in _ParameterMode.values)
-                          SPButton(
-                            kind: _parameterMode == mode
-                                ? SPButtonKind.tonal
-                                : SPButtonKind.subtle,
-                            onPressed: () => _setParameterMode(draft, mode),
-                            label: AppText(_parameterModeLabels[mode.index]),
+                    SizedBox(
+                      width: double.infinity,
+                      child: Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        spacing: 24,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Wrap(
+                            spacing: 16,
+                            runSpacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  for (final mode in _ParameterMode.values)
+                                    SPButton.dialog(
+                                      selected: _parameterMode == mode,
+                                      onPressed: () =>
+                                          _setParameterMode(draft, mode),
+                                      label: AppText(
+                                        _parameterModeLabels[mode.index],
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  SPButton(
+                                    onPressed: formDisabled || doc.text == null
+                                        ? null
+                                        : _add,
+                                    label: const AppText('新增项目'),
+                                  ),
+                                  SPButton(
+                                    onPressed: formDisabled || doc.text == null
+                                        ? null
+                                        : _addProfile,
+                                    label: const AppText('新增 profile'),
+                                  ),
+                                  SPButton(
+                                    onPressed: _busy
+                                        ? null
+                                        : () => _perform(() => _reload(draft)),
+                                    label: const AppText('重新加载'),
+                                  ),
+                                ],
+                              ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (constraints.maxWidth >= 920 * scale)
+                                    IconButton(
+                                      tooltip: context.l10n.text(
+                                        side ? '收起定位栏' : '展开定位栏',
+                                      ),
+                                      onPressed: () => setState(
+                                        () =>
+                                            _parameterLocationCollapsed = side,
+                                      ),
+                                      icon: Icon(
+                                        side
+                                            ? SPIcons.chevronDown
+                                            : SPIcons.chevronRight,
+                                      ),
+                                    ),
+                                  _parameterTools(),
+                                ],
+                              ),
+                            ],
                           ),
-                        if (constraints.maxWidth >= 920 * scale)
-                          IconButton(
-                            tooltip: context.l10n.text(
-                              side ? '收起定位栏' : '展开定位栏',
-                            ),
-                            onPressed: () => setState(
-                              () => _parameterLocationCollapsed = side,
-                            ),
-                            icon: Icon(
-                              side ? SPIcons.chevronDown : SPIcons.chevronRight,
-                            ),
-                          ),
-                        SPButton(
-                          onPressed: formDisabled || doc.text == null
-                              ? null
-                              : _add,
-                          label: const AppText('新增项目'),
-                        ),
-                        SPButton(
-                          onPressed: formDisabled || doc.text == null
-                              ? null
-                              : _addProfile,
-                          label: const AppText('新增 profile'),
-                        ),
-                        _parameterTools(),
-                        SPButton(
-                          onPressed: _busy
-                              ? null
-                              : () => _perform(() => _reload(draft)),
-                          label: const AppText('重新加载'),
-                        ),
-                      ],
+                          _draftControls(draft, primarySave: true),
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 4),
-                    _draftControls(draft, primarySave: true),
                     if (doc.text == null)
                       const AppText('文件不是有效 UTF-8，已保留原文件并设为只读。')
                     else if (invalid.isNotEmpty)
@@ -1580,8 +1611,6 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    _parameterListMenu(view),
-                    const SizedBox(width: 4),
                     Flexible(
                       child: ConstrainedBox(
                         constraints: BoxConstraints(maxWidth: 200 * scale),
@@ -1611,6 +1640,8 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                         ),
                       ),
                     ),
+                    const SizedBox(width: 8),
+                    _parameterListMenu(view),
                   ],
                 ),
               ),
@@ -1802,6 +1833,11 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
   };
 
   List<Widget> _overview() {
+    final theme = Theme.of(context);
+    final detail = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+      height: 1.5,
+    );
     final installation = _installation!;
     return [
       SettingsGroupCard(
@@ -1811,19 +1847,23 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SelectableText(
-              installation.executable,
-              contextMenuBuilder: buildSPTextSelectionMenu,
-            ),
-            const SizedBox(height: 8),
             Text(
               _capabilities?.version ??
                   context.l10n.text(_probeError ?? '正在读取参数信息…'),
+              style: theme.textTheme.titleSmall,
             ),
-            const SizedBox(height: 8),
-            const AppText('StreamPath 的会话参数和条件 profile 可能覆盖文件中的设置。'),
+            const SizedBox(height: 4),
+            SelectableText(
+              installation.executable,
+              style: detail,
+              contextMenuBuilder: buildSPTextSelectionMenu,
+            ),
+            const SizedBox(height: 12),
+            const Divider(height: 1),
+            const SizedBox(height: 12),
+            AppText('StreamPath 的会话参数和条件 profile 可能覆盖文件中的设置。', style: detail),
             if (!widget.player.argInjectionAllEnabled)
-              const AppText('启动参数按媒体分类注入，实际配置来源可能随播放分类变化。'),
+              AppText('启动参数按媒体分类注入，实际配置来源可能随播放分类变化。', style: detail),
             if (!widget.player.argInjectionAllEnabled) ...[
               const SizedBox(height: 12),
               _ManagerField(
@@ -1884,6 +1924,7 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
                 padding: const EdgeInsets.only(bottom: 8),
                 child: SelectableText(
                   root,
+                  style: theme.textTheme.titleSmall,
                   contextMenuBuilder: buildSPTextSelectionMenu,
                 ),
               ),
@@ -1892,10 +1933,18 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
             if (_browseRoot != null) const AppText('此目录仅供浏览，未改变当前播放器的配置来源。'),
             for (final file in installation.files)
               ListTile(
-                contentPadding: EdgeInsets.zero,
                 title: Text(p.basename(file.path)),
                 subtitle: Text(
-                  '${file.origin}\n${file.exists ? file.path : context.l10n.format('{path}（尚不存在）', {'path': file.path})}',
+                  [
+                    if (!p.equals(file.origin, p.basename(file.path)))
+                      file.origin,
+                    file.exists
+                        ? file.path
+                        : context.l10n.format('{path}（尚不存在）', {
+                            'path': file.path,
+                          }),
+                  ].join('\n'),
+                  style: detail,
                 ),
                 trailing: SPButton(
                   onPressed: () => _source(file.path, file.kind),
@@ -2050,10 +2099,8 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
               children: [
                 if (inputView != null)
                   for (final (mode, label) in _shortcutModes)
-                    SPButton(
-                      kind: mode == inputView.shortcutMode
-                          ? SPButtonKind.tonal
-                          : SPButtonKind.secondary,
+                    SPButton.dialog(
+                      selected: mode == inputView.shortcutMode,
                       onPressed: () => _switchShortcutView(_activeDraft!, mode),
                       label: AppText(label),
                     )
@@ -2689,7 +2736,12 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
     padding: const EdgeInsets.only(bottom: 12),
     child: Card(
       margin: EdgeInsets.zero,
-      color: selected ? Theme.of(context).colorScheme.primaryContainer : null,
+      color: selected
+          ? Color.alphaBlend(
+              Theme.of(context).colorScheme.primary.withValues(alpha: .12),
+              Theme.of(context).cardTheme.color ?? Theme.of(context).cardColor,
+            )
+          : null,
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -3235,9 +3287,9 @@ class _AddEntryDialogState extends State<_AddEntryDialog> {
       title: const AppText('新增项目'),
       content: SizedBox(
         width: 600,
-        height: 330,
         child: DirectoryScrollView(
           builder: (controller) => ListView(
+            shrinkWrap: true,
             controller: controller,
             padding: const EdgeInsets.only(top: 4, bottom: 8),
             children: [

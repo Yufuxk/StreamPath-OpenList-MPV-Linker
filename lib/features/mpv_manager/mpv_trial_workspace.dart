@@ -162,6 +162,7 @@ extension _MpvTrialWorkspace on _MpvManagerPageState {
                     ),
                   ),
                   if (_trialVideo case final video?) _schemeText(video),
+                  const SizedBox(height: 12),
                   _ManagerField(
                     label: '试播配置来源',
                     child: SPDropdownButtonFormField<MpvTrialSource>(
@@ -181,7 +182,8 @@ extension _MpvTrialWorkspace on _MpvManagerPageState {
                       },
                     ),
                   ),
-                  if (_trialVideo != null && (preview == null || changed))
+                  if (_trialVideo != null && (preview == null || changed)) ...[
+                    const SizedBox(height: 12),
                     Align(
                       alignment: AlignmentDirectional.centerStart,
                       child: SPButton(
@@ -189,6 +191,7 @@ extension _MpvTrialWorkspace on _MpvManagerPageState {
                         label: const AppText('更新试播预览'),
                       ),
                     ),
+                  ],
                   if (changed) const AppText('文件草稿已变化，请更新试播预览。'),
                   if (preview != null && !changed)
                     FutureBuilder<({MpvTrialPlan? plan, String? error})>(
@@ -441,28 +444,34 @@ class _MpvParameterCheckDialogState extends State<_MpvParameterCheckDialog> {
                 children: [
                   const AppText('独立 MPV 仅检查单项参数是否可解析，支持数字、开关和部分枚举。'),
                   const SizedBox(height: 12),
-                  TextField(
-                    controller: _name,
-                    autofocus: true,
-                    enabled: _running == null,
-                    decoration: InputDecoration(
-                      labelText: context.l10n.text('MPV 参数名称'),
-                      hintText: 'sub-font-size',
+                  _ManagerField(
+                    label: 'MPV 参数名称',
+                    child: TextField(
+                      controller: _name,
+                      autofocus: true,
+                      enabled: _running == null,
+                      decoration: const InputDecoration(
+                        hintText: 'sub-font-size',
+                      ),
+                      contextMenuBuilder: buildClipboardHistoryMenu,
+                      onChanged: (_) => setState(() => _result = null),
                     ),
-                    contextMenuBuilder: buildClipboardHistoryMenu,
-                    onChanged: (_) => setState(() => _result = null),
                   ),
                   const SizedBox(height: 12),
-                  TextField(
-                    controller: _value,
-                    enabled: _running == null,
-                    decoration: InputDecoration(
-                      labelText: context.l10n.text('参数值'),
-                      hintText: '35',
+                  _ManagerField(
+                    label: '参数值',
+                    child: TextField(
+                      controller: _value,
+                      enabled: _running == null,
+                      decoration: const InputDecoration(hintText: '35'),
+                      contextMenuBuilder: buildClipboardHistoryMenu,
+                      onChanged: (_) => setState(() => _result = null),
                     ),
-                    contextMenuBuilder: buildClipboardHistoryMenu,
-                    onChanged: (_) => setState(() => _result = null),
                   ),
+                  if (_running != null ||
+                      metadata != null && testValue.isNotEmpty ||
+                      result != null)
+                    const SizedBox(height: 12),
                   if (_running != null) const AppText('正在验证参数…'),
                   if (metadata != null && testValue.isNotEmpty)
                     AppText(

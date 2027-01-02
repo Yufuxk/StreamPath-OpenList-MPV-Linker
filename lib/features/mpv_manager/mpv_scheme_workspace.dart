@@ -74,12 +74,14 @@ extension _MpvSchemeWorkspace on _MpvManagerPageState {
           _schemePicker('查看方案', _selectedSchemeId, '播放器配置目录', _selectScheme)
         else ...[
           SPTile(
+            outlinedSelection: true,
             selected: _selectedScheme == null,
             child: const ListTile(title: AppText('播放器配置目录')),
             onTap: () => _selectScheme(null),
           ),
           for (final scheme in _schemes.schemes)
             SPTile(
+              outlinedSelection: true,
               selected: _selectedSchemeId == scheme.id,
               child: ListTile(
                 title: Text(scheme.name),
@@ -92,6 +94,7 @@ extension _MpvSchemeWorkspace on _MpvManagerPageState {
               onTap: () => _selectScheme(scheme.id),
             ),
         ],
+        const SizedBox(height: 12),
         Align(
           alignment: AlignmentDirectional.centerStart,
           child: SPButton(
@@ -199,6 +202,7 @@ extension _MpvSchemeWorkspace on _MpvManagerPageState {
                     context.l10n.text('沿用原播放器设置'),
               }),
             ),
+            const SizedBox(height: 12),
           ],
           _schemePicker(
             '手动默认方案',
@@ -216,6 +220,7 @@ extension _MpvSchemeWorkspace on _MpvManagerPageState {
                 : null,
             key: const Key('mpv-manual-scheme'),
           ),
+          const SizedBox(height: 12),
           SPToggleTile(
             key: const Key('mpv-auto-scheme'),
             title: const AppText('自动匹配方案'),
@@ -232,7 +237,8 @@ extension _MpvSchemeWorkspace on _MpvManagerPageState {
                   )
                 : null,
           ),
-          for (final category in MpvMediaCategory.values)
+          for (final category in MpvMediaCategory.values) ...[
+            const SizedBox(height: 12),
             _schemePicker(
               _mediaLabels[category]!,
               _schemes.categoryIds[category],
@@ -257,6 +263,7 @@ extension _MpvSchemeWorkspace on _MpvManagerPageState {
                   : null,
               key: ValueKey('mpv-scheme-${category.name}'),
             ),
+          ],
         ],
       ),
     );
@@ -422,8 +429,14 @@ extension _MpvSchemeWorkspace on _MpvManagerPageState {
   String _templateLine(int index) =>
       context.l10n.format('模板第 {line} 行', {'line': index + 1});
 
-  Widget _schemeText(String text) =>
-      SelectableText(text, contextMenuBuilder: buildSPTextSelectionMenu);
+  Widget _schemeText(String text) => SelectableText(
+    text,
+    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+      height: 1.5,
+    ),
+    contextMenuBuilder: buildSPTextSelectionMenu,
+  );
 
   Map<String, String> get _diagnosticDraftVersions => {
     for (final draft in _drafts.values)
@@ -490,6 +503,7 @@ extension _MpvSchemeWorkspace on _MpvManagerPageState {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _previewContext(),
+          const SizedBox(height: 12),
           for (final conflict in currentPreview.conflicts)
             _schemeText(
               '${_templateLine(conflict.index)} · ${context.l10n.text(_conflictLabel(conflict.kind))}\n${_argumentText(conflict.argument)}',
@@ -732,37 +746,43 @@ class _SchemeDialogState extends State<_SchemeDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (widget.copy) const AppText('副本与原方案共用目录，文件编辑会影响两者。'),
-                TextFormField(
-                  key: const Key('mpv-scheme-name'),
-                  controller: _name,
-                  autofocus: true,
-                  enabled: !_checking,
-                  decoration: InputDecoration(
-                    labelText: context.l10n.text('方案名称'),
+                if (widget.copy) ...[
+                  const AppText('副本与原方案共用目录，文件编辑会影响两者。'),
+                  const SizedBox(height: 12),
+                ],
+                _ManagerField(
+                  label: '方案名称',
+                  child: TextFormField(
+                    key: const Key('mpv-scheme-name'),
+                    controller: _name,
+                    autofocus: true,
+                    enabled: !_checking,
+                    validator: (value) => value!.trim().isEmpty
+                        ? context.l10n.text('请输入方案名称')
+                        : null,
+                    contextMenuBuilder: buildClipboardHistoryMenu,
                   ),
-                  validator: (value) => value!.trim().isEmpty
-                      ? context.l10n.text('请输入方案名称')
-                      : null,
-                  contextMenuBuilder: buildClipboardHistoryMenu,
                 ),
                 const SizedBox(height: 12),
-                TextFormField(
-                  key: const Key('mpv-scheme-directory'),
-                  controller: _directory,
-                  enabled: !_checking,
-                  decoration: InputDecoration(
-                    labelText: context.l10n.text('目录路径'),
-                    errorText: _directoryError == null
+                _ManagerField(
+                  label: '目录路径',
+                  child: TextFormField(
+                    key: const Key('mpv-scheme-directory'),
+                    controller: _directory,
+                    enabled: !_checking,
+                    decoration: InputDecoration(
+                      errorText: _directoryError == null
+                          ? null
+                          : context.l10n.text(_directoryError!),
+                    ),
+                    validator: (value) => p.isAbsolute(value!.trim())
                         ? null
-                        : context.l10n.text(_directoryError!),
+                        : context.l10n.text('请输入绝对目录路径'),
+                    contextMenuBuilder: buildClipboardHistoryMenu,
                   ),
-                  validator: (value) => p.isAbsolute(value!.trim())
-                      ? null
-                      : context.l10n.text('请输入绝对目录路径'),
-                  contextMenuBuilder: buildClipboardHistoryMenu,
                 ),
-                if (Platform.isWindows)
+                if (Platform.isWindows) ...[
+                  const SizedBox(height: 8),
                   Align(
                     alignment: AlignmentDirectional.centerStart,
                     child: SPButton(
@@ -770,20 +790,21 @@ class _SchemeDialogState extends State<_SchemeDialog> {
                       label: const AppText('选择配置目录'),
                     ),
                   ),
+                ],
                 const SizedBox(height: 12),
-                TextFormField(
-                  key: const Key('mpv-scheme-profile'),
-                  controller: _profile,
-                  enabled: !_checking,
-                  decoration: InputDecoration(
-                    labelText: context.l10n.text('启动 Profile（可选）'),
+                _ManagerField(
+                  label: '启动 Profile（可选）',
+                  child: TextFormField(
+                    key: const Key('mpv-scheme-profile'),
+                    controller: _profile,
+                    enabled: !_checking,
+                    validator: (value) =>
+                        value!.trim() == 'help' ||
+                            RegExp(r'[,\r\n]').hasMatch(value)
+                        ? context.l10n.text('请输入单个 Profile 名称')
+                        : null,
+                    contextMenuBuilder: buildClipboardHistoryMenu,
                   ),
-                  validator: (value) =>
-                      value!.trim() == 'help' ||
-                          RegExp(r'[,\r\n]').hasMatch(value)
-                      ? context.l10n.text('请输入单个 Profile 名称')
-                      : null,
-                  contextMenuBuilder: buildClipboardHistoryMenu,
                 ),
               ],
             ),

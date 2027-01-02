@@ -106,6 +106,7 @@ Future<void> showFilmExtraPicker(
                 ...store.extraRules.types.map((t) => t.id),
               ])
                 SPTile(
+                  outlinedSelection: true,
                   selected: id == '@auto'
                       ? resource.extraOrigin != 'manual'
                       : id == '@none'

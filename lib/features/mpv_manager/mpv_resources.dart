@@ -97,6 +97,7 @@ extension _MpvResources on _MpvManagerPageState {
                     final script = scripts[index];
                     return SPTile(
                       key: ValueKey(script.path),
+                      outlinedSelection: true,
                       selected: identical(script, selected),
                       onTap: _busy
                           ? null
@@ -157,10 +158,8 @@ extension _MpvResources on _MpvManagerPageState {
                 child: scriptRows,
               ),
             const SizedBox(height: 8),
-            SPButton(
-              kind: _independentScriptOptions
-                  ? SPButtonKind.tonal
-                  : SPButtonKind.secondary,
+            SPButton.dialog(
+              selected: _independentScriptOptions,
               onPressed: _busy
                   ? null
                   : () => _perform(() => _selectScript(null)),
