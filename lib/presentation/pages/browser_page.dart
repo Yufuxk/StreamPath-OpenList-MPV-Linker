@@ -4344,8 +4344,8 @@ class BrowserPageState extends State<BrowserPage> {
     plan.selected[index] = version;
     plan.prepared[version.path] = initial;
     try {
-      final progress = await progressStore.getResumeProgress(
-        initial.entry.progressTarget ?? initial.entry.url,
+      final progress = await progressStore.getVideoResumeProgress(
+        initial.entry,
         profileId: sourceId,
       );
       final resume = progress != null && !progress.isFinishedNearEnd()
@@ -4726,7 +4726,9 @@ class BrowserPageState extends State<BrowserPage> {
           url: url,
           progressTarget:
               cached?.progressTarget ??
-              (deferred ? _service.persistentUrl(v.entryKey) : null),
+              (deferred
+                  ? _service.persistentUrl(v.entryKey)
+                  : resourcePreparer.nativeStrmProgressTarget(v, item.path)),
           title: titles[i],
           catalogPath: item.path,
           webDavFile:
@@ -4915,8 +4917,8 @@ class BrowserPageState extends State<BrowserPage> {
     //    避免 mpv 从片尾恢复导致秒切下一集。
     PlaybackProgress? progress;
     try {
-      progress = await _progressService.getResumeProgress(
-        entries[playStart].progressTarget ?? entries[playStart].url,
+      progress = await _progressService.getVideoResumeProgress(
+        entries[playStart],
         profileId: _sourceId,
       );
       // 已看完（时长已知且位置接近片尾，剩余不足 1 分钟）→ 从头播放，
@@ -5582,13 +5584,25 @@ class BrowserPageState extends State<BrowserPage> {
     final store = _mediaLibraryStore;
     if (!name.toLowerCase().endsWith('.strm') || store == null) return;
     final sourceId = session.history.sourceId ?? _sourceId;
-    if (positionMs == null && session.lastReportedUrl != null) {
-      final progress = await _progressService.getResumeProgress(
-        context.read<AppState>().videoCache?.progressTargetFor(
-              sourceId,
-              session.lastReportedUrl!,
-            ) ??
-            session.lastReportedUrl!,
+    if (session.lastReportedUrl case final url? when positionMs == null) {
+      final appState = context.read<AppState>();
+      final history = session.history;
+      final native = appState.mediaConnections.any(
+        (connection) =>
+            connection.id == sourceId && connection.kind.isNativeStorage,
+      );
+      final path = index < history.playlistRelativePaths.length
+          ? history.playlistRelativePaths[index]
+          : [...history.dirCrumbs, name].join('/');
+      final progress = await _progressService.getVideoResumeProgress(
+        MediaEntry(
+          url: url,
+          progressTarget:
+              appState.videoCache?.progressTargetFor(sourceId, url) ??
+              (native
+                  ? PlaybackProgressService.logicalTarget(sourceId, path)
+                  : null),
+        ),
         profileId: sourceId,
       );
       positionMs = progress?.positionMs;

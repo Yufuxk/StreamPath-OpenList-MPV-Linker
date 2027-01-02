@@ -2296,10 +2296,12 @@ void main() {
       await service.waitForExitSync(result.sessionId);
     });
 
-    test('非 MPV 播放器只使用原模板且自动方案不请求分类', () async {
+    test('非 MPV 以原模板打开指定起点并保留路径字面量', () async {
+      const video = r'C:\媒体资料\本地视频  {片源} {start}.mkv';
+      const subtitle = r'C:\媒体资料\字幕  {中文}.srt';
       final (service, dir) = await makeService(
         executable: exe,
-        args: ['--config-dir=old', '--profile=old', '{url}'],
+        args: ['--config-dir=old', '--profile=old', '--sub={subfile}', '{url}'],
         mpvSchemes: MpvSchemeSettings(
           schemes: [scheme],
           automatic: true,
@@ -2316,12 +2318,23 @@ void main() {
       final result = await service.launch(
         entries: const [
           MediaEntry(url: 'http://h/dav/one.mkv', catalogPath: 'one.mkv'),
+          MediaEntry(
+            url: video,
+            catalogPath: 'two.mkv',
+            subtitle: SubtitleItem(
+              name: 'two.srt',
+              url: subtitle,
+              language: SubtitleLanguage.exact,
+            ),
+          ),
         ],
+        playlistStart: 1,
       );
       expect(result.args, [
         '--config-dir=old',
         '--profile=old',
-        'http://h/dav/one.mkv',
+        '--sub=$subtitle',
+        video,
       ]);
       expect(queries, 0);
       await service.waitForExitSync(result.sessionId);

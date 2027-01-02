@@ -1211,6 +1211,7 @@ void main() {
         );
       }
       await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() => catalog.store.work(fixture.third.id));
     }
   });
 
@@ -1268,6 +1269,7 @@ void main() {
     ))!;
     expect(after.savedOrder, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() => catalog.store.work(fixture.third.id));
   });
 
   testWidgets('剧集没有关联时收起，管理保存第一条关系后显示', (tester) async {

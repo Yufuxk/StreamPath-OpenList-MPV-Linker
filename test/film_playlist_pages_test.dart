@@ -281,13 +281,19 @@ void main() {
         );
         await _settle(tester);
         late Future<void> marking;
+        var marked = false;
         await tester.runAsync(() async {
-          marking = app.markFilmWatched([entries.first.resource!], true);
+          marking = app
+              .markFilmWatched([entries.first.resource!], true)
+              .whenComplete(() => marked = true);
         });
-        await _settle(tester);
-        await tester.runAsync(
-          () => marking.timeout(const Duration(seconds: 5)),
+        await pumpUntil(
+          tester,
+          () => marked,
+          timeout: const Duration(seconds: 15),
+          reason: '等待标记已看及关联续播条目更新完成',
         );
+        await tester.runAsync(() => marking);
         if (mode == 'custom') {
           await tester.runAsync(() => catalog.store.deletePlaylist(id));
         }

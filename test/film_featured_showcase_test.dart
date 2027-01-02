@@ -46,6 +46,7 @@ import 'package:streampath/presentation/widgets/film_detail_back_button.dart';
 import 'package:streampath/presentation/widgets/film_watch_overlay.dart';
 
 import 'helpers/shell_test_app_state.dart';
+import 'helpers/pump_until.dart';
 
 void main() {
   setUpAll(sqfliteFfiInit);
@@ -999,8 +1000,12 @@ void main() {
         ).writeAsBytes(await imageFile.readAsBytes());
       });
       await tester.pumpWidget(frame(showcase()));
-      await settle(tester);
       final logo = find.byKey(const Key('featured-logo'));
+      await pumpUntil(
+        tester,
+        () => logo.evaluate().isNotEmpty,
+        reason: '等待橱窗读完本地 Logo 并挂载组件',
+      );
       final artwork = tester.widget<FilmArtwork>(logo);
       expect(artwork.transparent, isTrue);
       expect(artwork.target, 'original');
@@ -1364,11 +1369,25 @@ void main() {
       ];
       catalog.sectionWorks['daily'] = works;
       await tester.pumpWidget(frame(showcase()));
-      await settle(tester);
-      expect(find.textContaining('Drama'), findsOneWidget);
-      await tester.tap(poster(works[1].id));
-      await settle(tester);
-      expect(find.textContaining('Adventure'), findsOneWidget);
+      final drama = find.textContaining('Drama');
+      final adventure = find.textContaining('Adventure');
+      await pumpUntil(
+        tester,
+        () => drama.evaluate().isNotEmpty,
+        reason: '初始作品已显示纯字符串类型',
+      );
+      expect(drama, findsOneWidget);
+      final second = poster(works[1].id);
+      await tester.ensureVisible(second);
+      await tester.tap(second);
+      await pumpUntil(
+        tester,
+        () => adventure.evaluate().isNotEmpty,
+        reason: '切换后的作品已显示 NFO 类型',
+      );
+      expect(adventure, findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() => catalog.store.work(works[1].id));
     },
   );
 

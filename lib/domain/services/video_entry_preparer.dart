@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import '../../core/constants.dart';
 import '../../core/errors/app_exception.dart';
+import '../../data/local/playback_progress_db.dart';
 import '../../data/models/external_audio_track.dart';
 import '../../data/models/film_catalog_item.dart';
 import '../../data/models/media_directory_entry.dart';
@@ -53,6 +54,11 @@ class VideoEntryPreparer {
   bool get _webDavAudio =>
       config.externalAudioInjectionEnabled &&
       source.descriptor.kind == MediaSourceKind.webdav;
+
+  String? nativeStrmProgressTarget(MediaDirectoryEntry entry, String path) =>
+      entry.isStrm && source.descriptor.kind.isNativeStorage
+      ? PlaybackProgressService.logicalTarget(source.descriptor.sourceId, path)
+      : null;
 
   Future<void> prepareSharedFonts(
     String rootPath, {
@@ -241,6 +247,7 @@ class VideoEntryPreparer {
       return PreparedVideoItem(
         entry: MediaEntry(
           url: url,
+          progressTarget: nativeStrmProgressTarget(video, version.path),
           catalogPath: version.path,
           title: title ?? version.name,
           subtitle: subtitle,

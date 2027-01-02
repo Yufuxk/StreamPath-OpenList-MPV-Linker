@@ -7,6 +7,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../../core/cache/cache_retention_policy.dart';
 import '../../core/errors/app_exception.dart';
 import '../../core/utils/app_paths.dart';
+import '../models/media_entry.dart';
+import '../models/playback_media_entry.dart';
 import '../models/playback_progress.dart';
 
 /// 单条播放进度或整个进度库的变更。
@@ -50,6 +52,26 @@ abstract interface class PlaybackProgressReader {
   Future<PlaybackProgress?> getProgress(String url, {String? profileId});
 
   Future<PlaybackProgress?> getResumeProgress(String url, {String? profileId});
+}
+
+extension VideoResumeProgress on PlaybackProgressReader {
+  Future<PlaybackProgress?> getVideoResumeProgress(
+    MediaEntry entry, {
+    required String profileId,
+  }) async {
+    final progress = await getResumeProgress(
+      entry.persistentTarget,
+      profileId: profileId,
+    );
+    if (progress != null ||
+        entry.progressTarget == null ||
+        entry.usesCachedFile ||
+        entry.needsVideoSource) {
+      return progress;
+    }
+    // 兼容以 STRM 解析后的地址保存的旧进度。
+    return getResumeProgress(entry.url, profileId: profileId);
+  }
 }
 
 /// 播放进度 SQLite 存储（按视频 URL 记录播放位置，支持续播）。

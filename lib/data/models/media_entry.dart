@@ -1,3 +1,5 @@
+import 'package:path/path.dart' as p;
+
 import 'playback_media_entry.dart';
 import 'external_audio_track.dart';
 import 'subtitle_item.dart';
@@ -23,7 +25,9 @@ class MediaEntry implements PlaybackMediaEntry, PlaybackProgressTarget {
 
   bool get needsVideoSource => url.startsWith('$deferredVideoScheme://');
 
-  /// 本地缓存仍使用原来源的进度身份。
+  bool get usesCachedFile => progressTarget != null && p.isAbsolute(url);
+
+  /// 与传输地址不同的稳定播放进度身份。
   @override
   final String? progressTarget;
 

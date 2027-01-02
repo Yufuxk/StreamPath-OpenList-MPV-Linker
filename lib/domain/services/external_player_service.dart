@@ -658,7 +658,7 @@ class ExternalPlayerService {
       if (session.openedVideoSource case final path? when p.isAbsolute(path))
         path,
       for (final entry in session.entries)
-        if (entry.progressTarget != null) entry.url,
+        if (entry.usesCachedFile) entry.url,
     ],
   };
   final Map<String, _PlaybackRecoveryState> _recoveryStates = {};
@@ -961,8 +961,7 @@ class ExternalPlayerService {
     }
 
     // ── 2. 认证注入 ───────────────────────────────────────────
-    if (startEntry.progressTarget == null &&
-        ['http', 'https'].contains(Uri.tryParse(startEntry.url)?.scheme)) {
+    if (['http', 'https'].contains(Uri.tryParse(startEntry.url)?.scheme)) {
       await beforeNetworkLoad?.call();
     }
     final isMpv = config.isMpv;
@@ -1102,7 +1101,7 @@ class ExternalPlayerService {
         frozenSchemeArguments ??
         resolveMpvStartupArguments(config, await mediaInfo);
     final userArgs = startup.arguments;
-    final singleUrl = listMode ? null : authUrl(entries.first.url);
+    final singleUrl = listMode ? null : authUrl(startEntry.url);
     String? singlePlaylistPath;
     // 旧版 MPV 直开文件时不会把 force-media-title 写入播放项。
     if (isMpv &&
@@ -1141,10 +1140,8 @@ class ExternalPlayerService {
             singlePlaylistPath == null
                 ? singleUrl!
                 : '--playlist=$singlePlaylistPath',
-            (!isMpv &&
-                    subtitleInjectionEnabled &&
-                    entries.first.subtitle != null)
-                ? authUrl(entries.first.subtitle!.url)
+            (!isMpv && subtitleInjectionEnabled && startEntry.subtitle != null)
+                ? authUrl(startEntry.subtitle!.url)
                 : null,
             startSec,
             schemeLiterals: startup.schemeLiterals,
@@ -1612,7 +1609,7 @@ class ExternalPlayerService {
       // 同时登记「URL → 会话」映射并订阅码率就绪回调，供后台
       // 码率上报后通过 mpv IPC 动态更新本次播放缓存参数。
       if (!launchContext.isLocal &&
-          entries[playlistStart].progressTarget == null &&
+          !entries[playlistStart].usesCachedFile &&
           _cachePolicy != null) {
         trace?.mark('cachePolicyRequested');
         try {
@@ -1950,7 +1947,7 @@ class ExternalPlayerService {
     // 曲目检测始终启动：首集为 TS 时仍需发现后续非 TS；TS 稳定起播
     // 后也由此进入轻量顺序预读阶段。runtime 已注册，无需一秒竞态等待。
     if (!launchContext.isLocal &&
-        entries[playlistStart].progressTarget == null &&
+        !entries[playlistStart].usesCachedFile &&
         isMpv &&
         _cachePolicy != null) {
       unawaited(
@@ -2809,34 +2806,26 @@ class ExternalPlayerService {
     return args;
   }
 
-  /// 展开单个参数模板；无值占位符从模板中剔除，剔除后若只剩
-  /// 「空选项外壳」（如 `--start=`）则整项移除（返回 null）。
-  ///
-  /// 与旧行为（含任一空值占位符即整项移除）的区别：同一参数项含多个
-  /// 占位符时（如 `--sub-file={subfile} --start={start}`），无值的
-  /// `{start}` 不再导致有值的 `{subfile}` 一起丢失。
+  /// 按模板词展开占位符，保留传入路径中的空白和花括号。
   String? _resolveTemplate(String template, Map<String, String> values) {
-    var out = template;
-    for (final entry in values.entries) {
-      out = out.replaceAll('{${entry.key}}', entry.value);
+    final arguments = <String>[];
+    for (final token in RegExp(r'\S+').allMatches(template)) {
+      var unresolved = false;
+      final argument = token[0]!.replaceAllMapped(
+        RegExp(r'\{([^{}]+)\}|[{}]'),
+        (match) {
+          final value = values[match[1]];
+          if (value == null) unresolved = true;
+          return value ?? '';
+        },
+      );
+      if (!unresolved &&
+          argument.isNotEmpty &&
+          !RegExp(r'^--?[\w.-]+=$').hasMatch(argument)) {
+        arguments.add(argument);
+      }
     }
-    return _stripEmptyTokens(out);
-  }
-
-  /// 剔除空 token：残留占位符（无值未替换）与空选项外壳（`--start=`）。
-  /// 结果为空返回 null（该参数项移除）。
-  static String? _stripEmptyTokens(String raw) {
-    final tokens = raw.split(RegExp(r'\s+')).where((t) => t.isNotEmpty);
-    final kept = tokens
-        .where((t) {
-          if (t.contains('{') || t.contains('}')) return false; // 残留占位符
-          if (RegExp(r'^--?[\w.-]+=$').hasMatch(t)) {
-            return false; // --start= 空外壳
-          }
-          return true;
-        })
-        .join(' ');
-    return kept.isEmpty ? null : kept;
+    return arguments.isEmpty ? null : arguments.join(' ');
   }
 
   // ── 播放列表参数（自动切集） ────────────────────────────────
@@ -3049,8 +3038,8 @@ class ExternalPlayerService {
       return true;
     }
     if (failure == null || failure.networkAction != null) return false;
-    if (runtime.entries[_failureEntryIndex(runtime, failure)].progressTarget !=
-        null) {
+    final failedEntry = runtime.entries[_failureEntryIndex(runtime, failure)];
+    if (failedEntry.usesCachedFile || failedEntry.needsVideoSource) {
       return false;
     }
     state.recovering = true;
@@ -4326,8 +4315,7 @@ class ExternalPlayerService {
         var prepared = cached;
         WebDavCredentialSnapshot? credentials;
         if (cached == null &&
-            (entry.needsVideoSource ||
-                entry.progressTarget != null && p.isAbsolute(entry.url))) {
+            (entry.needsVideoSource || entry.usesCachedFile)) {
           final version = VideoQueueVersion(
             path: path,
             name: p.posix.basename(path),
@@ -4378,8 +4366,8 @@ class ExternalPlayerService {
           if (config.resumeEnabled &&
               (entry.needsVideoSource ||
                   entry.persistentTarget != prepared.entry.persistentTarget)) {
-            final progress = await _progressService?.getResumeProgress(
-              prepared.entry.persistentTarget,
+            final progress = await _progressService?.getVideoResumeProgress(
+              prepared.entry,
               profileId: runtime.profileId,
             );
             result['start'] = progress != null && !progress.isFinishedNearEnd()
@@ -4732,7 +4720,6 @@ class ExternalPlayerService {
       final entry = prepared.entry;
       if (!append &&
           !runtime.routesVideoSources &&
-          entry.progressTarget == null &&
           ['http', 'https'].contains(Uri.tryParse(entry.url)?.scheme)) {
         networkPreparation = true;
         _networkPreparations++;
@@ -4810,8 +4797,8 @@ class ExternalPlayerService {
           await controller.command(['load-script', script]);
         }
         if (!append) {
-          final progress = await _progressService?.getResumeProgress(
-            entry.progressTarget ?? entry.url,
+          final progress = await _progressService?.getVideoResumeProgress(
+            entry,
             profileId: runtime.profileId,
           );
           await controller.setProperty(

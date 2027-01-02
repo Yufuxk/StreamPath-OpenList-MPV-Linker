@@ -299,7 +299,11 @@ void main() {
     option('本地元数据模式').onChanged!(false);
     await tester.pump();
     await tester.tap(find.text('保存'));
-    await _settle(tester);
+    await pumpUntil(
+      tester,
+      () => find.byType(Checkbox, skipOffstage: false).evaluate().isEmpty,
+      reason: '保存目录设置完成后关闭编辑弹窗',
+    );
     expect(find.byType(Checkbox), findsNothing);
     expect(
       await tester.runAsync(
@@ -362,11 +366,19 @@ void main() {
     );
     await tester.ensureVisible(toggle);
     await tester.tap(toggle);
-    await _settle(tester);
+    await pumpUntil(
+      tester,
+      () => count('电影') == '0' && count('其他') == '0',
+      reason: '停用目录后影视统计已刷新',
+    );
     expect(count('电影'), '0');
     expect(count('其他'), '0');
     await tester.tap(toggle);
-    await _settle(tester);
+    await pumpUntil(
+      tester,
+      () => count('电影') == '1' && count('其他') == '1',
+      reason: '启用目录后影视统计已刷新',
+    );
     expect(count('电影'), '1');
     expect(count('其他'), '1');
     await tester.runAsync(() async {
@@ -382,7 +394,7 @@ void main() {
       ]);
       await c.store.commitScan(root.id, generation, cancelled: () => false);
     });
-    await _settle(tester);
+    await pumpUntil(tester, () => count('其他') == '0', reason: '扫描提交后影视统计已刷新');
     expect(count('电影'), '1');
     expect(count('其他'), '0');
     expect(tester.takeException(), isNull);

@@ -1,9 +1,11 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:streampath/core/constants.dart';
 import 'package:streampath/data/local/playback_progress_db.dart';
+import 'package:streampath/data/models/media_entry.dart';
 import 'package:streampath/features/cache_expiration/models/cache_expiration_config.dart';
 
 /// 进度库测试：使用 sqlite3 3.5.0 的 native assets hook 自动解析
@@ -47,6 +49,51 @@ void main() {
   });
 
   tearDown(() => service.close());
+
+  test('原生 STRM 在线和缓存共用进度，在线可读取旧传输地址记录', () async {
+    const sourceId = 'nfs:qa';
+    const origin = 'http://127.0.0.1:42801/bridge/';
+    final logical = PlaybackProgressService.logicalTarget(
+      sourceId,
+      'library/测试.strm',
+    );
+    const url = '${origin}assets/video.mp4';
+    final online = MediaEntry(url: url, progressTarget: logical);
+    final cached = MediaEntry(
+      url: p.join(Directory.systemTemp.path, 'video.mp4'),
+      progressTarget: logical,
+    );
+    service.registerSessionOrigin(sourceId, origin);
+    await service.saveProgress(
+      url: url,
+      positionMs: 12000,
+      profileId: sourceId,
+    );
+    expect(
+      (await service.getVideoResumeProgress(
+        online,
+        profileId: sourceId,
+      ))?.positionMs,
+      12000,
+    );
+    expect(online.usesCachedFile, isFalse);
+    expect(cached.usesCachedFile, isTrue);
+
+    await service.saveProgress(
+      url: logical,
+      positionMs: 25000,
+      profileId: sourceId,
+    );
+    for (final entry in [online, cached]) {
+      expect(
+        (await service.getVideoResumeProgress(
+          entry,
+          profileId: sourceId,
+        ))?.positionMs,
+        25000,
+      );
+    }
+  });
 
   test('迁移快照隔离来源，保留零秒临时点并排除过期记录', () async {
     const url = 'http://fixture/video.mkv';

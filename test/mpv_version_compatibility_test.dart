@@ -311,9 +311,11 @@ end)
           }
           await controller.setProperty('pause', false);
           await waitFor(() async => active.contains(1));
-          await waitFor(
-            () async => await controller!.getProperty('playlist-count') == 2,
-          );
+          await waitFor(() async {
+            final playlist = await controller!.getProperty('playlist') as List;
+            return playlist.length == 2 &&
+                (playlist.first as Map)['current'] == true;
+          });
           expect(await controller.getProperty('fullscreen'), fullscreen);
           expect(await controller.getProperty('media-title'), 'Episode 1');
           expect(await controller.getProperty('pid'), launched.process.pid);
@@ -938,7 +940,8 @@ end)
         final failedRequests = <String>[];
         server.listen((request) async {
           failedRequests.add(request.uri.path);
-          request.response.statusCode = HttpStatus.serviceUnavailable;
+          // 缺失文件触发换源，传输中断则由独立的网络恢复策略处理。
+          request.response.statusCode = HttpStatus.notFound;
           await request.response.close();
         });
         final media = File(p.join(dir.path, 'video.wav'));
@@ -1226,6 +1229,7 @@ end)
           );
           await controller.setProperty('fullscreen', false);
           expect(await service.selectPlaylistEntry(id, 1), true);
+          await controller.setProperty('pause', true);
           await waitFor(() async => active.contains(1));
           expect(await controller.getProperty('fullscreen'), false);
           expect(await controller.getProperty('pid'), launched.process.pid);
@@ -1265,6 +1269,7 @@ end)
 
           final status = File(launched.statusFilePath!);
           await waitFor(() async => (await status.readAsLines()).first == '1');
+          await controller.setProperty('pause', false);
           await waitFor(() async => active.contains(2));
           expect(await controller.getProperty('fullscreen'), false);
           expect(plan.selected[2]!.path, 'Show/2.wav');
@@ -2615,6 +2620,7 @@ Future<void> _verifyServiceIdleLifecycle({
         ],
         subtitleInjectionEnabled: false,
         subtitleAutoSelectEnabled: false,
+        autoSeasonTransitionEnabled: false,
         resumeEnabled: false,
       ),
       const ConnectionConfig(baseUrl: 'http://127.0.0.1/dav'),
@@ -2647,7 +2653,7 @@ Future<void> _verifyServiceIdleLifecycle({
     await _waitForPidExit(launch.process.pid, '${build.id} service idle');
 
     final statusLines = File(launch.statusFilePath!).readAsLinesSync();
-    expect(statusLines.first.trim(), '-1');
+    expect(statusLines, ['-1', '1', launch.launchEpoch]);
     final records = File(launch.progressFilePath!)
         .readAsLinesSync()
         .where((line) => line.trim().isNotEmpty)
