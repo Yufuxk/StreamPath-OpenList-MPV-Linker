@@ -109,9 +109,8 @@ RegExp _grammar(Map<CodeToken, String> rules, {bool multiLine = false}) =>
       multiLine: multiLine,
     );
 
-List<CodeRange> tokenizeCode(String text, CodeLanguage language) {
+Iterable<CodeRange> tokenizeCode(String text, CodeLanguage language) sync* {
   final grammar = _grammars[language];
-  final ranges = <CodeRange>[];
   var offset = 0;
   if (grammar != null) {
     var matches = grammar.allMatches(text).iterator;
@@ -123,7 +122,7 @@ List<CodeRange> tokenizeCode(String text, CodeLanguage language) {
             groups.contains(token.name) && match.namedGroup(token.name) != null,
       );
       if (offset < match.start) {
-        ranges.add((start: offset, end: match.start, token: null));
+        yield (start: offset, end: match.start, token: null);
       }
       offset = match.end;
       if (token == CodeToken.countedString) {
@@ -133,13 +132,12 @@ List<CodeRange> tokenizeCode(String text, CodeLanguage language) {
         offset = _countedValueEnd(text, offset, byteCount ?? text.length * 4);
         matches = grammar.allMatches(text, offset).iterator;
       }
-      ranges.add((start: match.start, end: offset, token: token));
+      yield (start: match.start, end: offset, token: token);
     }
   }
   if (offset < text.length) {
-    ranges.add((start: offset, end: text.length, token: null));
+    yield (start: offset, end: text.length, token: null);
   }
-  return ranges;
 }
 
 // MPV 固定长度引号的长度按 UTF-8 字节计，显示区间按 UTF-16 下标计。

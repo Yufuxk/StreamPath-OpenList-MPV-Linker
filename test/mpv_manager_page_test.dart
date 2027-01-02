@@ -2210,6 +2210,99 @@ void main() {
     },
   );
 
+  testWidgets('large shader source opens and saves the full document', (
+    tester,
+  ) async {
+    final shader = File(installation.shaders.single);
+    const coeff =
+        'vec4 c = vec4(0.00219611, 0.24970523, -0.54636919, 1.85795558); // filter coefficient\r\n';
+    final source = '//!HOOK MAIN\r\n${coeff * 3000}';
+    shader.writeAsStringSync(source);
+    await open(tester, AppLanguage.english, size: const Size(1440, 1050));
+    final card = find.widgetWithText(Card, 'test.glsl');
+    await selectTab(tester, 'Shaders', card);
+    final sourceButton = find.descendant(
+      of: card,
+      matching: find.text('Source'),
+    );
+    await tester.ensureVisible(sourceButton);
+    await tester.tap(sourceButton);
+    final view = find.byType(DeferredCodeView);
+    await pumpUntil(
+      tester,
+      () => view.evaluate().isNotEmpty,
+      reason: 'The large shader should open through the normal source action.',
+    );
+    final blocks = find.descendant(
+      of: view,
+      matching: find.byType(SelectableText),
+    );
+    final firstBlock = tester.widget<SelectableText>(blocks.first).textSpan!;
+    expect(firstBlock.toPlainText(), startsWith('//!HOOK MAIN'));
+    expect(firstBlock.children!.every((span) => span.style == null), isTrue);
+    await pumpUntil(
+      tester,
+      () => tester
+          .widget<SelectableText>(blocks.first)
+          .textSpan!
+          .children!
+          .cast<TextSpan>()
+          .any(
+            (span) => span.text == '//!HOOK MAIN' && span.style?.color != null,
+          ),
+      reason: 'Opening the large shader should keep the syntax colors.',
+    );
+    final messenger = tester.binding.defaultBinaryMessenger;
+    String? copied;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await tester.tap(find.text('Copy full text'));
+    await tester.pumpAndSettle();
+    expect(copied, source);
+    await tester.tap(find.text('Edit source'));
+    await tester.pumpAndSettle();
+    final editor = find.descendant(
+      of: find.byType(SPDialog),
+      matching: find.byType(EditableText),
+    );
+    await pumpUntil(
+      tester,
+      () => editor.evaluate().isNotEmpty,
+      reason: 'The full-document editor should open from the preview.',
+    );
+    await tester.pumpAndSettle();
+    final field = tester.widget<EditableText>(editor);
+    final span = field.controller.buildTextSpan(
+      context: tester.element(editor),
+      style: field.style,
+      withComposing: false,
+    );
+    expect(span.text, source);
+    expect(span.children, isNull);
+    expect(field.style.fontFamily, 'JetBrains Mono');
+
+    final edited = '$source// 片尾 🎬\r\n';
+    await tester.enterText(editor, edited);
+    await tester.pumpAndSettle();
+    expect(shader.readAsStringSync(), source);
+    await tester.tap(find.text('Save file').last);
+    await pumpUntil(
+      tester,
+      () => find.byType(SPDialog).evaluate().isEmpty,
+      reason: 'Explicit save should complete and close the editor.',
+    );
+    expect(shader.readAsBytesSync(), utf8.encode(edited));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('script details can locate an explicit load without a rename', (
     tester,
   ) async {

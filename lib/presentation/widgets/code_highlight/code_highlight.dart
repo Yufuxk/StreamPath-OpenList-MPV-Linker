@@ -1,12 +1,46 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../../localization/app_localizations.dart';
 import '../../theme/app_theme.dart';
 import '../sp_menu.dart';
 import 'code_syntax.dart';
 
 export 'code_syntax.dart' show CodeLanguage;
+
+part 'deferred_code_view.dart';
+
+// 富文本排版成本随片段数快速增长，超过预算时保留完整原文。
+const _maxHighlightLength = 128 * 1024;
+const _maxHighlightSpans = 4096;
+const _deferredHighlightLength = 24 * 1024;
+
+bool shouldDeferCodeHighlight(
+  String text,
+  CodeLanguage language, {
+  bool isDiff = false,
+}) {
+  if (text.length >= _deferredHighlightLength) return true;
+  if (text.length <= _maxHighlightSpans) return false;
+  if (!isDiff) {
+    return tokenizeCode(text, language).skip(_maxHighlightSpans).isNotEmpty;
+  }
+  var spans = 0, end = 0;
+  for (final annotation in _highlightAnnotations(text, language, true)) {
+    spans += annotation.start > end ? 2 : 1;
+    if (spans > _maxHighlightSpans) return true;
+    end = annotation.end;
+  }
+  return end < text.length && spans == _maxHighlightSpans;
+}
+
+List<T>? _withinHighlightBudget<T>(Iterable<T> items) {
+  final limited = items.take(_maxHighlightSpans + 1).toList();
+  return limited.length <= _maxHighlightSpans ? limited : null;
+}
 
 TextStyle codeTextStyle(BuildContext context) =>
     (Theme.of(context).textTheme.bodyMedium ?? const TextStyle()).copyWith(
@@ -29,7 +63,7 @@ class CodeEditingController extends TextEditingController {
   final CodeLanguage language;
   Set<int> markedLines = const {};
   String? _parsedText;
-  List<CodeRange> _ranges = const [];
+  List<CodeRange>? _ranges;
 
   @override
   TextSpan buildTextSpan({
@@ -47,49 +81,76 @@ class CodeEditingController extends TextEditingController {
     }
     final source = text;
     if (_parsedText != source) {
-      _ranges = tokenizeCode(source, language);
+      _ranges = source.length <= _maxHighlightLength
+          ? _withinHighlightBudget(tokenizeCode(source, language))
+          : null;
       _parsedText = source;
     }
+    final ranges = _ranges;
     final scheme = Theme.of(context).colorScheme;
     final palette = _CodePalette(scheme.brightness);
-    return TextSpan(
-      style: style,
-      children: markedLines.isEmpty
-          ? _codeSpans(source, _ranges, palette)
-          : _markedSpans(
+    final spans = markedLines.isEmpty
+        ? (ranges == null ? null : _codeSpans(source, ranges, palette).toList())
+        : _withinHighlightBudget(
+            _markedSpans(
               source,
+              ranges ?? [(start: 0, end: source.length, token: null)],
               palette,
               AppTheme.accentForeground(scheme).withValues(alpha: .17),
             ),
+          );
+    return TextSpan(
+      style: style,
+      text: spans == null ? source : null,
+      children: spans,
     );
   }
 
-  List<TextSpan> _markedSpans(String source, _CodePalette palette, Color mark) {
-    final breaks = _newlines.allMatches(source).iterator;
-    var lineEnd = breaks.moveNext() ? breaks.current.end : source.length;
-    var line = 1;
-    final spans = <TextSpan>[];
-    for (final range in _ranges) {
+  Iterable<TextSpan> _markedSpans(
+    String source,
+    List<CodeRange> ranges,
+    _CodePalette palette,
+    Color mark,
+  ) sync* {
+    final marks = _markedRanges(source).iterator;
+    var hasMark = marks.moveNext();
+    for (final range in ranges) {
       var start = range.start;
       while (start < range.end) {
-        if (start == lineEnd) {
-          line++;
-          lineEnd = breaks.moveNext() ? breaks.current.end : source.length;
+        while (hasMark && marks.current.end <= start) {
+          hasMark = marks.moveNext();
         }
-        final end = math.min(range.end, lineEnd);
-        spans.add(
-          TextSpan(
-            text: source.substring(start, end),
-            style: TextStyle(
-              color: palette.color(range.token),
-              backgroundColor: markedLines.contains(line) ? mark : null,
-            ),
-          ),
+        final marked = hasMark && marks.current.start <= start;
+        final end = !hasMark
+            ? range.end
+            : math.min(
+                range.end,
+                marked ? marks.current.end : marks.current.start,
+              );
+        yield _coloredSpan(
+          source.substring(start, end),
+          palette.color(range.token),
+          marked ? mark : null,
         );
         start = end;
       }
     }
-    return spans;
+  }
+
+  Iterable<TextRange> _markedRanges(String source) sync* {
+    var start = 0, line = 1;
+    final lastMarked = markedLines.reduce(math.max);
+    for (final boundary in _newlines.allMatches(source)) {
+      if (markedLines.contains(line)) {
+        yield TextRange(start: start, end: boundary.end);
+      }
+      if (line == lastMarked) return;
+      start = boundary.end;
+      line++;
+    }
+    if (markedLines.contains(line) && start < source.length) {
+      yield TextRange(start: start, end: source.length);
+    }
   }
 }
 
@@ -108,70 +169,45 @@ class CodeText extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = _CodePalette(Theme.of(context).brightness);
+    final spans = text.length > _maxHighlightLength
+        ? null
+        : _withinHighlightBudget(
+            isDiff
+                ? _annotationSpans(
+                    text,
+                    _highlightAnnotations(text, language, true),
+                    palette,
+                  )
+                : _codeSpans(text, tokenizeCode(text, language), palette),
+          );
     return SelectableText.rich(
-      TextSpan(
-        children: isDiff
-            ? _diffSpans(palette)
-            : _codeSpans(text, tokenizeCode(text, language), palette),
-      ),
+      TextSpan(text: spans == null ? text : null, children: spans),
       style: codeTextStyle(context),
       contextMenuBuilder: buildSPTextSelectionMenu,
-    );
-  }
-
-  List<TextSpan> _diffSpans(_CodePalette palette) {
-    final lines = text.split('\n');
-    return [
-      for (final (index, line) in lines.indexed) ...[
-        if (index > 0) const TextSpan(text: '\n'),
-        if (line.startsWith('@@'))
-          TextSpan(
-            text: line,
-            style: TextStyle(color: palette.color(CodeToken.directive)),
-          )
-        else if (line.startsWith('+ ') ||
-            line.startsWith('- ') ||
-            line.startsWith('  '))
-          _diffLine(line, palette)
-        else
-          TextSpan(text: line),
-      ],
-    ];
-  }
-
-  TextSpan _diffLine(String line, _CodePalette palette) {
-    final color = switch (line[0]) {
-      '+' => palette.addition,
-      '-' => palette.removal,
-      _ => null,
-    };
-    final content = line.substring(2);
-    return TextSpan(
-      style: TextStyle(backgroundColor: color?.withValues(alpha: .14)),
-      children: [
-        TextSpan(
-          text: line.substring(0, 2),
-          style: TextStyle(color: color),
-        ),
-        ..._codeSpans(content, tokenizeCode(content, language), palette),
-      ],
     );
   }
 }
 
 final _newlines = RegExp(r'\r\n|\r|\n');
 
-List<TextSpan> _codeSpans(
+Iterable<TextSpan> _codeSpans(
   String text,
-  List<CodeRange> ranges,
+  Iterable<CodeRange> ranges,
   _CodePalette palette,
-) => [
-  for (final range in ranges)
-    TextSpan(
-      text: text.substring(range.start, range.end),
-      style: TextStyle(color: palette.color(range.token)),
-    ),
-];
+) => ranges.map(
+  (range) => _coloredSpan(
+    text.substring(range.start, range.end),
+    palette.color(range.token),
+    null,
+  ),
+);
+
+TextSpan _coloredSpan(String text, Color? color, Color? background) => TextSpan(
+  text: text,
+  style: color == null && background == null
+      ? null
+      : TextStyle(color: color, backgroundColor: background),
+);
 
 class _CodePalette {
   const _CodePalette(this.brightness);

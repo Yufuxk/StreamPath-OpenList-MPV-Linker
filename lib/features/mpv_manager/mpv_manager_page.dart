@@ -90,6 +90,31 @@ Widget _mpvDiffText(BuildContext context, String diff, CodeLanguage language) =>
       )
     : CodeText(diff, language: language, isDiff: true);
 
+Widget _mpvDiffViewport(String diff, CodeLanguage language, {Widget? header}) =>
+    DirectoryScrollView(
+      builder: (controller) =>
+          shouldDeferCodeHighlight(diff, language, isDiff: true)
+          ? DeferredCodeView(
+              diff,
+              language: language,
+              controller: controller,
+              isDiff: true,
+              header: header,
+            )
+          : SingleChildScrollView(
+              controller: controller,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  ?header,
+                  Builder(
+                    builder: (context) => _mpvDiffText(context, diff, language),
+                  ),
+                ],
+              ),
+            ),
+    );
+
 class MpvManagerPage extends StatefulWidget {
   const MpvManagerPage({
     super.key,
@@ -2900,27 +2925,24 @@ class _MpvManagerPageState extends State<MpvManagerPage> {
         content: SizedBox(
           width: 850,
           height: 450,
-          child: DirectoryScrollView(
-            builder: (controller) => SingleChildScrollView(
-              controller: controller,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (bindingPriorityChanged)
-                    const AppText('此次变更可能影响同区段同键绑定的优先级。'),
-                  if (profileImpact.isNotEmpty) ...[
-                    const AppText('受影响的声明与已知引用'),
-                    for (final item in profileImpact) SelectableText(item),
-                    const SizedBox(height: 12),
-                    const AppText('只修改选中的配置块，引用保持原文。'),
-                    const SizedBox(height: 12),
-                  ],
-                  for (final profile in compareProfiles)
-                    SelectableText(profile),
-                  if (compareProfiles.isNotEmpty) const SizedBox(height: 12),
-                  _mpvDiffText(dialogContext, diff, language),
+          child: _mpvDiffViewport(
+            diff,
+            language,
+            header: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (bindingPriorityChanged)
+                  const AppText('此次变更可能影响同区段同键绑定的优先级。'),
+                if (profileImpact.isNotEmpty) ...[
+                  const AppText('受影响的声明与已知引用'),
+                  for (final item in profileImpact) SelectableText(item),
+                  const SizedBox(height: 12),
+                  const AppText('只修改选中的配置块，引用保持原文。'),
+                  const SizedBox(height: 12),
                 ],
-              ),
+                for (final profile in compareProfiles) SelectableText(profile),
+                if (compareProfiles.isNotEmpty) const SizedBox(height: 12),
+              ],
             ),
           ),
         ),
@@ -3418,6 +3440,11 @@ class _SourceDialogState extends State<_SourceDialog> {
     widget.document.path,
     widget.document.kind,
   );
+  late final _deferredSource = shouldDeferCodeHighlight(
+    widget.document.text!,
+    _language,
+  );
+  late bool _browsing = _deferredSource && widget.selection == null;
   late final _text = CodeEditingController.fromValue(
     language: _language,
     value: TextEditingValue(
@@ -3486,7 +3513,7 @@ class _SourceDialogState extends State<_SourceDialog> {
     child: CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyS, control: true): () {
-          unawaited(_finish(save: true));
+          if (!_browsing) unawaited(_finish(save: true));
         },
       },
       child: Focus(autofocus: widget.selection == null, child: _dialog()),
@@ -3531,37 +3558,7 @@ class _SourceDialogState extends State<_SourceDialog> {
               ),
             ),
           const SizedBox(height: 12),
-          Expanded(
-            child: DirectoryScrollView(
-              builder: (controller) => SingleChildScrollView(
-                controller: controller,
-                child: _preview != null
-                    ? FutureBuilder<String>(
-                        future: _preview,
-                        builder: (context, snapshot) {
-                          if (snapshot.hasError) {
-                            return AppText(widget.errorText(snapshot.error!));
-                          }
-                          final diff = snapshot.data;
-                          if (diff == null) return const SizedBox.shrink();
-                          return _mpvDiffText(context, diff, _language);
-                        },
-                      )
-                    : TextField(
-                        controller: _text,
-                        focusNode: _sourceFocus,
-                        enabled: !_saving,
-                        maxLines: null,
-                        minLines: 20,
-                        contextMenuBuilder: buildClipboardHistoryMenu,
-                        style: codeTextStyle(context),
-                        decoration: const InputDecoration(
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-              ),
-            ),
-          ),
+          Expanded(child: _sourceContent()),
         ],
       ),
     ),
@@ -3570,26 +3567,81 @@ class _SourceDialogState extends State<_SourceDialog> {
         onPressed: _saving ? null : () => Navigator.of(context).pop(),
         child: const AppText('取消'),
       ),
-      TextButton(
-        onPressed: _saving
-            ? null
-            : () => setState(() {
-                _preview = _preview == null
-                    ? mpvTextDiff(widget.document.text!, _text.text)
-                    : null;
-              }),
-        child: AppText(_preview != null ? '继续编辑' : '查看差异'),
-      ),
-      FilledButton(
-        onPressed: _saving ? null : () => _finish(save: false),
-        child: const AppText('应用到草稿'),
-      ),
-      TextButton(
-        onPressed: _saving ? null : () => _finish(save: true),
-        child: const AppText('保存文件'),
-      ),
+      if (_deferredSource && _preview == null)
+        TextButton(
+          onPressed: _saving
+              ? null
+              : () {
+                  setState(() => _browsing = !_browsing);
+                  if (!_browsing) _sourceFocus.requestFocus();
+                },
+          child: AppText(_browsing ? '编辑源码' : '源码'),
+        ),
+      if (_browsing)
+        TextButton(
+          onPressed: () => Clipboard.setData(ClipboardData(text: _text.text)),
+          child: const AppText('复制全文'),
+        )
+      else ...[
+        TextButton(
+          onPressed: _saving
+              ? null
+              : () => setState(() {
+                  _preview = _preview == null
+                      ? mpvTextDiff(widget.document.text!, _text.text)
+                      : null;
+                }),
+          child: AppText(_preview != null ? '继续编辑' : '查看差异'),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : () => _finish(save: false),
+          child: const AppText('应用到草稿'),
+        ),
+        TextButton(
+          onPressed: _saving ? null : () => _finish(save: true),
+          child: const AppText('保存文件'),
+        ),
+      ],
     ],
   );
+
+  Widget _sourceContent() {
+    if (_preview != null) {
+      return FutureBuilder<String>(
+        future: _preview,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return AppText(widget.errorText(snapshot.error!));
+          }
+          final diff = snapshot.data;
+          if (diff == null) return const SizedBox.shrink();
+          return _mpvDiffViewport(diff, _language);
+        },
+      );
+    }
+    return DirectoryScrollView(
+      builder: (controller) => _browsing
+          ? DeferredCodeView(
+              _text.text,
+              language: _language,
+              controller: controller,
+              padding: const EdgeInsets.all(12),
+            )
+          : SingleChildScrollView(
+              controller: controller,
+              child: TextField(
+                controller: _text,
+                focusNode: _sourceFocus,
+                enabled: !_saving,
+                maxLines: null,
+                minLines: 20,
+                contextMenuBuilder: buildClipboardHistoryMenu,
+                style: codeTextStyle(context),
+                decoration: const InputDecoration(border: OutlineInputBorder()),
+              ),
+            ),
+    );
+  }
 }
 
 String _optionCategory(String key) {

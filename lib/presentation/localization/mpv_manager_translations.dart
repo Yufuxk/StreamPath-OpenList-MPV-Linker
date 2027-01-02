@@ -1345,6 +1345,8 @@ const mpvManagerTranslations = <String, List<String>>{
     "Source editing does not execute scripts or compile shaders. Review the diff before saving.",
   ],
   "继续编辑": ["繼續編輯", "編集を続ける", "Continue editing"],
+  '编辑源码': ['編輯原始碼', 'ソースを編集', 'Edit source'],
+  '复制全文': ['複製全文', '全文をコピー', 'Copy full text'],
   "确认修改": ["確認修改", "変更を確定", "Apply changes"],
   "已验证的插件参数": ["已驗證的外掛參數", "確認済みスクリプトオプション", "Verified script options"],
   "只有匹配已验证脚本内容时才提供类型化控件。": [

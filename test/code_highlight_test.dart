@@ -4,6 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:streampath/presentation/widgets/code_highlight/code_highlight.dart';
 import 'package:streampath/presentation/widgets/code_highlight/code_syntax.dart';
 
+import 'helpers/pump_until.dart';
+
 void main() {
   test('selects the grammar for Windows and Unix resource paths', () {
     expect(
@@ -24,7 +26,7 @@ void main() {
   });
 
   List<(String, CodeToken)> tokens(String source, CodeLanguage language) {
-    final ranges = tokenizeCode(source, language);
+    final ranges = tokenizeCode(source, language).toList();
     expect(
       ranges.map((range) => source.substring(range.start, range.end)).join(),
       source,
@@ -207,14 +209,190 @@ void main() {
       final span = selectable.textSpan!;
       expect(selectable.style?.fontFamily, 'JetBrains Mono');
       expect(span.toPlainText(), diff);
-      final rows = span.children!.cast<TextSpan>();
-      final removed = rows[4];
-      final added = rows[6];
+      final spans = span.children!.cast<TextSpan>();
+      final removed = spans.singleWhere((part) => part.text == '- ');
+      final added = spans.singleWhere((part) => part.text == '+ ');
+      expect(removed.style?.backgroundColor, isNotNull);
+      expect(added.style?.backgroundColor, isNotNull);
       expect(
         added.style?.backgroundColor,
         isNot(removed.style?.backgroundColor),
       );
-      expect((added.children![1] as TextSpan).style?.color, isNotNull);
+      final value = spans.singleWhere((part) => part.text == '25');
+      expect(value.style?.color, isNotNull);
+      expect(value.style?.backgroundColor, added.style?.backgroundColor);
+    },
+  );
+
+  testWidgets('dense source bounds spans and preserves change marks', (
+    tester,
+  ) async {
+    const line = 'vec4 color = vec4(0.1, -0.2, 0.3, 1.0);\r\n';
+    final controller = CodeEditingController(
+      language: CodeLanguage.glsl,
+      text: line * 450 + '// 最后一行',
+    );
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final context = tester.element(find.byType(Scaffold));
+    final plain = controller.buildTextSpan(
+      context: context,
+      withComposing: true,
+    );
+    expect(plain.text, controller.text);
+    expect(plain.children, isNull);
+
+    controller.markedLines = {450};
+    final marked = controller.buildTextSpan(
+      context: context,
+      withComposing: true,
+    );
+    expect(marked.toPlainText(), controller.text);
+    final spans = marked.children!.cast<TextSpan>();
+    expect(spans, hasLength(3));
+    expect(spans[1].text, line);
+    expect(spans[1].style?.backgroundColor, isNotNull);
+
+    controller.text = line;
+    final short = controller.buildTextSpan(
+      context: context,
+      withComposing: true,
+    );
+    expect(short.toPlainText(), line);
+    expect((short.children!.first as TextSpan).style?.color, isNotNull);
+  });
+
+  testWidgets('large or dense selectable diffs keep the complete plain text', (
+    tester,
+  ) async {
+    const line = '+ vec4 c = vec4(0.1, -0.2, 0.3, 1.0);\n';
+    final longComment = 'a' * (128 * 1024);
+    for (final diff in [
+      '@@ -1 +1 @@\n${line * 450}',
+      '@@ -1 +1 @@\n+ // $longComment',
+    ]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CodeText(diff, language: CodeLanguage.glsl, isDiff: true),
+          ),
+        ),
+      );
+      final selectable = tester.widget<SelectableText>(
+        find.byType(SelectableText),
+      );
+      expect(selectable.style?.fontFamily, 'JetBrains Mono');
+      expect(selectable.textSpan?.text, diff);
+      expect(selectable.textSpan?.children, isNull);
+    }
+  });
+
+  testWidgets(
+    'deferred source paints plain first and keeps coloring when scrolled',
+    (tester) async {
+      const sourceLine = 'float weight = 1.0;\r\n';
+      final source =
+          '//!HOOK MAIN\r\n/* open comment\r\n${sourceLine * 60}*/\r\n${sourceLine * 300}';
+      final controller = ScrollController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DeferredCodeView(
+              source,
+              language: CodeLanguage.glsl,
+              controller: controller,
+            ),
+          ),
+        ),
+      );
+      final blocks = find.byType(SelectableText);
+      Iterable<TextSpan> spans() => tester
+          .widgetList<SelectableText>(blocks)
+          .expand((block) => block.textSpan!.children!.cast<TextSpan>());
+      expect(spans().first.text, startsWith('//!HOOK MAIN'));
+      expect(spans().every((span) => span.style == null), isTrue);
+      expect(blocks.evaluate().length, lessThan(10));
+      await pumpUntil(
+        tester,
+        () => spans().any(
+          (span) => span.text == '//!HOOK MAIN' && span.style?.color != null,
+        ),
+        reason: 'The worker should supply the directive color.',
+      );
+      final commentColor = spans()
+          .firstWhere((span) => span.text!.startsWith('/* open comment'))
+          .style
+          ?.color;
+      expect(commentColor, isNotNull);
+      controller.jumpTo(700);
+      await tester.pumpAndSettle();
+      expect(
+        spans().any(
+          (span) =>
+              span.text!.startsWith('float weight') &&
+              span.style?.color == commentColor,
+        ),
+        isTrue,
+      );
+      controller.jumpTo(2300);
+      await tester.pumpAndSettle();
+      expect(
+        spans().any(
+          (span) =>
+              span.text == 'float' &&
+              span.style?.color != null &&
+              span.style?.color != commentColor,
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets(
+    'deferred diff preserves change and syntax colors across blocks',
+    (tester) async {
+      const row = '+ volume=25\r\n';
+      final diff = '@@ -1 +1 @@\n${row * 1500}';
+      final controller = ScrollController();
+      addTearDown(controller.dispose);
+      expect(
+        shouldDeferCodeHighlight(
+          diff,
+          CodeLanguage.configuration,
+          isDiff: true,
+        ),
+        isTrue,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DeferredCodeView(
+              diff,
+              language: CodeLanguage.configuration,
+              isDiff: true,
+              controller: controller,
+            ),
+          ),
+        ),
+      );
+      final blocks = find.byType(SelectableText);
+      Iterable<TextSpan> spans() => tester
+          .widgetList<SelectableText>(blocks)
+          .expand((block) => block.textSpan!.children!.cast<TextSpan>());
+      expect(spans().every((span) => span.style == null), isTrue);
+      await pumpUntil(
+        tester,
+        () => spans().any(
+          (span) => span.text == '+ ' && span.style?.backgroundColor != null,
+        ),
+        reason: 'Diff markers should receive a background after lexing.',
+      );
+      controller.jumpTo(1800);
+      await tester.pumpAndSettle();
+      final number = spans().firstWhere((span) => span.text == '25');
+      expect(number.style?.color, isNotNull);
+      expect(number.style?.backgroundColor, isNotNull);
     },
   );
 
